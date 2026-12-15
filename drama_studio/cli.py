@@ -1,0 +1,343 @@
+"""命令行入口（供用户与 AI Agent 直接调用）。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from drama_studio import config
+from drama_studio.analyzer import ingest_reference_video
+from drama_studio.demo import create_demo_project
+from drama_studio.h3_client import H3ConfigError, MiniMaxH3Client
+from drama_studio.remake_store import (
+    RemakePlan,
+    get_lan_ip,
+    get_remake_job,
+    list_remake_jobs,
+    remake_job_dir,
+    save_remake_plan,
+)
+from drama_studio.remake_worker import preprocess_remake_job, run_remake_render_job
+from drama_studio.renderer import render_project
+from drama_studio.sfx_gen import ensure_builtin_audio_library
+from drama_studio.storage import (
+    attach_candidate_clip,
+    attach_shot_audio,
+    create_project,
+    list_projects,
+    load_project,
+)
+from drama_studio.tts import TTSConfigError, list_tts_providers, synthesize_project_audio
+
+app = typer.Typer(help="AI 短剧带货创业广告人机协同流水线 CLI")
+console = Console()
+
+
+@app.command("init")
+def cmd_init(
+    title: str = typer.Option(..., "--title", "-t", help="项目标题"),
+    project_id: str = typer.Option("", "--id", help="自定义目录 slug（留空自动生成）"),
+    mode: str = typer.Option("original", "--mode", help="original | reference_remake"),
+    aspect: str = typer.Option("9:16", "--aspect", help="9:16 | 16:9"),
+    brief: str = typer.Option("", "--brief", help="产品/创业卖点简介"),
+) -> None:
+    """新建一个空短剧广告项目。"""
+    ensure_builtin_audio_library()
+    proj = create_project(
+        title=title,
+        project_id=project_id or None,
+        mode=mode,
+        aspect_ratio=aspect,
+        product_brief=brief,
+    )
+    console.print(f"[green]已创建项目:[/green] {proj.project_id} ({proj.title})")
+
+
+@app.command("list")
+def cmd_list() -> None:
+    """列出本地所有短剧项目。"""
+    items = list_projects()
+    if not items:
+        console.print("[yellow]当前 projects/ 下还没有项目。可运行 drama-studio demo 生成示例。[/yellow]")
+        return
+    table = Table(title="短剧项目列表")
+    table.add_column("项目 ID", style="cyan")
+    table.add_column("标题")
+    table.add_column("模式")
+    table.add_column("分镜进度")
+    table.add_column("最近成片")
+    for p in items:
+        table.add_row(
+            p["project_id"],
+            p["title"],
+            p["mode"],
+            f"片段 {p['clips_ready']}/{p['shot_count']} · 音轨 {p['audio_ready']}/{p['shot_count']}",
+            p["last_output_video"] or "-",
+        )
+    console.print(table)
+
+
+@app.command("ingest")
+def cmd_ingest(
+    project_id: str = typer.Argument(..., help="项目 ID"),
+    video: Path = typer.Argument(..., exists=True, help="爆款参考视频 MP4 路径"),
+    url: str = typer.Option("", "--url", help="可选来源链接记录"),
+    skip_asr: bool = typer.Option(False, "--skip-asr", help="跳过本地 Whisper 语音转写"),
+) -> None:
+    """导入参考视频：自动物理切镜、抽关键帧、生成总览接触表与本地转写台词。"""
+    console.print(f"[cyan]开始拉片预处理:[/cyan] {video} -> {project_id}")
+    ref = ingest_reference_video(project_id, video, source_url=url, skip_asr=skip_asr)
+    console.print(
+        f"[green]拉片预处理完成！[/green] 检测到 {len(ref.shots)} 个镜头，"
+        f"接触表: {ref.contact_sheet}，总时长 {ref.duration_sec:.2f}s"
+    )
+
+
+@app.command("attach-clip")
+def cmd_attach_clip(
+    project_id: str = typer.Argument(...),
+    shot_id: str = typer.Argument(...),
+    file: Path = typer.Argument(..., exists=True),
+    label: str = typer.Option("", "--label"),
+) -> None:
+    """把生成的视频片段或产品素材挂靠到指定分镜。"""
+    c = attach_candidate_clip(project_id, shot_id, file, label=label)
+    console.print(f"[green]已挂靠片段[/green] {shot_id} -> {c.file_path} ({c.duration_sec:.2f}s)")
+
+
+@app.command("attach-audio")
+def cmd_attach_audio(
+    project_id: str = typer.Argument(...),
+    shot_id: str = typer.Argument(...),
+    file: Path = typer.Argument(..., exists=True),
+) -> None:
+    """为指定分镜挂靠外部配音音频。"""
+    rel, dur = attach_shot_audio(project_id, shot_id, file)
+    console.print(f"[green]已挂靠配音[/green] {shot_id} -> {rel} ({dur:.2f}s)")
+
+
+@app.command("tts")
+def cmd_tts(
+    project_id: str = typer.Argument(...),
+    provider: str = typer.Option("", "--provider", help="minimax | doubao | fish_audio"),
+    overwrite: bool = typer.Option(False, "--overwrite", help="是否覆盖已有配音"),
+) -> None:
+    """调用已配置的商业高情感 TTS 批量生成分镜配音。"""
+    try:
+        res = synthesize_project_audio(project_id, provider=provider or None, overwrite=overwrite)
+        console.print(f"[green]TTS 配音完成:[/green] {res}")
+    except TTSConfigError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        raise typer.Exit(code=1)
+
+
+@app.command("tts-status")
+def cmd_tts_status() -> None:
+    """查看商业 TTS 适配器配置状态。"""
+    for p in list_tts_providers():
+        state = "[green]已就绪[/green]" if p["configured"] else f"[yellow]缺少: {', '.join(p['missing_env'])}[/yellow]"
+        console.print(f"- {p['id']:12s} | {p['name']} | {state}")
+
+
+@app.command("h3-status")
+def cmd_h3_status() -> None:
+    """探测副机 MiniMax H3 视频生成网关在线状态与当前排队数。"""
+    client = MiniMaxH3Client()
+    try:
+        st = client.probe_status()
+        console.print(
+            f"[green]副机 MiniMax H3 在线[/green]（{st['route']} {st['base_url']} · {st['latency_ms']}ms）\n"
+            f"  鉴权: {'通过' if st['auth_ok'] else '未配置或无效'}\n"
+            f"  队列: 运行中 {st['queue_running']} / 排队中 {st['queue_pending']}\n"
+            f"  可用模式: {', '.join(st['modes'])}"
+        )
+    except H3ConfigError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        raise typer.Exit(code=1)
+
+
+@app.command("h3-gen")
+def cmd_h3_gen(
+    project_id: str = typer.Argument(..., help="项目 ID"),
+    shot_id: str = typer.Argument(..., help="分镜 ID，如 S01"),
+    mode: str = typer.Option("i2v", "--mode", "-m", help="i2v | t2v | r2v"),
+    preset: str = typer.Option("hd", "--preset", "-p", help="draft(极速480p) | hd(736x1280 25步) | fhd(864x1536 25步)"),
+    frames: int = typer.Option(0, "--frames", "-f", help="帧数（留 0 用预设默认值，自动对齐 17k+5）"),
+    seed: int = typer.Option(0, "--seed", help="随机种子"),
+) -> None:
+    """向副机 MiniMax H3 发起单镜视频生成，完成后自动下载并挂靠到分镜候选列表。"""
+    client = MiniMaxH3Client()
+    try:
+        res = client.generate_for_shot(
+            project_id=project_id,
+            shot_id=shot_id,
+            mode=mode,
+            preset=preset,
+            total_frames=frames or None,
+            seed=seed,
+            on_progress=lambda msg: console.print(f"[cyan]{msg}[/cyan]"),
+        )
+        cand = res["candidate"]
+        console.print(
+            f"[green]副机 H3 生成完成并已自动挂靠！[/green]\n"
+            f"  分镜: {shot_id} | 耗时: {res['elapsed_sec']}s | job_id: {res['job_id']}\n"
+            f"  片段: {cand['file_path']} ({cand['width']}x{cand['height']}@{cand['fps']}fps, {cand['duration_sec']}s)"
+        )
+    except Exception as exc:
+        console.print(f"[red]生成失败:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+
+@app.command("render")
+def cmd_render(
+    project_id: str = typer.Argument(...),
+    allow_placeholder: bool = typer.Option(False, "--allow-placeholder", help="未传视频的镜头允许用首帧图微推镜占位"),
+    output: str = typer.Option("", "--output", "-o", help="自定义输出文件名"),
+) -> None:
+    """执行 FFmpeg 全自动剪辑，输出最终成片 MP4。"""
+    console.print(f"[cyan]开始 FFmpeg 自动剪辑成片:[/cyan] {project_id}")
+    res = render_project(
+        project_id,
+        allow_placeholder=allow_placeholder,
+        output_name=output or None,
+    )
+    console.print(
+        f"[green]成片导出成功！[/green]\n"
+        f"  文件: {res['output_path']}\n"
+        f"  规格: {res['width']}x{res['height']} @ {res['fps']}fps | 时长 {res['duration_sec']:.2f}s"
+    )
+
+
+@app.command("demo")
+def cmd_demo(
+    project_id: str = typer.Option("demo_coffee_twist", "--id", help="示例项目 ID"),
+    render: bool = typer.Option(True, "--render/--no-render", help="创建后立即执行 FFmpeg 渲染验证"),
+) -> None:
+    """一键生成完整反转带货 Demo 工程（含模拟片段、首帧图、资产卡与音轨）并验证出片。"""
+    proj = create_demo_project(project_id=project_id, overwrite=True)
+    console.print(f"[green]已创建完整示例工程:[/green] {proj.project_id}（共 {len(proj.shots)} 镜）")
+    if render:
+        res = render_project(proj.project_id)
+        console.print(
+            f"[green]Demo 成片已生成:[/green] {res['output_path']} ({res['duration_sec']:.2f}s)"
+        )
+
+
+@app.command("remake-list")
+def cmd_remake_list(
+    status: str = typer.Option("", "--status", "-s", help="按状态筛选，如 waiting_analysis / queued_render / done"),
+) -> None:
+    """列出局域网复刻工作台的任务队列（供本机 AI 快速接单）。"""
+    jobs = list_remake_jobs(status=status or None)
+    if not jobs:
+        console.print("[yellow]当前没有符合条件的局域网复刻任务。[/yellow]")
+        return
+    table = Table(title="局域网复刻任务列表")
+    table.add_column("任务 ID", style="cyan")
+    table.add_column("标题")
+    table.add_column("提单人")
+    table.add_column("模式")
+    table.add_column("状态")
+    table.add_column("进度 / 简报路径")
+    for j in jobs:
+        root = remake_job_dir(j["job_id"])
+        info = j["progress_text"]
+        if j["status"] == "waiting_analysis" and j["analysis_brief_rel"]:
+            info = f"待分析 -> {root / j['analysis_brief_rel']}"
+        table.add_row(
+            j["job_id"],
+            j["title"],
+            j["submitter"],
+            "去重二创" if j["mode"] == "remix" else "纯换品",
+            j["status"],
+            info,
+        )
+    console.print(table)
+
+
+@app.command("remake-submit-plan")
+def cmd_remake_submit_plan(
+    job_id: str = typer.Argument(..., help="任务 ID，如 rm_20261212_..."),
+    plan_file: Path | None = typer.Option(None, "--file", "-f", help="plan.json 路径（默认读取任务目录下的 plan.json）"),
+) -> None:
+    """校验本机 AI 写好的 plan.json，并把任务推入副机 H3 串行渲染队列。"""
+    import json
+
+    root = remake_job_dir(job_id)
+    target = plan_file or (root / "plan.json")
+    if not target.exists():
+        console.print(f"[red]找不到提示词方案文件:[/red] {target}")
+        raise typer.Exit(code=1)
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    plan = RemakePlan.model_validate(raw)
+    updated = save_remake_plan(job_id, plan, queue_render=True)
+    console.print(
+        f"[green]方案校验通过并已进入副机渲染队列！[/green]\n"
+        f"  任务: {updated['job_id']} ({updated['title']})\n"
+        f"  镜头数: {updated['shots_total']} | 状态: {updated['status']}\n"
+        f"  说明: 若工作台服务正在运行，后台 Worker 将在 2 秒内自动接单推给副机。"
+    )
+
+
+@app.command("remake-run")
+def cmd_remake_run(
+    job_id: str = typer.Argument(..., help="任务 ID"),
+) -> None:
+    """命令行同步执行单条复刻任务（若未切镜则先切镜，若已有 plan.json 则直接调副机渲染与合成）。"""
+    job = get_remake_job(job_id)
+    if job["status"] in ("queued_preprocess", "preprocessing", "failed") and not job["has_plan"]:
+        res = preprocess_remake_job(job_id)
+        console.print(f"[green]切镜完成，已进入待分析:[/green] {remake_job_dir(job_id) / res['analysis_brief_rel']}")
+        return
+    if not job["has_plan"]:
+        console.print(f"[yellow]任务 {job_id} 尚无 plan.json，请先完成本机分析写词。[/yellow]")
+        raise typer.Exit(code=1)
+    res = run_remake_render_job(job_id)
+    console.print(
+        f"[green]成片已上架前端工作台！[/green]\n"
+        f"  纯净母版: {remake_job_dir(job_id) / res['output_clean_rel']}\n"
+        f"  贴字终稿: {(remake_job_dir(job_id) / res['output_subtitled_rel']) if res['output_subtitled_rel'] else '未启用字幕'}"
+    )
+
+
+def _pick_available_port(bind_host: str, preferred_port: int) -> int:
+    """检测端口是否可用；若被占用则自动顺延寻找空闲端口，避免启动后浏览器误打到别的服务。"""
+    import socket
+
+    for candidate in (preferred_port, *range(max(preferred_port + 1, 8788), preferred_port + 50)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((bind_host, candidate))
+                return candidate
+            except OSError:
+                continue
+    return preferred_port
+
+
+@app.command("serve")
+def cmd_serve(
+    host: str = typer.Option(config.HOST, "--host", help="监听地址（加 --lan 自动绑定 0.0.0.0）"),
+    port: int = typer.Option(config.PORT, "--port", help="端口"),
+    lan: bool = typer.Option(False, "--lan", help="局域网模式：自动监听 0.0.0.0 并输出同事可访问的内网网址"),
+) -> None:
+    """启动本地 / 局域网复刻工作台与短剧审查台。"""
+    import uvicorn
+
+    ensure_builtin_audio_library()
+    bind_host = "0.0.0.0" if lan else host
+    actual_port = _pick_available_port(bind_host, port)
+    if actual_port != port:
+        console.print(f"[yellow]端口 {port} 已被其他程序占用，已自动切换至空闲端口 {actual_port}[/yellow]")
+    console.print(f"[bold green]启动极简复刻工作台:[/bold green] http://127.0.0.1:{actual_port}")
+    if bind_host == "0.0.0.0":
+        lan_ip = get_lan_ip()
+        console.print(f"[bold cyan]局域网同事访问地址:[/bold cyan] http://{lan_ip}:{actual_port}")
+    console.print(f"[dim]原 AI 短剧审查工作台路径:[/dim] http://127.0.0.1:{actual_port}/studio")
+    uvicorn.run("drama_studio.web.app:app", host=bind_host, port=actual_port, reload=False)
+
+
+if __name__ == "__main__":
+    app()

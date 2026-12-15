@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>爆款视频复刻工作台</title>
+  <link rel="stylesheet" href="/static/remake.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧边栏导航 -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+          </div>
+          <span class="brand-name">视频复刻</span>
+        </div>
+
+        <nav class="nav-list" aria-label="主导航">
+          <button type="button" class="nav-item active" data-view="create">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="16"></line>
+              <line x1="8" y1="12" x2="16" y2="12"></line>
+            </svg>
+            <span>新建复刻</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="tasks">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+              <line x1="8" y1="21" x2="16" y2="21"></line>
+              <line x1="12" y1="17" x2="12" y2="21"></line>
+            </svg>
+            <span>任务与成片</span>
+            <span id="navActiveBadge" class="nav-badge hidden">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="products">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+            </svg>
+            <span>产品库</span>
+            <span id="navProdCount" class="nav-count">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <button type="button" id="btnProbeH3" class="side-util" title="点击刷新副机状态">
+          <span id="h3Dot" class="status-dot"></span>
+          <span id="h3Label">副机检测中...</span>
+        </button>
+
+        <button type="button" id="btnEditUser" class="side-util" title="点击设置你的名字，方便筛选自己的任务">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+          <span id="sidebarUserText">设置昵称</span>
+        </button>
+
+        <button type="button" id="btnCopyLan" class="side-util" title="点击复制局域网链接发给同事">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          <span id="lanUrlText">复制局域网地址</span>
+        </button>
+
+        <a href="/studio" class="side-studio-link">切换到 AI 短剧带货工作台 →</a>
+      </div>
+    </aside>
+
+    <!-- 右侧主工作区 -->
+    <main class="main-canvas">
+      <!-- 板块 1：新建复刻 -->
+      <section id="viewCreate" class="view-pane view-narrow">
+        <div class="view-header">
+          <h1>新建复刻任务</h1>
+          <p>上传参考视频并选择产品，提交后本机自动分析、副机生成并上架成片。</p>
+        </div>
+
+        <form id="submitForm" class="card create-card">
+          <!-- Step 1 -->
+          <div class="step-section">
+            <div class="step-label">
+              <span class="step-num">1</span>
+              <span>上传参考视频</span>
+            </div>
+            <div id="videoDropzone" class="video-drop">
+              <input id="inpVideo" type="file" accept="video/mp4,video/quicktime,video/*" hidden />
+              <div id="videoPlaceholder" class="drop-empty">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                <div class="drop-title">拖拽或点击上传 MP4 视频</div>
+                <div class="drop-sub">支持竖屏爆款视频，提交前可直接预览确认</div>
+              </div>
+              <div id="videoSelected" class="video-preview hidden">
+                <video id="videoLocalPreview" muted playsinline controls></video>
+                <button type="button" id="btnClearVideo" class="icon-close" title="重新选择">×</button>
+                <div id="videoFileName" class="video-caption"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 2 -->
+          <div class="step-section">
+            <div class="step-label-row">
+              <div class="step-label">
+                <span class="step-num">2</span>
+                <span>选择产品</span>
+              </div>
+              <button type="button" id="btnGoProducts" class="link-btn">管理产品库 →</button>
+            </div>
+            <input id="inpTempProduct" type="file" accept="image/*" hidden />
+            <div id="createProductGrid" class="create-prod-grid"></div>
+          </div>
+
+          <!-- Step 3 -->
+          <div class="step-section">
+            <div class="step-label">
+              <span class="step-num">3</span>
+              <span>复刻方式与备注</span>
+            </div>
+
+            <div class="mode-cards" role="radiogroup" aria-label="复刻方式">
+              <button type="button" class="mode-card active" data-mode="swap">
+                <span class="mode-radio"></span>
+                <div>
+                  <div class="mode-title">纯换品</div>
+                  <div class="mode-desc">只换产品，保留原视频场景与人物/宠物</div>
+                </div>
+              </button>
+              <button type="button" class="mode-card" data-mode="remix">
+                <span class="mode-radio"></span>
+                <div>
+                  <div class="mode-title">去重二创</div>
+                  <div class="mode-desc">换产品 + 换宠物/背景，提高原创度</div>
+                </div>
+              </button>
+            </div>
+
+            <input
+              id="inpNote"
+              class="text-input"
+              type="text"
+              placeholder="需求备注（选填）：例如换柯基、浅灰沙发、顶部加英文钩子文案..."
+              maxlength="220"
+            />
+          </div>
+
+          <div class="create-footer">
+            <span id="submitterHint" class="muted-small"></span>
+            <button id="btnSubmit" type="submit" class="btn-primary btn-lg">提交制作</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 板块 2：任务与成片 -->
+      <section id="viewTasks" class="view-pane view-wide hidden">
+        <div class="view-header-row">
+          <div>
+            <h1>任务与成片</h1>
+            <p>实时查看处理进度，完成后可直接在线对比预览与一键下载。</p>
+          </div>
+          <button type="button" id="btnNewFromTasks" class="btn-primary">+ 新建复刻</button>
+        </div>
+
+        <!-- 上区：进行中（无任务时自动隐藏） -->
+        <div id="activeSection" class="active-section hidden">
+          <div class="section-title">进行中 <span id="activeCountTag" class="soft-count">0</span></div>
+          <div id="activeList" class="active-list"></div>
+        </div>
+
+        <!-- 下区：成片库 -->
+        <div class="done-section">
+          <div class="done-toolbar">
+            <div class="section-title">成片库 <span id="doneCountTag" class="soft-count">0</span></div>
+            <div class="toolbar-right">
+              <div class="seg-control">
+                <button type="button" class="seg-btn active" data-scope="all">全部</button>
+                <button type="button" class="seg-btn" data-scope="mine">只看我的</button>
+              </div>
+              <input id="inpSearchDone" class="search-input" type="search" placeholder="搜索视频或提单人..." />
+            </div>
+          </div>
+
+          <div id="doneGrid" class="done-grid"></div>
+          <div id="doneEmpty" class="empty-card hidden">
+            暂无已完成的成片。提交任务并完成后会自动展示在这里。
+          </div>
+        </div>
+      </section>
+
+      <!-- 板块 3：产品库 -->
+      <section id="viewProducts" class="view-pane view-wide hidden">
+        <div class="view-header-row">
+          <div>
+            <h1>公司产品库</h1>
+            <p>集中管理常用产品图与中文名称，所有同事新建复刻任务时可直接点选。</p>
+          </div>
+          <button type="button" id="btnAddProduct" class="btn-primary">+ 添加产品</button>
+        </div>
+
+        <div id="libraryGrid" class="library-grid"></div>
+        <div id="libraryEmpty" class="empty-card hidden">
+          产品库还是空的，点击右上角「+ 添加产品」上传第一张公司产品图。
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 弹窗：添加 / 编辑产品 -->
+  <div id="productModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="productModalTitle">添加产品</h3>
+        <button type="button" id="btnCloseProdModal" class="modal-close">×</button>
+      </div>
+      <form id="productModalForm" class="modal-body">
+        <div id="modalImageField" class="modal-field">
+          <label>产品图片</label>
+          <div id="modalImgDrop" class="modal-img-drop">
+            <input id="inpModalProdImg" type="file" accept="image/*" hidden />
+            <div id="modalImgPlaceholder" class="muted-small">点击上传清晰产品图（PNG / JPG）</div>
+            <img id="modalImgPreview" class="hidden" alt="预览" />
+          </div>
+        </div>
+
+        <div class="modal-field">
+          <label for="inpModalProdName">产品名称</label>
+          <input id="inpModalProdName" class="text-input" type="text" required maxlength="40" placeholder="如：蓝色6灯飞碟球" />
+        </div>
+
+        <div class="modal-field">
+          <label for="inpModalProdCat">分类标签（选填）</label>
+          <input id="inpModalProdCat" class="text-input" type="text" maxlength="24" placeholder="如：宠物玩具 / 家居好物" />
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" id="btnCancelProdModal" class="btn-secondary">取消</button>
+          <button type="submit" id="btnSaveProdModal" class="btn-primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：设置当前同事昵称 -->
+  <div id="userModal" class="modal-backdrop hidden">
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h3>设置你的名字</h3>
+        <button type="button" id="btnCloseUserModal" class="modal-close">×</button>
+      </div>
+      <form id="userModalForm" class="modal-body">
+        <div class="modal-field">
+          <label for="inpUserModalName">提单署名</label>
+          <input id="inpUserModalName" class="text-input" type="text" maxlength="20" placeholder="如：小王 / 投放A组" />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btnCancelUserModal" class="btn-secondary">取消</button>
+          <button type="submit" class="btn-primary">确定</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/remake.js"></script>
+</body>
+</html>

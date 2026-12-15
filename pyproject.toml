@@ -1,0 +1,40 @@
+[project]
+name = "drama-studio"
+version = "0.1.0"
+description = "AI 短剧带货创业广告人机协同流水线：拉片切镜、分镜运镜、反推提示词与 FFmpeg 全自动剪辑工作台"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "python-multipart>=0.0.12",
+    "python-dotenv>=1.0.1",
+    "httpx>=0.27.0",
+    "pillow>=10.4.0",
+    "scenedetect>=0.6.4",
+    "opencv-python-headless>=4.10.0",
+    "faster-whisper>=1.0.3",
+    "typer>=0.12.5",
+    "rich>=13.9.0",
+    "numpy>=1.26.0",
+    "edge-tts>=7.4.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[project.scripts]
+drama-studio = "drama_studio.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["drama_studio"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

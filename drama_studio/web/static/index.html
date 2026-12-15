@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 短剧带货流水线 · 审查与剪辑工作台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <div>
+        <h1>AI 短剧带货工作台</h1>
+        <p class="brand-sub">Agent 剧本拉片大脑 · 本地审查 · FFmpeg 全自动出片</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <select id="projectSelect" class="select-input" aria-label="选择项目"></select>
+      <button id="btnProbeH3" class="btn btn-ghost" title="手动探测副机 MiniMax H3 在线状态与排队长度">副机 H3：未探测</button>
+      <button id="btnRefresh" class="btn btn-ghost" title="同步 AI 刚刚修改的 storyboard.json">刷新同步</button>
+      <button id="btnNewProject" class="btn btn-secondary">新建项目</button>
+      <button id="btnIngestRef" class="btn btn-secondary">导入参考视频拉片</button>
+      <button id="btnCreateDemo" class="btn btn-ghost">生成示例 Demo</button>
+      <button id="btnRenderMain" class="btn btn-primary">一键合成成片</button>
+    </div>
+  </header>
+
+  <div id="taskBanner" class="task-banner hidden">
+    <span id="taskSpinner" class="spinner"></span>
+    <span id="taskText">处理中...</span>
+  </div>
+
+  <main id="appShell" class="workspace">
+    <!-- 左侧主审查流 -->
+    <section class="main-column">
+      <div id="emptyState" class="empty-state hidden">
+        <h2>还没有短剧项目</h2>
+        <p>你可以先点右上角 <strong>生成示例 Demo</strong> 体验完整 4 镜反转带货全流程，或直接 <strong>新建项目</strong> 并在对话里让我帮你拉片/写剧本。</p>
+      </div>
+
+      <div id="projectContent" class="hidden">
+        <!-- 工程摘要与参考拉片区 -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <span id="badgeMode" class="pill pill-mode">卖点原创</span>
+              <span id="badgeAspect" class="pill">9:16 竖屏</span>
+              <h2 id="projTitle" class="proj-title"></h2>
+            </div>
+            <div class="progress-stats">
+              <span id="statShots">0 镜</span>
+              <span id="statClips">片段 0/0</span>
+              <span id="statAudio">音轨 0/0</span>
+            </div>
+          </div>
+
+          <div class="brief-grid">
+            <div class="brief-box">
+              <label>产品 / 创业项目卖点</label>
+              <textarea id="inpProductBrief" rows="2" placeholder="在对话里告诉我产品卖点，或直接在这里编辑..."></textarea>
+            </div>
+            <div class="brief-box">
+              <label>反转钩子与梗策略</label>
+              <textarea id="inpHookStrategy" rows="2" placeholder="前3秒钩子、反转梗与丝滑植入思路..."></textarea>
+            </div>
+            <div class="brief-box">
+              <label>广告合规提示</label>
+              <textarea id="inpCompliance" rows="2" placeholder="违禁词检查与替换记录..."></textarea>
+            </div>
+          </div>
+
+          <!-- 拉片总览条（仅当已导入参考视频时显示） -->
+          <div id="refSummaryBox" class="ref-summary hidden">
+            <div class="ref-summary-head">
+              <strong>爆款参考视频拉片素材</strong>
+              <span id="refMetaInfo" class="muted"></span>
+              <button id="btnViewContactSheet" class="btn btn-xs btn-secondary">查看全片拉片拼图</button>
+            </div>
+            <p id="refTranscriptPreview" class="ref-transcript"></p>
+          </div>
+        </section>
+
+        <!-- 人物 / 场景 / 产品 / Blender 白模资产库 -->
+        <section class="panel">
+          <div class="panel-header">
+            <h3>角色 / 场景 / 产品资产库（保证跨镜头不穿帮）</h3>
+            <button id="btnToggleAddAsset" class="btn btn-xs btn-secondary">+ 添加资产图</button>
+          </div>
+          <form id="addAssetForm" class="inline-form hidden">
+            <input name="name" type="text" required placeholder="资产名，如：主角小林 / 产品瓶" />
+            <select name="asset_type">
+              <option value="character">人物角色</option>
+              <option value="product">产品实拍/包装</option>
+              <option value="scene">固定场景</option>
+              <option value="blender_blockout">Blender 白模</option>
+            </select>
+            <input name="prompt_tags" type="text" placeholder="一致性英文/中文特征词" />
+            <input name="file" type="file" accept="image/*" />
+            <button type="submit" class="btn btn-xs btn-primary">保存资产</button>
+          </form>
+          <div id="assetsGrid" class="assets-grid"></div>
+        </section>
+
+        <!-- 分镜审查流 -->
+        <section class="shots-section">
+          <div class="section-bar">
+            <h3>分镜审查与素材回传（共 <span id="shotCountTitle">0</span> 镜）</h3>
+            <div class="section-actions">
+              <button id="btnAddShot" class="btn btn-xs btn-secondary">+ 新增分镜</button>
+            </div>
+          </div>
+          <div id="shotsList" class="shots-list"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- 右侧成片包装与预览控制台 -->
+    <aside id="studioSidebar" class="sidebar hidden">
+      <div class="panel sticky-panel">
+        <h3>成片包装与导出总控</h3>
+
+        <div class="form-group">
+          <label class="check-row">
+            <input type="checkbox" id="chkTopBanner" />
+            <span>开启顶部悬念大标题条</span>
+          </label>
+          <input id="inpTopBanner" type="text" placeholder="如：老板让我3天清空库存，我反手…" />
+        </div>
+
+        <div class="form-group row-2">
+          <label class="check-row">
+            <input type="checkbox" id="chkSubtitle" />
+            <span>烧录高亮字幕</span>
+          </label>
+          <div class="mini-field">
+            <span>字号</span>
+            <input id="inpFontSize" type="number" min="36" max="96" value="62" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>背景音乐（assets/bgm/）</label>
+          <select id="selBgm" class="select-input full"></select>
+          <div class="row-2 mt-6">
+            <div class="mini-field">
+              <span>BGM音量</span>
+              <input id="inpBgmVol" type="range" min="0" max="0.6" step="0.02" value="0.22" />
+              <span id="lblBgmVol">22%</span>
+            </div>
+            <label class="check-row">
+              <input type="checkbox" id="chkDucking" />
+              <span>人声自动闪避</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>高情感商业 TTS 状态</label>
+          <select id="selTtsProvider" class="select-input full"></select>
+          <p id="ttsHint" class="hint-text"></p>
+          <button id="btnRunTts" class="btn btn-secondary full mt-6">批量生成分镜配音</button>
+        </div>
+
+        <div class="form-group">
+          <label class="check-row">
+            <input type="checkbox" id="chkPlaceholder" />
+            <span>未传视频的镜头先用首帧图推镜占位预演</span>
+          </label>
+          <button id="btnRenderSide" class="btn btn-primary full mt-6">一键合成 9:16 成片 MP4</button>
+        </div>
+
+        <div class="preview-box">
+          <div class="preview-head">
+            <strong>最新成片预览</strong>
+            <a id="btnDownloadOutput" class="btn btn-xs btn-ghost hidden" download>下载 MP4</a>
+          </div>
+          <div id="outputPreviewWrap" class="output-player-wrap">
+            <p class="muted">尚未合成成片，点击上方按钮一键剪辑。</p>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 弹窗：新建项目 -->
+  <div id="modalNewProject" class="modal hidden">
+    <div class="modal-card">
+      <h3>新建短剧带货项目</h3>
+      <form id="formNewProject">
+        <div class="form-group">
+          <label>项目标题</label>
+          <input name="title" type="text" required placeholder="例如：咖啡轻创业反转带货第1条" />
+        </div>
+        <div class="form-group row-2">
+          <div>
+            <label>创作模式</label>
+            <select name="mode" class="select-input full">
+              <option value="original">卖点原创</option>
+              <option value="reference_remake">爆款拉片二创</option>
+            </select>
+          </div>
+          <div>
+            <label>画幅比例</label>
+            <select name="aspect_ratio" class="select-input full">
+              <option value="9:16">9:16 竖屏（1080×1920）</option>
+              <option value="16:9">16:9 横屏（1920×1080）</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>产品 / 创业卖点简介（可选）</label>
+          <textarea name="product_brief" rows="3" placeholder="写明产品、人群与期望的反转风格..."></textarea>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close="modalNewProject">取消</button>
+          <button type="submit" class="btn btn-primary">创建项目</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：导入参考视频拉片 -->
+  <div id="modalIngest" class="modal hidden">
+    <div class="modal-card">
+      <h3>导入爆款参考视频（自动切镜 + 转写）</h3>
+      <p class="hint-text">上传本地 MP4 后会自动切分镜头、抽取每镜关键帧并生成拉片拼图；完成后回对话让我看拼图即可反推提示词与二创改写。</p>
+      <form id="formIngest">
+        <div class="form-group">
+          <label>选择参考视频（MP4 / MOV）</label>
+          <input name="file" type="file" accept="video/*" required />
+        </div>
+        <div class="form-group">
+          <label>来源链接备忘（可选）</label>
+          <input name="source_url" type="text" placeholder="粘贴抖音/小红书链接留档（选填）" />
+        </div>
+        <label class="check-row">
+          <input name="skip_asr" type="checkbox" />
+          <span>跳过本地 Whisper 语音转写（仅快速切镜抽帧）</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close="modalIngest">取消</button>
+          <button type="submit" class="btn btn-primary">开始拉片预处理</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：大图预览 -->
+  <div id="modalLightbox" class="modal hidden" data-close="modalLightbox">
+    <div class="lightbox-inner">
+      <img id="lightboxImg" src="" alt="大图预览" />
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

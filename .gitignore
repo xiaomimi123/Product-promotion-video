@@ -1,0 +1,34 @@
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Secrets, credentials & local databases
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# OS & editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Generated heavy media, local projects & private company assets
+projects/*
+!projects/.gitkeep
+assets/products/
+tk带货视频/
+公司产品/
+参考视频/
