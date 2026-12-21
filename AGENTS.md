@@ -111,3 +111,18 @@
    - 先出「角色/产品/场景恒定锚点表 + 逐镜节拍大纲（单镜 4–8 秒，中文长口播默认走无声强演戏 + 逼真拟音 + 后期配音）」交用户拍板，再逐镜交付英文干净首帧生图词与双档位 Muse I2V/T2V 提示词。
 3. **成片局部偏差定向返工**：
    - 运行 `muse_forensics.py compare "<原片.mp4>" "<muse成片.mp4>"` 生成同秒数 10% 网格并排对比图，只改造成偏差的 1–2 个段落，绝不推倒重写。
+
+---
+
+## 八、前端版本管理与更新日志铁律
+
+**凡是修改 `drama_studio/web/static/` 下任何前端文件（HTML / CSS / JS），必须同步升级前端版本号并写清本次升级内容**，确保同事和开发者随时可知当前页面版本与升级明细：
+
+1. **升级单源版本文件** `drama_studio/web/static/version.json`：
+   - 按 SemVer（`X.Y.Z`）递增 `version`（修 Bug 升修订号 `Z`，加功能升次版本号 `Y`，大改版升主版本号 `X`）并更新 `updated_at`；
+   - 在 `releases` 顶部新增对应版本条目（`version` / `date` / `title` / `changes[]`），用简洁中文列出面向用户的功能新增与问题修复。
+2. **同步前端版本号引用**（由 `tests/test_remake_workbench.py::test_frontend_version_consistency` 自动强校验）：
+   - 更新 `drama_studio/web/static/remake.html` 中 `remake.css?v=<X.Y.Z>`、`remake.js?v=<X.Y.Z>` 及默认显示文本；
+   - 更新 `drama_studio/web/static/index.html` 中 `styles.css?v=<X.Y.Z>`、`app.js?v=<X.Y.Z>` 及默认显示文本；
+   - 更新 `drama_studio/web/static/remake.js` 与 `drama_studio/web/static/app.js` 顶部的 `const FRONTEND_VERSION = "<X.Y.Z>";`。
+3. **同步仓库变更记录**：将本次升级要点追加到根目录 `CHANGELOG.md`，并运行 `uv run pytest -q` 验证版本号一致性测试通过。

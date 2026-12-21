@@ -15,3 +15,18 @@
   1. **剧情说话片必写完整双引号台词撬开嘴部**：绝不在声音层写“无对白/不硬念”，必须按秒数写清说话人语气与双引号中文台词（如 `Q235B` 转写为易读 `Q二三五B`），同时在动作里强调下颌与唇齿随台词大幅张合；即便后期计划静音贴原声，也能获得自然开口画面。
   2. **参数全落官方整秒档**：分段目标时长统一对齐 `5s / 6s / 8s / 10s`。
   3. **加前半段禁出锁**：对中后段入画的人物/手部，在前半段时间轴与否定清单显式写死「前 X.XX 秒严禁提前入画」。
+
+### 2026-12-21 多卡长流水线渲染「静默掉卡、长期退化为单卡慢跑」根因
+- **现象**：双 RTX 5080 集群两台节点均在线（`h3-status` 显示 `2/2`），但长队列连续跑多个任务后，其中一台显卡（`节点1`）长期处于 `0运行/0排队` 空闲状态，所有镜头仅由另一台显卡单卡串行渲染，进度条仍误显「2机并发生成」。
+- **根因**：① 任务切换间隙两张卡同时触发 `_try_prefetch_next_job()`，先抢到 `claim_lock` 的卡正在准备新任务时，后抢锁的卡因 `acquire(blocking=False)` 返回 `False` 而看到 `_total_gpu_in_flight() == 0 and not _ordered_gpu_jobs()`，直接 `return` 退出并将自己永久移出 `alive_node_ids`；② 节点中途连续失败 2 次被 `alive_node_ids.discard()` 后从未回放进 `_rejoin_monitor` 探活表，且 `rejoin_thread` 仅在启动时存在初始离线节点才创建，导致该卡在整个长批次内永不重连。
+- **避坑规则**：
+  1. 跨任务预取必须用 `prefetch_in_flight` 计数器与 `"fetched" / "busy" / "empty"` 三态区分「其他卡正在预取」与「队列真为空」，任一卡在 `prefetch_in_flight > 0` 时绝不退出；
+  2. 多卡集群只要配置节点数 > 1 就必须常驻 `_rejoin_monitor`，中途被隔离节点统一进入带冷却时间的 `standby_map`，探活恢复后立即热重连补回并发槽。
+
+### 2026-12-21 自动接单 Bot 单任务暴烧 Token（每单 12~26 轮 LLM）根因与护栏
+- **现象**：接单 Bot（`复刻接单员`）在短时间内消耗大量 Token，单条 5~9 镜视频的拉片写词任务往往持续 12~26 轮工具调用。
+- **根因**：① `.env` 未指定思考档位，`antigravity` 默认落到 `gemini-4-neon` 的 `high` 档；② 派单指令未内联 `RemakePlan` 精简 Schema 反而让 Bot 去读 `SKILL.md`，导致 40% 任务每单都用 `Get-ChildItem`/`Select-String` 扫仓库并整文件读取 `remake_store.py`/`remake_worker.py`/`cli.py`；③ 85% 任务把整条 `reference.mp4` 视频、音频和 20~47 张单帧 JPG 全塞进上下文，后续 12~26 轮工具调用每轮重发巨量多模态上下文。
+- **避坑规则**：
+  1. 自动化接单 Prompt 必须**自包含精简 Schema 与 CLI 命令**，并显式禁止翻源码、扫仓库、读整条 `reference.mp4` 及全量单帧图；
+  2. 多模态输入按需极简：默认单轮并行读 `analysis_brief.md` + `plan_draft.json` + `contact_sheet.jpg` + 产品图，仅 `auto`/`product_sfx` 听 1 次音频，目标 3~4 轮完结；
+  3. 明确通过 `orca bot set` 与 `.env` 为后台自动化 Bot 锁定 `medium` 思考档位，避免继承默认 `high` 档。

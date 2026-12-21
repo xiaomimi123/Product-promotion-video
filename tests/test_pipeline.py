@@ -82,13 +82,27 @@ def test_demo_render_and_reference_ingest_end_to_end():
         shutil.rmtree(project_dir(ref_pid), ignore_errors=True)
 
 
-def test_web_api_endpoints():
+def test_web_api_endpoints(monkeypatch, tmp_path):
+    from drama_studio import config as ds_config
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
     pid = "test_web_api_proj"
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
     try:
         with TestClient(app) as client:
             r = client.get("/")
             assert r.status_code == 200
-            assert "AI 短剧带货工作台" in r.text
+            assert "爆款视频复刻工作台" in r.text
+
+            r_studio = client.get("/studio")
+            assert r_studio.status_code == 200
+            assert "AI 短剧带货工作台" in r_studio.text
 
             r = client.post(
                 "/api/projects",
@@ -123,6 +137,8 @@ def test_web_api_endpoints():
             assert r_h3.status_code == 200
             assert r_h3.json()["online"] is None
     finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
         shutil.rmtree(project_dir(pid), ignore_errors=True)
 
 

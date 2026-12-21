@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -592,3 +594,117 @@ class MiniMaxH3Client:
             "elapsed_sec": elapsed,
             "route": health.get("route", ""),
         }
+
+
+@dataclass
+class H3WorkerNode:
+    """局域网多卡并发池中的单个 H3 算力节点。"""
+
+    node_id: str
+    name: str
+    client: MiniMaxH3Client
+
+
+def build_h3_worker_nodes(raw: str | None = None) -> list[H3WorkerNode]:
+    """根据配置构建 H3 算力节点列表（支持单机/多机并发）。"""
+    specs = config.parse_h3_workers(raw)
+    nodes: list[H3WorkerNode] = []
+    for item in specs:
+        nodes.append(
+            H3WorkerNode(
+                node_id=item["node_id"],
+                name=item["name"],
+                client=MiniMaxH3Client(
+                    primary_url=item["base_url"],
+                    fallback_url=item["fallback_url"],
+                    api_key=item["api_key"],
+                ),
+            )
+        )
+    return nodes
+
+
+def probe_h3_cluster(nodes: list[H3WorkerNode] | None = None) -> dict[str, Any]:
+    """并发探测所有已配置 H3 算力节点的在线状态、鉴权与当前队列。"""
+    pool = nodes if nodes is not None else build_h3_worker_nodes()
+    presets = {k: v["label"] for k, v in H3_PRESETS.items()}
+    if not pool:
+        return {
+            "configured": False,
+            "online": False,
+            "auth_ok": False,
+            "nodes_total": 0,
+            "nodes_online": 0,
+            "queue_pending": 0,
+            "queue_running": 0,
+            "nodes": [],
+            "presets": presets,
+            "error": "尚未配置 H3 算力节点。",
+        }
+
+    def _probe_one(node: H3WorkerNode) -> dict[str, Any]:
+        if not node.client.is_configured():
+            return {
+                "node_id": node.node_id,
+                "name": node.name,
+                "base_url": node.client.primary_url or node.client.fallback_url,
+                "configured": False,
+                "online": False,
+                "auth_ok": False,
+                "latency_ms": 0,
+                "queue_pending": 0,
+                "queue_running": 0,
+                "modes": [],
+                "error": "未配置密钥或地址",
+            }
+        try:
+            st = node.client.probe_status()
+            return {
+                "node_id": node.node_id,
+                "name": node.name,
+                "base_url": st.get("base_url", node.client.primary_url),
+                "route": st.get("route", ""),
+                "configured": True,
+                "online": bool(st.get("online")),
+                "auth_ok": bool(st.get("auth_ok")),
+                "latency_ms": int(st.get("latency_ms", 0)),
+                "queue_pending": int(st.get("queue_pending", 0)),
+                "queue_running": int(st.get("queue_running", 0)),
+                "modes": st.get("modes", []),
+                "error": "" if st.get("auth_ok") else "鉴权未通过",
+            }
+        except Exception as exc:
+            return {
+                "node_id": node.node_id,
+                "name": node.name,
+                "base_url": node.client.primary_url or node.client.fallback_url,
+                "configured": True,
+                "online": False,
+                "auth_ok": False,
+                "latency_ms": 0,
+                "queue_pending": 0,
+                "queue_running": 0,
+                "modes": [],
+                "error": str(exc),
+            }
+
+    with ThreadPoolExecutor(max_workers=min(8, len(pool))) as ex:
+        results = list(ex.map(_probe_one, pool))
+
+    online_nodes = [r for r in results if r["online"] and r["auth_ok"]]
+    first_online = online_nodes[0] if online_nodes else (next((r for r in results if r["online"]), None))
+    return {
+        "configured": any(r["configured"] for r in results),
+        "online": len(online_nodes) > 0,
+        "auth_ok": len(online_nodes) > 0,
+        "route": first_online.get("route", "") if first_online else "",
+        "base_url": first_online.get("base_url", "") if first_online else "",
+        "latency_ms": first_online.get("latency_ms", 0) if first_online else 0,
+        "nodes_total": len(results),
+        "nodes_online": len(online_nodes),
+        "queue_pending": sum(r["queue_pending"] for r in online_nodes),
+        "queue_running": sum(r["queue_running"] for r in online_nodes),
+        "modes": first_online.get("modes", []) if first_online else [],
+        "nodes": results,
+        "presets": presets,
+    }

@@ -2,43 +2,68 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import shutil
+import subprocess
 import tempfile
+import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from drama_studio.analyzer import ingest_reference_video
 from drama_studio.config import BGM_DIR, PORT, SFX_DIR, ensure_base_dirs
 from drama_studio.demo import create_demo_project
-from drama_studio.h3_client import H3_PRESETS, H3ConfigError, MiniMaxH3Client
+from drama_studio.h3_client import (
+    H3_PRESETS,
+    H3ConfigError,
+    MiniMaxH3Client,
+    build_h3_worker_nodes,
+    probe_h3_cluster,
+)
 from drama_studio.models import RenderSettings, Shot
+from drama_studio.remake_agent import RemakeAgentError, get_auto_agent_status
 from drama_studio.remake_store import (
     RemakePlan,
+    authenticate_user,
+    clear_product_sfx,
+    count_users,
     create_product,
     create_remake_job,
+    create_session,
     delete_product,
     delete_remake_job,
+    delete_session,
+    enrich_jobs_queue_eta,
     get_lan_ip,
     get_remake_job,
+    get_user_by_session,
     init_remake_db,
     list_product_presets,
     list_products,
     list_remake_jobs,
+    list_users,
+    register_user,
     remake_job_dir,
     resolve_product_image,
     resolve_product_preset,
+    resolve_product_sfx,
     retry_remake_job,
     save_remake_plan,
+    set_product_sfx,
+    update_own_profile,
     update_product,
+    update_user_by_admin,
 )
-from drama_studio.remake_worker import worker_manager
+from drama_studio.remake_worker import dispatch_remake_agent_analysis, worker_manager
 from drama_studio.renderer import render_project
 from drama_studio.sfx_gen import ensure_builtin_audio_library
 from drama_studio.storage import (
@@ -56,6 +81,54 @@ from drama_studio.storage import (
 from drama_studio.tts import TTSConfigError, list_tts_providers, synthesize_project_audio
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+INTAKE_STATE_FILE = STATIC_DIR / "intake_state.json"
+DEFAULT_INTAKE_PAUSE_REASON = "当前排队任务较多，已临时暂停前端新任务接单；已有任务继续正常渲染，已完成成片可正常预览与下载。"
+
+
+def _load_intake_state() -> dict[str, Any]:
+    """读取单源前端接单开关（drama_studio/web/static/intake_state.json）。"""
+    if not INTAKE_STATE_FILE.exists():
+        return {"paused": False, "reason": "", "updated_at": ""}
+    try:
+        data = json.loads(INTAKE_STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "paused": bool(data.get("paused", False)),
+                "reason": str(data.get("reason") or ""),
+                "updated_at": str(data.get("updated_at") or ""),
+            }
+    except Exception:
+        pass
+    return {"paused": False, "reason": "", "updated_at": ""}
+
+
+def _save_intake_state(paused: bool, reason: str = "") -> dict[str, Any]:
+    """原子更新前端接单开关，前后端即时生效。"""
+    from datetime import datetime, timezone
+
+    state = {
+        "paused": bool(paused),
+        "reason": (reason or "").strip() or (DEFAULT_INTAKE_PAUSE_REASON if paused else ""),
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    tmp = INTAKE_STATE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(INTAKE_STATE_FILE)
+    return state
+
+
+def _load_frontend_version() -> dict[str, Any]:
+    """读取单源前端版本与更新日志（drama_studio/web/static/version.json）。"""
+    path = STATIC_DIR / "version.json"
+    if not path.exists():
+        return {"version": "0.0.0", "updated_at": "", "releases": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("version"):
+            return data
+    except Exception:
+        pass
+    return {"version": "0.0.0", "updated_at": "", "releases": []}
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -135,6 +208,252 @@ def studio_page() -> HTMLResponse:
 
 
 # =====================================================================
+# 员工账号认证与会话管理（Cookie HttpOnly Session）
+# =====================================================================
+
+SESSION_COOKIE_NAME = "remake_session"
+SESSION_MAX_AGE_SEC = 30 * 24 * 3600
+
+# 登录接口防暴力破解滑动窗口限流（每 5 分钟同 IP+账号最多 8 次失败）
+LOGIN_RATE_WINDOW_SEC = 300.0
+LOGIN_MAX_FAILURES = 8
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_RATE_LOCK = threading.Lock()
+
+
+def _login_rate_key(request: Request, username: str) -> str:
+    host = request.client.host if request.client else "unknown"
+    return f"{host}:{(username or '').strip().lower()}"
+
+
+def _check_login_rate_limit(key: str) -> None:
+    now = time.monotonic()
+    with _LOGIN_RATE_LOCK:
+        stamps = [t for t in _LOGIN_FAILURES.get(key, []) if now - t < LOGIN_RATE_WINDOW_SEC]
+        if stamps:
+            _LOGIN_FAILURES[key] = stamps
+        else:
+            _LOGIN_FAILURES.pop(key, None)
+        if len(stamps) >= LOGIN_MAX_FAILURES:
+            retry_after = max(1, int(LOGIN_RATE_WINDOW_SEC - (now - stamps[0])))
+            raise HTTPException(
+                status_code=429,
+                detail=f"登录失败次数过多，请 {retry_after} 秒后再试。",
+            )
+
+
+def _record_login_failure(key: str) -> None:
+    now = time.monotonic()
+    with _LOGIN_RATE_LOCK:
+        stamps = [t for t in _LOGIN_FAILURES.get(key, []) if now - t < LOGIN_RATE_WINDOW_SEC]
+        stamps.append(now)
+        _LOGIN_FAILURES[key] = stamps
+
+
+def _clear_login_failures(key: str) -> None:
+    with _LOGIN_RATE_LOCK:
+        _LOGIN_FAILURES.pop(key, None)
+
+
+_STUDIO_PROTECTED_PREFIXES = (
+    "/api/meta",
+    "/api/projects",
+    "/api/tasks/",
+    "/files/",
+    "/library/",
+)
+
+
+@app.middleware("http")
+async def _studio_auth_middleware(request: Request, call_next):
+    """当系统已启用员工账号体系（count_users > 0）时，同步保护 /studio 与短剧项目接口防止未登录直访。"""
+    path = request.url.path
+    is_studio_page = path == "/studio"
+    is_studio_api = any(path == p or path.startswith(p) for p in _STUDIO_PROTECTED_PREFIXES)
+    if (is_studio_page or is_studio_api) and count_users() > 0:
+        if _get_optional_user(request) is None:
+            if is_studio_page:
+                return RedirectResponse(url="/", status_code=302)
+            return JSONResponse({"detail": "请先登录员工账号。"}, status_code=401)
+    return await call_next(request)
+
+
+class RegisterReq(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+class UpdateProfileReq(BaseModel):
+    display_name: str | None = None
+    old_password: str = ""
+    new_password: str = ""
+
+
+class AdminCreateUserReq(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    role: str = "member"
+
+
+class AdminUpdateUserReq(BaseModel):
+    display_name: str | None = None
+    role: str | None = None
+    is_active: bool | None = None
+    new_password: str | None = None
+
+
+def _get_optional_user(request: Request) -> dict[str, Any] | None:
+    token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    return get_user_by_session(token)
+
+
+def _require_user(request: Request) -> dict[str, Any]:
+    user = _get_optional_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="请先登录员工账号。")
+    return user
+
+
+def _require_admin(user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可执行该操作。")
+    return user
+
+
+def _assert_job_access(job: dict[str, Any], user: dict[str, Any]) -> None:
+    if user.get("role") == "admin":
+        return
+    if job.get("owner_user_id") != user.get("user_id"):
+        raise HTTPException(status_code=403, detail="无权访问其他员工的复刻任务。")
+
+
+def _attach_session_cookie(resp: JSONResponse, token: str) -> JSONResponse:
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_MAX_AGE_SEC,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@app.get("/api/auth/me")
+def api_auth_me(request: Request) -> dict[str, Any]:
+    user = _get_optional_user(request)
+    return {
+        "authenticated": user is not None,
+        "user": user,
+        "has_users": count_users() > 0,
+    }
+
+
+@app.post("/api/auth/register")
+def api_auth_register(req: RegisterReq) -> JSONResponse:
+    try:
+        user = register_user(
+            username=req.username,
+            password=req.password,
+            display_name=req.display_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    token = create_session(user["user_id"])
+    return _attach_session_cookie(JSONResponse({"user": user}), token)
+
+
+@app.post("/api/auth/login")
+def api_auth_login(req: LoginReq, request: Request) -> JSONResponse:
+    rate_key = _login_rate_key(request, req.username)
+    _check_login_rate_limit(rate_key)
+    try:
+        user = authenticate_user(username=req.username, password=req.password)
+    except ValueError as exc:
+        _record_login_failure(rate_key)
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    _clear_login_failures(rate_key)
+    token = create_session(user["user_id"])
+    return _attach_session_cookie(JSONResponse({"user": user}), token)
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(request: Request) -> JSONResponse:
+    token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if token:
+        delete_session(token)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
+@app.patch("/api/auth/me")
+def api_auth_update_me(
+    req: UpdateProfileReq,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    try:
+        updated = update_own_profile(
+            user["user_id"],
+            display_name=req.display_name,
+            old_password=req.old_password,
+            new_password=req.new_password,
+        )
+        return {"user": updated}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/auth/users")
+def api_admin_list_users(_admin: dict[str, Any] = Depends(_require_admin)) -> list[dict[str, Any]]:
+    return list_users()
+
+
+@app.post("/api/auth/users")
+def api_admin_create_user(
+    req: AdminCreateUserReq,
+    _admin: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    role = "admin" if req.role == "admin" else "member"
+    try:
+        return register_user(
+            username=req.username,
+            password=req.password,
+            display_name=req.display_name,
+            role=role,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/auth/users/{user_id}")
+def api_admin_update_user(
+    user_id: str,
+    req: AdminUpdateUserReq,
+    _admin: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    try:
+        return update_user_by_admin(
+            user_id,
+            display_name=req.display_name,
+            role="admin" if req.role == "admin" else ("member" if req.role == "member" else None),
+            is_active=req.is_active,
+            new_password=req.new_password,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# =====================================================================
 # 局域网极简复刻工作台 API（交单 / 排队进度 / 成片预览下载 / 方案提交）
 # =====================================================================
 
@@ -144,21 +463,56 @@ class UpdateProductReq(BaseModel):
     category: str | None = None
 
 
+class IntakeStateReq(BaseModel):
+    paused: bool
+    reason: str = ""
+
+
+@app.get("/api/remake/intake")
+def api_remake_get_intake() -> dict[str, Any]:
+    return _load_intake_state()
+
+
+@app.post("/api/remake/intake")
+def api_remake_set_intake(
+    req: IntakeStateReq,
+    _admin: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    return _save_intake_state(paused=req.paused, reason=req.reason)
+
+
 @app.get("/api/remake/info")
 def api_remake_info(request: Request) -> dict[str, Any]:
     h3 = MiniMaxH3Client()
     lan_ip = get_lan_ip()
     port = request.url.port or PORT
+    ver_info = _load_frontend_version()
+    user = _get_optional_user(request)
+    raw_agent = get_auto_agent_status()
+    safe_agent = {
+        "enabled": raw_agent["enabled"],
+        "ready": raw_agent["ready"],
+        "active": raw_agent["active"],
+        "agent_id": raw_agent["agent_id"],
+        "dispatch_mode": raw_agent["dispatch_mode"],
+        "bot_name": raw_agent["bot_name"] if user is not None else "",
+    }
     return {
-        "lan_url": f"http://{lan_ip}:{port}",
+        "lan_url": f"http://{lan_ip}:{port}" if user is not None else "",
+        "frontend_version": ver_info.get("version", "0.0.0"),
+        "intake": _load_intake_state(),
+        "authenticated": user is not None,
+        "has_users": count_users() > 0,
+        "user": user,
         "h3_configured": h3.is_configured(),
-        "products": list_products(),
-        "product_presets": list_product_presets(),
+        "auto_agent": safe_agent,
+        "products": list_products() if user is not None else [],
+        "product_presets": list_product_presets() if user is not None else [],
     }
 
 
 @app.get("/api/remake/products")
-def api_list_products() -> list[dict[str, Any]]:
+def api_list_products(_user: dict[str, Any] = Depends(_require_user)) -> list[dict[str, Any]]:
     return list_products()
 
 
@@ -167,20 +521,80 @@ async def api_create_product(
     file: UploadFile = File(...),
     name: str = Form(...),
     category: str = Form(""),
+    sfx_file: UploadFile | None = File(None),
+    sfx_label: str = Form(""),
+    _user: dict[str, Any] = Depends(_require_user),
 ) -> dict[str, Any]:
     if not file.filename:
         raise HTTPException(status_code=400, detail="请上传产品图片。")
     tmp_path = await _save_upload_to_temp(file)
+    tmp_sfx: Path | None = None
     try:
-        return create_product(image_src=tmp_path, name=name, category=category)
+        if sfx_file is not None and sfx_file.filename:
+            tmp_sfx = await _save_upload_to_temp(sfx_file)
+        return create_product(
+            image_src=tmp_path,
+            name=name,
+            category=category,
+            sfx_src=tmp_sfx,
+            sfx_label=sfx_label,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
+        if tmp_sfx is not None:
+            tmp_sfx.unlink(missing_ok=True)
+
+
+@app.post("/api/remake/products/{product_id}/sfx")
+async def api_upload_product_sfx(
+    product_id: str,
+    file: UploadFile = File(...),
+    label: str = Form(""),
+    _user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="请上传产品专属音效或短视频文件。")
+    tmp_sfx = await _save_upload_to_temp(file)
+    try:
+        return set_product_sfx(product_id, tmp_sfx, label=label)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        tmp_sfx.unlink(missing_ok=True)
+
+
+@app.delete("/api/remake/products/{product_id}/sfx")
+def api_delete_product_sfx(
+    product_id: str,
+    _user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    try:
+        return clear_product_sfx(product_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/remake/products/{product_id}/sfx")
+def serve_product_sfx(
+    product_id: str,
+    _user: dict[str, Any] = Depends(_require_user),
+) -> FileResponse:
+    target = resolve_product_sfx(product_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="该产品尚未绑定专属音效")
+    return FileResponse(str(target), media_type="audio/wav")
 
 
 @app.patch("/api/remake/products/{product_id}")
-def api_update_product(product_id: str, req: UpdateProductReq) -> dict[str, Any]:
+def api_update_product(
+    product_id: str,
+    req: UpdateProductReq,
+    _user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
     try:
         return update_product(product_id, name=req.name, category=req.category)
     except FileNotFoundError as exc:
@@ -190,7 +604,10 @@ def api_update_product(product_id: str, req: UpdateProductReq) -> dict[str, Any]
 
 
 @app.delete("/api/remake/products/{product_id}")
-def api_delete_product(product_id: str) -> dict[str, Any]:
+def api_delete_product(
+    product_id: str,
+    _user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
     try:
         delete_product(product_id)
         return {"ok": True, "product_id": product_id}
@@ -199,7 +616,10 @@ def api_delete_product(product_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/remake/products/{product_id}/image")
-def serve_product_image(product_id: str) -> FileResponse:
+def serve_product_image(
+    product_id: str,
+    _user: dict[str, Any] = Depends(_require_user),
+) -> FileResponse:
     target = resolve_product_image(product_id)
     if target is None:
         raise HTTPException(status_code=404, detail="产品图片不存在")
@@ -210,39 +630,141 @@ def serve_product_image(product_id: str) -> FileResponse:
 def api_remake_list_jobs(
     status: str | None = Query(default=None),
     submitter: str | None = Query(default=None),
+    scope: str = Query(default="all"),
+    owner_user_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    user: dict[str, Any] = Depends(_require_user),
 ) -> list[dict[str, Any]]:
-    return list_remake_jobs(status=status, submitter=submitter, limit=limit)
+    # 严格隔离：普通员工永远只能看自己创建的任务；管理员可看全部，也可按 mine 或指定员工筛选
+    if user.get("role") != "admin":
+        effective_owner: str | None = user["user_id"]
+    elif scope == "mine":
+        effective_owner = user["user_id"]
+    elif owner_user_id:
+        effective_owner = owner_user_id
+    else:
+        effective_owner = None
+    items = list_remake_jobs(
+        status=status,
+        submitter=submitter,
+        owner_user_id=effective_owner,
+        limit=limit,
+    )
+    gpu_slots = max(1, len(build_h3_worker_nodes()))
+    return enrich_jobs_queue_eta(items, gpu_count=gpu_slots)
 
 
 @app.get("/api/remake/jobs/{job_id}")
-def api_remake_get_job(job_id: str) -> dict[str, Any]:
+def api_remake_get_job(
+    job_id: str,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
     try:
-        return get_remake_job(job_id)
+        job = get_remake_job(job_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _assert_job_access(job, user)
+    return job
+
+
+@app.post("/api/remake/preview-video")
+async def api_remake_preview_video(
+    file: UploadFile = File(...),
+    _user: dict[str, Any] = Depends(_require_user),
+) -> Response:
+    """将 Windows 浏览器无法本地解码的视频（如 H.265/HEVC、MOV、10-bit）快速转成轻量 H.264 预览流。"""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="请上传视频文件。")
+
+    tmp_in = await _save_upload_to_temp(file)
+    fd, tmp_out_name = tempfile.mkstemp(prefix="ds_prev_", suffix=".mp4")
+    tmp_out = Path(tmp_out_name)
+    try:
+        # 关闭 mkstemp 占用的句柄，避免 Windows 上 FFmpeg 覆盖写入报权限拒绝
+        import os
+
+        os.close(fd)
+
+        def _transcode() -> bytes:
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(tmp_in),
+                "-t",
+                "30",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
+                "-vf",
+                "scale='min(540,trunc(iw/2)*2)':-2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "26",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-movflags",
+                "+faststart",
+                str(tmp_out),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=45)
+            if proc.returncode != 0 or not tmp_out.exists() or tmp_out.stat().st_size == 0:
+                raise RuntimeError(proc.stderr[-300:] or "FFmpeg 转码兼容预览失败")
+            return tmp_out.read_bytes()
+
+        data = await asyncio.to_thread(_transcode)
+        return Response(content=data, media_type="video/mp4")
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail="视频预览转码超时，可直接提交制作。") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"无法转码预览该视频：{exc}") from exc
+    finally:
+        tmp_in.unlink(missing_ok=True)
+        tmp_out.unlink(missing_ok=True)
 
 
 @app.post("/api/remake/jobs")
 async def api_remake_create_job(
     reference_video: UploadFile = File(...),
     product_image: UploadFile | None = File(None),
+    product_sfx: UploadFile | None = File(None),
     product_id: str = Form(""),
     product_preset: str = Form(""),
     title: str = Form(""),
-    submitter: str = Form("同事"),
+    submitter: str = Form(""),
     mode: str = Form("swap"),
     note: str = Form(""),
+    audio_mode: str = Form("auto"),
+    audio_dedupe: bool = Form(True),
     save_to_library: bool = Form(False),
+    user: dict[str, Any] = Depends(_require_user),
 ) -> dict[str, Any]:
+    intake = _load_intake_state()
+    if intake.get("paused"):
+        raise HTTPException(
+            status_code=503,
+            detail=intake.get("reason") or DEFAULT_INTAKE_PAUSE_REASON,
+        )
     if not reference_video.filename:
         raise HTTPException(status_code=400, detail="请先上传需要复刻的参考视频。")
 
     tmp_video: Path | None = None
     tmp_prod: Path | None = None
+    tmp_sfx: Path | None = None
     try:
         tmp_video = await _save_upload_to_temp(reference_video)
         prod_path: Path | None = None
+        bound_sfx_path: Path | None = None
         if product_image is not None and product_image.filename:
             tmp_prod = await _save_upload_to_temp(product_image)
             prod_path = tmp_prod
@@ -250,6 +772,7 @@ async def api_remake_create_job(
             prod_path = resolve_product_image(product_id.strip())
             if prod_path is None:
                 raise HTTPException(status_code=400, detail="选中的产品库图片不存在。")
+            bound_sfx_path = resolve_product_sfx(product_id.strip())
         elif product_preset.strip():
             prod_path = resolve_product_preset(product_preset.strip())
             if prod_path is None:
@@ -257,19 +780,35 @@ async def api_remake_create_job(
         else:
             raise HTTPException(status_code=400, detail="请从产品库选择产品，或上传一张产品图。")
 
-        job = create_remake_job(
-            reference_video_src=tmp_video,
-            product_image_src=prod_path,
-            title=title or Path(reference_video.filename).stem,
-            submitter=submitter,
-            mode="remix" if mode == "remix" else "swap",
-            note=note,
-            save_to_product_library=False,
+        if product_sfx is not None and product_sfx.filename:
+            tmp_sfx = await _save_upload_to_temp(product_sfx)
+        effective_sfx_src = tmp_sfx if tmp_sfx is not None else bound_sfx_path
+
+        effective_submitter = user["display_name"] or user["username"] or submitter or "同事"
+        clean_audio_mode = (
+            audio_mode if audio_mode in ("auto", "preserve_source", "product_sfx", "ai_generated") else "auto"
         )
+        try:
+            job = create_remake_job(
+                reference_video_src=tmp_video,
+                product_image_src=prod_path,
+                title=title or Path(reference_video.filename).stem,
+                submitter=effective_submitter,
+                mode="remix" if mode == "remix" else "swap",
+                note=note,
+                save_to_product_library=False,
+                owner_user_id=user["user_id"],
+                audio_mode=clean_audio_mode,  # type: ignore[arg-type]
+                audio_dedupe=bool(audio_dedupe),
+                product_sfx_src=effective_sfx_src,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if save_to_library and tmp_prod is not None:
             create_product(
                 image_src=tmp_prod,
                 name=Path(product_image.filename or "新产品").stem,
+                sfx_src=tmp_sfx,
             )
         worker_manager.trigger()
         return job
@@ -278,11 +817,19 @@ async def api_remake_create_job(
             tmp_video.unlink(missing_ok=True)
         if tmp_prod is not None:
             tmp_prod.unlink(missing_ok=True)
+        if tmp_sfx is not None:
+            tmp_sfx.unlink(missing_ok=True)
 
 
 @app.post("/api/remake/jobs/{job_id}/plan")
-def api_remake_submit_plan(job_id: str, plan: RemakePlan) -> dict[str, Any]:
+def api_remake_submit_plan(
+    job_id: str,
+    plan: RemakePlan,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
     try:
+        job = get_remake_job(job_id)
+        _assert_job_access(job, user)
         updated = save_remake_plan(job_id, plan, queue_render=True)
         worker_manager.trigger()
         return updated
@@ -292,9 +839,35 @@ def api_remake_submit_plan(job_id: str, plan: RemakePlan) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.post("/api/remake/jobs/{job_id}/retry")
-def api_remake_retry_job(job_id: str) -> dict[str, Any]:
+@app.post("/api/remake/jobs/{job_id}/analyze")
+def api_remake_trigger_analyze(
+    job_id: str,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    """手动触发或重新唤起本机 Orca 智能体对该任务拉片写词。"""
     try:
+        job = get_remake_job(job_id)
+        _assert_job_access(job, user)
+        if job["status"] in ("preprocessing", "generating", "compositing"):
+            raise HTTPException(status_code=400, detail="任务正在执行中，暂不可触发分析。")
+        root = remake_job_dir(job_id)
+        if not (root / "analysis_brief.md").exists():
+            raise HTTPException(status_code=400, detail="任务尚未完成切镜预处理，无法启动智能体分析。")
+        return dispatch_remake_agent_analysis(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RemakeAgentError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/remake/jobs/{job_id}/retry")
+def api_remake_retry_job(
+    job_id: str,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    try:
+        job = get_remake_job(job_id)
+        _assert_job_access(job, user)
         updated = retry_remake_job(job_id)
         worker_manager.trigger()
         return updated
@@ -305,8 +878,13 @@ def api_remake_retry_job(job_id: str) -> dict[str, Any]:
 
 
 @app.delete("/api/remake/jobs/{job_id}")
-def api_remake_delete_job(job_id: str) -> dict[str, Any]:
+def api_remake_delete_job(
+    job_id: str,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
     try:
+        job = get_remake_job(job_id)
+        _assert_job_access(job, user)
         delete_remake_job(job_id)
         return {"ok": True, "job_id": job_id}
     except FileNotFoundError as exc:
@@ -316,7 +894,10 @@ def api_remake_delete_job(job_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/remake/presets/{preset_id:path}")
-def serve_product_preset(preset_id: str) -> FileResponse:
+def serve_product_preset(
+    preset_id: str,
+    _user: dict[str, Any] = Depends(_require_user),
+) -> FileResponse:
     target = resolve_product_preset(preset_id)
     if target is None:
         raise HTTPException(status_code=404, detail="产品预设图不存在")
@@ -329,7 +910,13 @@ def serve_remake_file(
     rel_path: str,
     download: bool = Query(default=False),
     name: str = Query(default=""),
+    user: dict[str, Any] = Depends(_require_user),
 ) -> FileResponse:
+    try:
+        job = get_remake_job(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="任务文件不存在") from exc
+    _assert_job_access(job, user)
     root = remake_job_dir(job_id).resolve()
     target = (root / rel_path).resolve()
     if root not in target.parents or not target.exists() or not target.is_file():
@@ -343,7 +930,9 @@ def serve_remake_file(
 @app.get("/api/meta")
 def api_meta() -> dict[str, Any]:
     h3 = MiniMaxH3Client()
+    ver_info = _load_frontend_version()
     return {
+        "frontend_version": ver_info.get("version", "0.0.0"),
         "projects": list_projects(),
         "audio_library": list_library_audio(),
         "tts_providers": list_tts_providers(),
@@ -355,23 +944,28 @@ def api_meta() -> dict[str, Any]:
 
 
 @app.get("/api/h3/status")
-def api_h3_status(probe: bool = False) -> dict[str, Any]:
-    h3 = MiniMaxH3Client()
+def api_h3_status(request: Request, probe: bool = False) -> dict[str, Any]:
+    nodes = build_h3_worker_nodes()
+    configured = any(n.client.is_configured() for n in nodes)
     if not probe:
         return {
-            "configured": h3.is_configured(),
+            "configured": configured,
             "online": None,
+            "nodes_total": len(nodes),
+            "nodes_online": None,
             "presets": {k: v["label"] for k, v in H3_PRESETS.items()},
         }
-    try:
-        return h3.probe_status()
-    except H3ConfigError as exc:
+    res = probe_h3_cluster(nodes)
+    # 未登录请求仅返回聚合在线状态，不暴露内网算力节点 IP 与内部报错细节
+    if count_users() > 0 and _get_optional_user(request) is None:
         return {
-            "configured": h3.is_configured(),
-            "online": False,
-            "error": str(exc),
-            "presets": {k: v["label"] for k, v in H3_PRESETS.items()},
+            "configured": res["configured"],
+            "online": res["online"],
+            "nodes_total": res["nodes_total"],
+            "nodes_online": res["nodes_online"],
+            "presets": res["presets"],
         }
+    return res
 
 
 @app.get("/api/projects")

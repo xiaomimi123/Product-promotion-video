@@ -1,5 +1,107 @@
 # Changelog
 
+## 2026-12-21（接单 Bot 极速低耗优化 + 前端 v1.12.0 任务状态页拆分）
+- **接单 Bot（`复刻接单员`）零降质 Token 瘦身优化（`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`、`.env`）**：
+  - 派单指令与拉片简报内联精简 `RemakePlan` JSON 字段清单及 6 段 `Ref2VA` 提示词铁律，**显式禁止**接单 Bot 翻查 `SKILL.md` / `AGENTS.md` / 任何 `.py` 源码及扫仓命令，**显式禁止** `read_file` 整条 `reference.mp4` 和批量全读 `S*_start/mid/end.jpg`（默认仅看 `contact_sheet.jpg` + 产品图，特写模糊镜按需最多补看 1~2 张 `S*_mid.jpg`）。
+  - 音频改为按需读取：`preserve_source` / `ai_generated` 模式不读 `reference_audio.wav`，仅 `auto` / `product_sfx` 听 1 次原片音频；干净产品图直接复用，不乱拉子智能体重复读图，将单任务 LLM 往返从 12~26 轮压缩至 3~4 轮。
+  - 将 Orca Bot「复刻接单员」默认配置与 `.env` 同步锁定为 `gemini-4-neon` + `medium`（告别默认 `high` 深度思考过度消耗），新增回归测试 `test_remake_analysis_prompt_token_guardrails`。
+- **「任务与成片」布局重构为「进行中 / 排队中 / 异常失败」状态标签页（前端 v1.12.0，`drama_studio/web/static/remake.{html,css,js}`）**：
+  - 将原先混排在单个列表里的运行中、排队中与失败任务拆分为独立状态页：「进行中」只展示正在渲染/合成/拉片/切镜的任务并按最快出片顺序置顶，「排队中」按真实 FIFO 接单顺序展示等待队列，「异常失败」仅在存在失败任务时显示。
+  - 「进行中」页面顶部摘要与任务卡片突出展示剩余出片时长与预计完成时间点（如 `预计约 8 分钟完成（约 14:22）`），超 60 分钟自动格式化为 `X小时XX分`；左侧跨页迷你进度卡同步改为优先锁定当前正在渲染的视频，点击直达对应状态页。
+
+## 2026-12-21（v1.11.1 · 修复双卡长跑掉卡 + v1.11.0 暂停/恢复前端任务接单）
+- **修复双 5080 并发渲染长跑中途掉卡、退化为单卡慢跑的根因（`drama_studio/remake_worker.py`）**：
+  - **修复预取锁竞态导致副卡自杀**：新增 `prefetch_in_flight` 计数器与 `"fetched" / "busy" / "empty"` 三态返回，防止两张卡在任务切换瞬间并发抢 `claim_lock` 时，未抢到锁的那张卡误判全局空闲而退出并永久丢弃槽位。
+  - **修复节点中途异常永久封禁不重连**：将连续失败 2 次的节点改为临时隔离写入 `standby_map`，且多卡集群始终常驻 `_rejoin_monitor` 探活线程，节点恢复在线后自动热重连回到双卡并发；状态摘要改为动态反映当前存活卡数。
+  - 补充端到端防复发回归测试 `test_dual_gpu_prefetch_race_and_mid_pipeline_rejoin`（`tests/test_remake_workbench.py`）。
+- **新增前端「暂停 / 恢复任务接单」开关（v1.11.0）**：
+  - 新增单源状态文件 `drama_studio/web/static/intake_state.json`，当前已置为暂停接单状态；前端每 15 秒及提交前自动同步，暂停时在「新建复刻」顶部展示横幅并禁用提交按钮，已有队列渲染与成片库预览/下载不受影响。
+  - 后端 `drama_studio/web/app.py` 新增 `GET/POST /api/remake/intake` 并在 `POST /api/remake/jobs` 增加 503 强拦截；管理员左下角新增一键切换按钮；CLI 新增 `drama-studio remake-intake --pause|--resume`。
+
+## 2026-12-16（前端 v1.10.0 · 产品库专属纯净音效与按节拍自动融入）
+- **上线「产品专属纯净音效库」与按原片动作能量节拍自动融入引擎（v1.10.0）**：
+  - **产品库音效绑定**（`drama_studio/remake_store.py`、`drama_studio/web/app.py`）：`remake_products` 新增 `sfx_filename` / `sfx_label` / `sfx_duration_sec` 字段，新增 `POST/DELETE/GET /api/remake/products/{product_id}/sfx` 接口与 `normalize_audio_to_wav()`，支持直接上传 WAV/MP3 或纯发声短视频自动抽音并归一化为 44.1kHz stereo WAV；提单选中该产品时自动带入 `assets/product_sfx.wav`，亦支持单次任务临时上传/替换产品音效。
+  - **按动作节拍自动融入引擎**（`drama_studio/remake_worker.py`）：新增 `audio_source = "product_sfx"` 与 `_build_beat_synced_product_sfx_wav()`，自动错位铺底 + 跟踪原片发声能量包络平滑门控 + 轻压 H3 环境拟音底噪 + 无感知声学去重，解决抖音爆款原片里“产品声效与中文对话混死在同一条音轨”导致欧美投放穿帮的难题。
+  - **前端升级至 `v1.10.0`**（`drama_studio/web/static/remake.{html,css,js}`、`version.json`、`index.html`、`app.js`）：产品库卡片与编辑弹窗新增专属音效试听/上传/移除；新建复刻页新增「融入产品音效」模式与自动关联专属音效预览条；更新接单 Agent 提示词与 Skill 规范。
+
+## 2026-12-16（前端 v1.9.0 · 产品原声保护、无感知防判重与智能体听音）
+- **修复复刻视频丢失产品专属原声问题（v1.9.0）**：
+  - **音频策略 Schema 与持久化**（`drama_studio/remake_store.py`、`drama_studio/web/app.py`）：任务表新增 `audio_mode`（`auto` / `preserve_source` / `ai_generated`）、`audio_dedupe` 与 `reference_audio_rel`；`RemakePlan` / `RemakeShotPlan` 新增全局及单镜粒度 `audio_source`（`inherit` / `generated` / `source` / `mix`）、`source_audio_volume`、`generated_audio_volume` 与 `audio_dedupe`。
+  - **FFmpeg 逐镜原声对齐 + 无感知防判重微调**（`drama_studio/remake_worker.py`）：`composite_remake_masters` 支持逐镜按 `source_shots/S*.mp4` 精确对齐保留原声或与 H3 音频混音，开启 `audio_dedupe` 时自动施加无感知声学去重链（高通 + 柔和 EQ + `+0.8%` 音高/倍速精确补偿 + 极低粉噪底噪），在 100% 保真产品原声同时打散音频指纹；新增零显卡耗时 `recomposite_remake_job` 与 CLI 命令 `drama-studio remake-recomposite`。
+  - **预处理听音提取与双模态接单**（`drama_studio/remake_worker.py`、`drama_studio/remake_agent.py`、`.agents/skills/tiktok-rv2v-remake/SKILL.md`）：预处理自动提取 16kHz 原片音频 `audio/reference_audio.wav` 并计算逐镜响度/峰值/活跃度写入 `analysis_brief.md`，自动接单指令强制要求 AI 听原片区分产品专属音效与冲突中文口播。
+  - **前端提单页升级（v1.9.0）**（`drama_studio/web/static/remake.{html,css,js}`、`version.json`、`index.html`、`app.js`）：第 3 步新增「音频处理方式」三选一卡片与「原声防判重微调」勾选开关，同步更新填写说明书与任务素材详情弹窗。
+
+## 2026-12-15（前端 v1.8.1）
+- **区分排队等待时长与实际渲染耗时（v1.8.1）**：
+  - 在 `drama_studio/web/static/remake.js` 中新增 `buildLiveStatusMeta()` 与 `formatDurationSec()`：排队任务明确显示「已排队 X小时Y分 · 前方 N 单处理中」，渲染中任务拆清「当前镜已画 X分Y秒 · 含排队共 Z小时」，尾隙预取待卡任务明确标为「已预取 · 等待空闲显卡」，彻底消除单条卡死误解。
+
+## 2026-12-15（前端 v1.8.0）
+- **新建复刻页内置「填写前必看说明书」与一键模板（v1.8.0）**：
+  - 在 `drama_studio/web/static/remake.{html,css,js}` 的「新建复刻任务」页新增顶部按钮、暖色必看横幅、第 3 步说明入口、输入框精简防呆提示及 `#guideModal` 完整说明书弹窗，明确「纯换品 vs 去重二创」选型、留空默认策略、备注 4 大有效控制项与 6 大禁区，并支持 4 套高频备注模板一键套用。
+  - 新增团队可转发文档 `docs/员工使用手册.md`。
+
+## 2026-12-15（后端稳定性与专属 Orca Bot 接单）
+- **无额度自动 30 分钟冷却重试（`REMAKE_AGENT_QUOTA_RETRY_SEC=1800`）**：
+  - 在 `drama_studio/config.py`、`drama_studio/remake_agent.py` 与 `drama_studio/remake_worker.py` 新增 `get_quota_cooldown_remaining_sec` 与 `requeue_due_quota_failed_jobs`：当 Orca 触发无额度/限流错误时，系统在 30 分钟冷却期内暂停继续消耗后续 `waiting_analysis` 队列（防止整队雪崩失败），满 30 分钟后自动按 FIFO 每次放回 1 单试探恢复，额度恢复后全队列自动恢复流转；人工恢复额度后也可随时点「重试」立即解除冷却。
+- **专属 Orca Bot 自动接单（`REMAKE_AGENT_BOT_NAME`）**：
+  - 在 `drama_studio/config.py`、`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py` 与 `.env.example` 新增 `REMAKE_AGENT_BOT_NAME` 配置（已绑定本机 `复刻接单员` Bot），自动实时解析 Bot 专属 `folder-workspace` 发起独立会话接单，不再刷屏主开发工作树标签栏；并显式通过 `uv --directory "<repo_root>"` 执行入队/报障命令。
+- **第 2 阶段智能体会话第一层快速失败检测**：
+  - 新增 `inspect_orca_agent_session` 与 `check_analyzing_jobs_fast`（20 秒周期 + 25 秒启动宽限期），可在约 20–45 秒内识别 Orca 模型额度耗尽/429 或异常提前结束，避免卡死 20 分钟超时；支持 `structured-agent-session-<uuid>` 与裸 UUID 归一化。
+- **系统体检 P0/P1/P2 修复**：
+  - 修复 `_seed_initial_products_once()` 重复拷贝自增漏洞并隔离测试产品目录；新增渲染批次内离线 GPU 节点每 30 秒自动探活热回切；补齐 `/studio` 与旧 API 登录鉴权、敏感字段脱敏及登录暴力破解限流。
+
+## 2026-12-15（前端 v1.7.1）
+- **任务标题改为系统自动生成并启用 8767 开机自启常驻服务（v1.7.1）**：
+  - 移除 `drama_studio/web/static/remake.html` 中手动填写的「任务标题」输入框，改由系统在提交时自动生成「产品名 · 模式 · 月日-时分」可读标题。
+  - 安装并启动 Windows 计划任务 `DramaStudioWorkbench8767`（与 `MiniMaxH3CacheCleanup`），将 8767 复刻工作台切换为独立开机自启、崩溃自动拉起的常驻守护进程。
+
+## 2026-12-15（前端 v1.7.0）
+- **跨任务双卡尾隙预取流水线、排队 ETA 展示与 8767 独立常驻守护（v1.7.0）**：
+  - 调度引擎（`drama_studio/remake_worker.py`）：新增 `run_remake_render_pipeline` 跨任务全局多卡调度器，队首任务保持最高优先级，当进入尾镜或独立 CPU FFmpeg 合成阶段时，空闲 RTX 5080 自动预取下一条 `queued_render` 任务，彻底消除任务间 GPU 空闲间隙。
+  - 排队位次与 ETA（`drama_studio/remake_store.py`、`drama_studio/web/app.py`）：基于实测 RTX 5080 单帧耗时与多卡槽位数自动计算每条任务的 `queue_jobs_ahead`、`queue_total_active` 与 `eta_minutes`（严格不泄露其他员工任务内容）。
+  - 前端（`remake.{html,css,js}`、`version.json`）升级至 `v1.7.0`：进行中任务卡片顶部新增「前方 N 单排队 / 预计剩余 ~X 分钟」实时徽章。
+  - 常驻守护与磁盘清理（`scripts/`）：新增 `workbench_watchdog.ps1`、`install_workbench_daemon.ps1` 与 `cleanup_comfy_cache.py`，通过 Windows 计划任务实现 8767 独立常驻、崩溃 3 秒自愈、开机自启及每日凌晨 4 点自动清理 7 天前 ComfyUI 缓存。
+
+## 2026-12-15（前端 v1.6.0）
+- **前端工作台 8 项综合体验与稳定性优化（v1.6.0）**：
+  - 新建复刻支持 `XMLHttpRequest` 实时上传进度百分比进度条、自定义任务标题（自动回填文件名）及「临时产品图顺便存入公司产品库」开关。
+  - 成片库卡片新增「素材」详情查看入口、多视频播放互斥暂停，以及 Windows 切「原片」遇到 H.265/MOV 编码的兜底提示与下载链接。
+  - 产品库与新建选品区新增名称搜索与分类标签筛选；切页或切回前台时自动静默同步最新公共产品库。
+  - 进行中任务列表改为按 `job_id` 增量更新顶部操作区与进度区，消除 4 秒轮询按钮闪烁与偶发吞点击。
+  - 管理员成片库新增「按员工筛选」下拉框；全站弹窗统一支持 `Esc` 关闭，补齐产品弹窗 `ObjectURL` 释放与表单 `autocomplete` 属性。
+
+## 2026-12-15（前端 v1.5.0）
+- **进行中任务支持点击查看提交素材（v1.5.0）**：
+  - 在 `drama_studio/web/static/remake.{html,css,js}` 新增 `#jobDetailModal` 素材详情弹窗：点击进行中任务卡片或「查看素材」按钮即可在线预览提交的参考视频与产品图，支持下载原视频与新窗口查看大图，后台轮询仅增量更新弹窗状态条不中断视频播放。
+
+## 2026-12-15（前端 v1.4.0）
+- **上线局域网多卡（双 RTX 5080）分镜级动态并发渲染与容灾调度（v1.4.0）**：
+  - 配置与客户端层（`drama_studio/config.py`、`drama_studio/h3_client.py`）：新增 `H3_WORKERS` 多算力节点池解析、`H3WorkerNode` 与 `probe_h3_cluster` 并发集群探活，向下完全兼容原单节点配置；`drama-studio h3-status` 升级为多节点集群状态展示。
+  - 并发调度层（`drama_studio/remake_worker.py`、`drama_studio/remake_store.py`）：新增分镜实时状态字段 `shot_states`，`run_remake_render_job` 升级为每卡 1 槽位动态抢单并行生成 `rv2v` 分镜（单节点异常自动转移至备用在线节点），`t2i` 角色定妆照仍先单次生成保证跨镜头一致性。
+  - 前端（`remake.{html,css,js}`、`version.json`）升级至 `v1.4.0`：左下角支持多节点在线计数与悬停明细，分镜进度芯片可同时高亮多颗并行渲染中的镜头并标出对应算力节点；补充双机并发与容灾自动化回归测试。
+
+## 2026-12-15（前端 v1.3.0）
+- **新增员工账号登录系统、项目严格隔离与管理员员工管理（v1.3.0）**：
+  - 数据库层（`drama_studio/remake_store.py`）新增 `remake_users`、`remake_sessions` 表及 `remake_jobs.owner_user_id` 字段；密码采用加盐 PBKDF2-SHA256 哈希存储，会话采用 30 天 `HttpOnly` Cookie 持久化。
+  - 认证与权限层（`drama_studio/web/app.py`）：新增 `/api/auth/{me,register,login,logout,users}` 系列接口；首位注册员工自动成为管理员，后续员工自助注册为普通员工。
+  - **严格按员工隔离**：普通员工仅能查看、操作与下载自己生成的任务及视频文件（包括 `/remake-files/{job_id}/...` 直链防越权校验）；管理员可查看全员项目并切换「全部员工 / 只看我的」。
+  - **公共产品库全员共享**：所有已登录员工均可统一查看、点选、新增、改名与删除公司产品库。
+  - 前端（`remake.{html,css,js}`）升级至 `v1.3.0`：新增登录/注册门禁页、左下角个人账号设置（改名/改密/退出登录）与管理员专属「员工管理」页面；补充端到端权限隔离回归测试 `test_employee_auth_and_strict_job_isolation`。
+
+## 2026-12-15（前端 v1.2.1）
+- **精简复刻工作台左下角入口（v1.2.1）**：
+  - 移除 `drama_studio/web/static/remake.html` 左下角「切换到 AI 短剧带货工作台」跳转链接及冗余样式（`/studio` 路由仍保留可直访）。
+
+## 2026-12-15（前端 v1.2.0）
+- **新增前端版本号与「更新日志」弹窗机制（v1.2.0）**：
+  - 新增单源版本清单 `drama_studio/web/static/version.json`，在首页（`/`）左下角与短剧工作台（`/studio`）顶部栏常驻展示当前版本号，点击可查看历次版本升级明细；支持自动探测服务端新版本并提示一键刷新。
+  - 在 `AGENTS.md` 新增第八节规范，并在 `tests/test_remake_workbench.py` 新增 `test_frontend_version_consistency` 自动化强校验，确保每次前端变更必升级版本号、缓存参数与更新日志。
+- **修复 Windows 电脑上传视频无法预览显示**：
+  - 修复 `<input type="file">` 嵌套冒泡、重选同名文件不触发 `change` 与空 MIME / `.mov` 无法本地识别的问题。
+  - 新增 `POST /api/remake/preview-video` 接口：当 Windows 浏览器无法本地解码 H.265/HEVC 或非常规编码时，自动调用 FFmpeg 生成轻量 H.264 兼容预览流（提交仍使用原始画质文件）。
+- **修复成片播放自动刷新与卡顿**：
+  - `drama_studio/web/static/remake.js` 改为按 `job_id` 增量复用成片库 DOM，彻底消除 4 秒轮询重建 `<video>` 导致的播放中断与卡顿；`/studio` 切回标签页时若工程未变也不再重载成片预览。
+
 ## 2026-12-12
 - **沉淀 Meta Muse Video 1:1 复刻、爆款骨架仿写与原创剧情工作流 Skill 及自动化取证脚本**：
   - 新增 `.agents/skills/meta-muse-video-studio/SKILL.md`：固化 Meta Muse Video 官方能力边界、实拆四步工程法、5 组空洞词物理翻译表、微生理档/强动词档双模板、5 个实测硬坑、4 类不硬磕边界、纯原创剧情脚本扩展规则及定向返工 SOP。

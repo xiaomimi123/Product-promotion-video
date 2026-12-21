@@ -4,10 +4,75 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
-  <link rel="stylesheet" href="/static/remake.css" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.12.0" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- 员工登录 / 注册门禁 -->
+  <div id="authGate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+        </div>
+        <div>
+          <h1>爆款视频复刻工作台</h1>
+          <p>员工登录后仅查看本人生成的项目，公司产品库全员共享</p>
+        </div>
+      </div>
+
+      <div id="firstAdminBanner" class="auth-hint-banner hidden">
+        首次启用：首位注册的账号将自动成为<strong>管理员</strong>，可查看全员成片并管理员工账号。
+      </div>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" data-auth-tab="login">员工登录</button>
+        <button type="button" class="auth-tab" data-auth-tab="register">新员工注册</button>
+      </div>
+
+      <form id="loginForm" class="auth-form">
+        <div class="modal-field">
+          <label for="inpLoginUser">员工账号</label>
+          <input id="inpLoginUser" class="text-input" type="text" required autocomplete="username" maxlength="32" placeholder="输入工号、拼音或手机号" />
+        </div>
+        <div class="modal-field">
+          <label for="inpLoginPass">登录密码</label>
+          <input id="inpLoginPass" class="text-input" type="password" required autocomplete="current-password" maxlength="128" placeholder="输入密码" />
+        </div>
+        <div id="loginError" class="auth-error hidden"></div>
+        <button id="btnDoLogin" type="submit" class="btn-primary btn-lg auth-submit">登录工作台</button>
+      </form>
+
+      <form id="registerForm" class="auth-form hidden">
+        <div class="modal-field">
+          <label for="inpRegUser">登录账号</label>
+          <input id="inpRegUser" class="text-input" type="text" required autocomplete="username" maxlength="32" placeholder="如：xiaowang 或工号/手机号（2~32位）" />
+        </div>
+        <div class="modal-field">
+          <label for="inpRegName">显示姓名（选填）</label>
+          <input id="inpRegName" class="text-input" type="text" autocomplete="nickname" maxlength="24" placeholder="如：小王 / 投放A组（默认同账号）" />
+        </div>
+        <div class="modal-field">
+          <label for="inpRegPass">设置密码</label>
+          <input id="inpRegPass" class="text-input" type="password" required autocomplete="new-password" minlength="4" maxlength="128" placeholder="至少 4 位字符" />
+        </div>
+        <div class="modal-field">
+          <label for="inpRegPass2">确认密码</label>
+          <input id="inpRegPass2" class="text-input" type="password" required autocomplete="new-password" minlength="4" maxlength="128" placeholder="再次输入密码" />
+        </div>
+        <div id="registerError" class="auth-error hidden"></div>
+        <button id="btnDoRegister" type="submit" class="btn-primary btn-lg auth-submit">注册并进入工作台</button>
+      </form>
+
+      <div class="auth-footer">
+        <span id="authVersionLabel">版本 v1.12.0</span>
+        <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="appShell" class="app-shell hidden">
     <!-- 左侧边栏导航 -->
     <aside class="sidebar">
       <div class="sidebar-top">
@@ -50,7 +115,32 @@
             <span>产品库</span>
             <span id="navProdCount" class="nav-count">0</span>
           </button>
+
+          <button type="button" id="navUsersBtn" class="nav-item hidden" data-view="users">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            <span>员工管理</span>
+            <span id="navUserCount" class="nav-count">0</span>
+          </button>
         </nav>
+
+        <!-- 跨页面后台进度迷你监控卡（有进行中任务时自动展示） -->
+        <button type="button" id="sidebarProgressCard" class="side-progress-card hidden" title="点击查看全部后台进度">
+          <div class="side-prog-head">
+            <span class="pulse-dot"></span>
+            <span id="sideProgStage" class="side-prog-stage">后台运行中</span>
+            <span id="sideProgPct" class="side-prog-pct">0%</span>
+          </div>
+          <div id="sideProgTitle" class="side-prog-title"></div>
+          <div class="side-prog-bar">
+            <div id="sideProgFill" class="side-prog-fill" style="width:0%"></div>
+          </div>
+          <div id="sideProgDetail" class="side-prog-detail"></div>
+        </button>
       </div>
 
       <div class="sidebar-bottom">
@@ -59,12 +149,27 @@
           <span id="h3Label">副机检测中...</span>
         </button>
 
-        <button type="button" id="btnEditUser" class="side-util" title="点击设置你的名字，方便筛选自己的任务">
+        <button type="button" id="btnEditUser" class="side-util side-account-btn" title="账号设置（修改姓名 / 密码）">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
             <circle cx="12" cy="7" r="4"></circle>
           </svg>
-          <span id="sidebarUserText">设置昵称</span>
+          <span id="sidebarUserText">未登录</span>
+          <span id="sidebarRoleTag" class="role-pill hidden">员工</span>
+        </button>
+
+        <button type="button" id="btnLogout" class="side-util" title="退出当前员工登录">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+          <span>退出登录</span>
+        </button>
+
+        <button type="button" id="btnToggleIntake" class="side-util side-intake-btn hidden" title="管理员可一键暂停或恢复前端新任务接单">
+          <span id="intakeDot" class="status-dot online"></span>
+          <span id="intakeToggleText">接单中 · 点击暂停</span>
         </button>
 
         <button type="button" id="btnCopyLan" class="side-util" title="点击复制局域网链接发给同事">
@@ -75,7 +180,15 @@
           <span id="lanUrlText">复制局域网地址</span>
         </button>
 
-        <a href="/studio" class="side-studio-link">切换到 AI 短剧带货工作台 →</a>
+        <button type="button" id="btnShowChangelog" class="side-util side-version-btn" title="点击查看前端版本更新日志">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+          <span id="frontendVersionText">版本 v1.12.0</span>
+          <span id="versionUpdateTag" class="version-pill">更新日志</span>
+        </button>
       </div>
     </aside>
 
@@ -83,9 +196,36 @@
     <main class="main-canvas">
       <!-- 板块 1：新建复刻 -->
       <section id="viewCreate" class="view-pane view-narrow">
-        <div class="view-header">
-          <h1>新建复刻任务</h1>
-          <p>上传参考视频并选择产品，提交后本机自动分析、副机生成并上架成片。</p>
+        <div class="view-header view-header-row">
+          <div>
+            <h1>新建复刻任务</h1>
+            <p>上传参考视频并选择产品，提交后本机自动分析、副机生成并上架成片。</p>
+          </div>
+          <button type="button" id="btnOpenGuideTop" class="btn-guide-pill" title="查看模式选择、备注写法与避坑说明">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+            </svg>
+            <span>填写前必看说明</span>
+          </button>
+        </div>
+
+        <div id="intakePausedBanner" class="intake-paused-banner hidden" role="alert">
+          <div class="intake-paused-head">
+            <span class="intake-paused-badge">已暂停接单</span>
+            <strong>当前已临时暂停提交新复刻任务</strong>
+          </div>
+          <p id="intakePausedReason" class="intake-paused-reason">
+            当前排队任务较多，已临时暂停前端新任务接单；已有任务继续正常渲染，已完成成片可正常预览与下载。
+          </p>
+        </div>
+
+        <div id="createGuideBanner" class="guide-banner" role="button" tabindex="0">
+          <div class="guide-banner-main">
+            <span class="guide-badge">填写前需看</span>
+            <span>不熟悉「纯换品 / 去重二创」怎么选，或不确定备注能写什么、不能写什么？先花 30 秒看说明书，避免出片穿模或返工。</span>
+          </div>
+          <span class="guide-banner-link">查看说明书 &amp; 套用模板 →</span>
         </div>
 
         <form id="submitForm" class="card create-card">
@@ -95,19 +235,20 @@
               <span class="step-num">1</span>
               <span>上传参考视频</span>
             </div>
+            <input id="inpVideo" type="file" accept=".mp4,.mov,.m4v,.webm,.mkv,.avi,video/*" hidden />
             <div id="videoDropzone" class="video-drop">
-              <input id="inpVideo" type="file" accept="video/mp4,video/quicktime,video/*" hidden />
               <div id="videoPlaceholder" class="drop-empty">
                 <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                   <polyline points="17 8 12 3 7 8"></polyline>
                   <line x1="12" y1="3" x2="12" y2="15"></line>
                 </svg>
-                <div class="drop-title">拖拽或点击上传 MP4 视频</div>
+                <div class="drop-title">拖拽或点击上传 MP4 / MOV 视频</div>
                 <div class="drop-sub">支持竖屏爆款视频，提交前可直接预览确认</div>
               </div>
               <div id="videoSelected" class="video-preview hidden">
-                <video id="videoLocalPreview" muted playsinline controls></video>
+                <video id="videoLocalPreview" muted playsinline controls preload="auto"></video>
+                <div id="videoPreviewNotice" class="video-preview-notice hidden"></div>
                 <button type="button" id="btnClearVideo" class="icon-close" title="重新选择">×</button>
                 <div id="videoFileName" class="video-caption"></div>
               </div>
@@ -121,17 +262,27 @@
                 <span class="step-num">2</span>
                 <span>选择产品</span>
               </div>
-              <button type="button" id="btnGoProducts" class="link-btn">管理产品库 →</button>
+              <div class="step-tools">
+                <input id="inpCreateProdSearch" class="mini-search-input hidden" type="search" placeholder="筛选产品..." />
+                <button type="button" id="btnGoProducts" class="link-btn">管理产品库 →</button>
+              </div>
             </div>
             <input id="inpTempProduct" type="file" accept="image/*" hidden />
             <div id="createProductGrid" class="create-prod-grid"></div>
+            <label id="saveTempProdRow" class="inline-check hidden">
+              <input id="chkSaveTempProd" type="checkbox" checked />
+              <span>将这张临时产品图顺便保存到公司产品库（方便下次直接点选）</span>
+            </label>
           </div>
 
           <!-- Step 3 -->
           <div class="step-section">
-            <div class="step-label">
-              <span class="step-num">3</span>
-              <span>复刻方式与备注</span>
+            <div class="step-label-row">
+              <div class="step-label">
+                <span class="step-num">3</span>
+                <span>复刻方式与备注</span>
+              </div>
+              <button type="button" id="btnOpenGuideStep3" class="link-btn guide-inline-link">📖 选型与备注说明（填写前需看）</button>
             </div>
 
             <div class="mode-cards" role="radiogroup" aria-label="复刻方式">
@@ -151,6 +302,55 @@
               </button>
             </div>
 
+            <div class="audio-policy-block">
+              <div class="sub-field-label">音频处理方式（发声玩具 / 专属音效产品重点关注）</div>
+              <div class="audio-mode-cards" role="radiogroup" aria-label="音频处理方式">
+                <button type="button" class="audio-mode-card active" data-audio-mode="auto">
+                  <span class="mode-radio"></span>
+                  <div>
+                    <div class="mode-title">智能保留原声 <span class="soft-rec-tag">推荐</span></div>
+                    <div class="mode-desc">AI 听原片决策：保原声或融入专属干声，换冲突口播</div>
+                  </div>
+                </button>
+                <button type="button" class="audio-mode-card" data-audio-mode="product_sfx">
+                  <span class="mode-radio"></span>
+                  <div>
+                    <div class="mode-title">融入产品音效</div>
+                    <div class="mode-desc">剔除中文人声，按节拍自动融入产品专属干声</div>
+                  </div>
+                </button>
+                <button type="button" class="audio-mode-card" data-audio-mode="preserve_source">
+                  <span class="mode-radio"></span>
+                  <div>
+                    <div class="mode-title">强制保留原声</div>
+                    <div class="mode-desc">全片逐镜锁死原片声音（无中文干扰原片必选）</div>
+                  </div>
+                </button>
+                <button type="button" class="audio-mode-card" data-audio-mode="ai_generated">
+                  <span class="mode-radio"></span>
+                  <div>
+                    <div class="mode-title">AI 重做拟音</div>
+                    <div class="mode-desc">全片 AI 重生成拟音 + 轻 BGM（无特殊声音）</div>
+                  </div>
+                </button>
+              </div>
+              <div id="createProductSfxBar" class="product-sfx-bar hidden">
+                <div class="product-sfx-bar-top">
+                  <span id="createProductSfxLabel" class="product-sfx-title">🔊 已关联产品专属音效</span>
+                  <div class="product-sfx-bar-actions">
+                    <input id="inpTempProductSfx" type="file" accept=".wav,.mp3,.m4a,.aac,.ogg,.mp4,.mov,audio/*,video/*" hidden />
+                    <button type="button" id="btnPickTempSfx" class="link-btn">临时替换音效</button>
+                    <button type="button" id="btnClearTempSfx" class="link-btn danger hidden">恢复默认</button>
+                  </div>
+                </div>
+                <audio id="createProductSfxPreview" controls preload="none" class="sfx-audio-player hidden"></audio>
+              </div>
+              <label id="audioDedupeRow" class="inline-check audio-dedupe-check">
+                <input id="chkAudioDedupe" type="checkbox" checked />
+                <span>开启原声防判重微调（极轻微音高与均衡微调，人耳无感知、保住产品原声同时降低音频查重风险）</span>
+              </label>
+            </div>
+
             <input
               id="inpNote"
               class="text-input"
@@ -158,6 +358,19 @@
               placeholder="需求备注（选填）：例如换柯基、浅灰沙发、顶部加英文钩子文案..."
               maxlength="220"
             />
+            <div class="note-micro-hint">
+              <span>可留空自动生成 · 备注只写<strong>替换主角 / 新背景 / 产品特征 / 顶部字幕</strong>，<strong>切勿</strong>要求改原片动作、跨体型换人或画中加字。</span>
+            </div>
+          </div>
+
+          <div id="uploadProgressWrap" class="upload-progress-wrap hidden">
+            <div class="upload-progress-head">
+              <span id="uploadProgressLabel">正在上传参考视频...</span>
+              <span id="uploadProgressPct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="uploadProgressFill" class="progress-fill running" style="width:0%"></div>
+            </div>
           </div>
 
           <div class="create-footer">
@@ -172,15 +385,35 @@
         <div class="view-header-row">
           <div>
             <h1>任务与成片</h1>
-            <p>实时查看处理进度，完成后可直接在线对比预览与一键下载。</p>
+            <p id="tasksViewSubtitle">实时查看本人提交的处理进度，完成后可直接在线对比预览与一键下载。</p>
           </div>
           <button type="button" id="btnNewFromTasks" class="btn-primary">+ 新建复刻</button>
         </div>
 
-        <!-- 上区：进行中（无任务时自动隐藏） -->
+        <!-- 上区：进行中 / 排队中 状态页（无活跃任务时自动隐藏） -->
         <div id="activeSection" class="active-section hidden">
-          <div class="section-title">进行中 <span id="activeCountTag" class="soft-count">0</span></div>
+          <div class="task-tabs-bar">
+            <div class="task-tabs" role="tablist" aria-label="任务状态切换">
+              <button type="button" class="task-tab active" data-task-tab="running" role="tab" aria-selected="true">
+                <span class="task-tab-dot running"></span>
+                <span>进行中</span>
+                <span id="runningCountTag" class="task-tab-count">0</span>
+              </button>
+              <button type="button" class="task-tab" data-task-tab="queued" role="tab" aria-selected="false">
+                <span class="task-tab-dot queued"></span>
+                <span>排队中</span>
+                <span id="queuedCountTag" class="task-tab-count">0</span>
+              </button>
+              <button type="button" id="tabFailedJobs" class="task-tab task-tab-failed hidden" data-task-tab="failed" role="tab" aria-selected="false">
+                <span class="task-tab-dot failed"></span>
+                <span>异常失败</span>
+                <span id="failedCountTag" class="task-tab-count">0</span>
+              </button>
+            </div>
+            <div id="taskTabSummary" class="task-tab-summary"></div>
+          </div>
           <div id="activeList" class="active-list"></div>
+          <div id="taskTabEmpty" class="empty-card task-tab-empty hidden"></div>
         </div>
 
         <!-- 下区：成片库 -->
@@ -188,11 +421,14 @@
           <div class="done-toolbar">
             <div class="section-title">成片库 <span id="doneCountTag" class="soft-count">0</span></div>
             <div class="toolbar-right">
-              <div class="seg-control">
-                <button type="button" class="seg-btn active" data-scope="all">全部</button>
+              <div id="doneScopeControl" class="seg-control hidden">
+                <button type="button" class="seg-btn active" data-scope="all">全部员工</button>
                 <button type="button" class="seg-btn" data-scope="mine">只看我的</button>
               </div>
-              <input id="inpSearchDone" class="search-input" type="search" placeholder="搜索视频或提单人..." />
+              <select id="selDoneOwner" class="filter-select hidden" aria-label="按员工筛选">
+                <option value="">全部员工</option>
+              </select>
+              <input id="inpSearchDone" class="search-input" type="search" placeholder="搜索视频标题或备注..." />
             </div>
           </div>
 
@@ -213,10 +449,27 @@
           <button type="button" id="btnAddProduct" class="btn-primary">+ 添加产品</button>
         </div>
 
+        <div id="libraryToolbar" class="library-toolbar hidden">
+          <div id="libraryCatChips" class="cat-filter-row"></div>
+          <input id="inpSearchProducts" class="search-input" type="search" placeholder="搜索产品名称或分类..." />
+        </div>
+
         <div id="libraryGrid" class="library-grid"></div>
         <div id="libraryEmpty" class="empty-card hidden">
           产品库还是空的，点击右上角「+ 添加产品」上传第一张公司产品图。
         </div>
+      </section>
+
+      <!-- 板块 4：员工管理（仅管理员可见） -->
+      <section id="viewUsers" class="view-pane view-wide hidden">
+        <div class="view-header-row">
+          <div>
+            <h1>员工账号管理</h1>
+            <p>员工自助注册或由管理员新增账号；普通员工仅可见本人项目，管理员可查看全员成片。</p>
+          </div>
+          <button type="button" id="btnAdminAddUser" class="btn-primary">+ 新增员工</button>
+        </div>
+        <div id="usersTableWrap" class="users-list"></div>
       </section>
     </main>
   </div>
@@ -231,8 +484,8 @@
       <form id="productModalForm" class="modal-body">
         <div id="modalImageField" class="modal-field">
           <label>产品图片</label>
+          <input id="inpModalProdImg" type="file" accept="image/*" hidden />
           <div id="modalImgDrop" class="modal-img-drop">
-            <input id="inpModalProdImg" type="file" accept="image/*" hidden />
             <div id="modalImgPlaceholder" class="muted-small">点击上传清晰产品图（PNG / JPG）</div>
             <img id="modalImgPreview" class="hidden" alt="预览" />
           </div>
@@ -248,6 +501,22 @@
           <input id="inpModalProdCat" class="text-input" type="text" maxlength="24" placeholder="如：宠物玩具 / 家居好物" />
         </div>
 
+        <div class="modal-field">
+          <label>产品专属音效（选填 · 发声玩具/招牌声效推荐绑定）</label>
+          <input id="inpModalProdSfx" type="file" accept=".wav,.mp3,.m4a,.aac,.ogg,.mp4,.mov,audio/*,video/*" hidden />
+          <div id="modalSfxBox" class="modal-sfx-box">
+            <div class="modal-sfx-row">
+              <span id="modalSfxStatus" class="muted-small">未绑定专属音效（支持上传 WAV/MP3 或纯发声短视频自动提取）</span>
+              <div class="modal-sfx-btns">
+                <button type="button" id="btnPickModalSfx" class="btn-secondary btn-xs">上传音效</button>
+                <button type="button" id="btnRemoveModalSfx" class="btn-secondary btn-xs danger hidden">移除</button>
+              </div>
+            </div>
+            <audio id="modalSfxPreview" controls preload="none" class="sfx-audio-player hidden"></audio>
+            <input id="inpModalSfxLabel" class="text-input sfx-label-input hidden" type="text" maxlength="40" placeholder="音效备注名（选填，如：李小龙拳击叫声干声）" />
+          </div>
+        </div>
+
         <div class="modal-actions">
           <button type="button" id="btnCancelProdModal" class="btn-secondary">取消</button>
           <button type="submit" id="btnSaveProdModal" class="btn-primary">保存</button>
@@ -256,28 +525,275 @@
     </div>
   </div>
 
-  <!-- 弹窗：设置当前同事昵称 -->
+  <!-- 弹窗：个人账号设置（修改姓名 / 密码） -->
   <div id="userModal" class="modal-backdrop hidden">
     <div class="modal-box modal-sm">
       <div class="modal-head">
-        <h3>设置你的名字</h3>
+        <h3>个人账号设置</h3>
         <button type="button" id="btnCloseUserModal" class="modal-close">×</button>
       </div>
       <form id="userModalForm" class="modal-body">
         <div class="modal-field">
-          <label for="inpUserModalName">提单署名</label>
-          <input id="inpUserModalName" class="text-input" type="text" maxlength="20" placeholder="如：小王 / 投放A组" />
+          <label for="inpUserModalAccount">登录账号</label>
+          <input id="inpUserModalAccount" class="text-input" type="text" autocomplete="username" disabled />
+        </div>
+        <div class="modal-field">
+          <label for="inpUserModalName">显示姓名</label>
+          <input id="inpUserModalName" class="text-input" type="text" required autocomplete="nickname" maxlength="24" placeholder="如：小王 / 投放A组" />
+        </div>
+        <div class="modal-field">
+          <label for="inpUserOldPass">原密码（仅改密时填写）</label>
+          <input id="inpUserOldPass" class="text-input" type="password" autocomplete="current-password" placeholder="不改密码请留空" />
+        </div>
+        <div class="modal-field">
+          <label for="inpUserNewPass">新密码（至少 4 位，选填）</label>
+          <input id="inpUserNewPass" class="text-input" type="password" autocomplete="new-password" placeholder="不改密码请留空" />
         </div>
         <div class="modal-actions">
           <button type="button" id="btnCancelUserModal" class="btn-secondary">取消</button>
-          <button type="submit" class="btn-primary">确定</button>
+          <button type="submit" id="btnSaveUserModal" class="btn-primary">保存</button>
         </div>
       </form>
     </div>
   </div>
 
+  <!-- 弹窗：管理员新增员工账号 -->
+  <div id="adminUserModal" class="modal-backdrop hidden">
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h3>新增员工账号</h3>
+        <button type="button" id="btnCloseAdminUserModal" class="modal-close">×</button>
+      </div>
+      <form id="adminUserForm" class="modal-body">
+        <div class="modal-field">
+          <label for="inpAdminNewUsername">登录账号</label>
+          <input id="inpAdminNewUsername" class="text-input" type="text" required autocomplete="username" maxlength="32" placeholder="工号 / 拼音 / 手机号" />
+        </div>
+        <div class="modal-field">
+          <label for="inpAdminNewDisplay">显示姓名</label>
+          <input id="inpAdminNewDisplay" class="text-input" type="text" autocomplete="name" maxlength="24" placeholder="如：小李（选填）" />
+        </div>
+        <div class="modal-field">
+          <label for="inpAdminNewPass">初始密码</label>
+          <input id="inpAdminNewPass" class="text-input" type="password" required autocomplete="new-password" minlength="4" maxlength="128" placeholder="至少 4 位字符" />
+        </div>
+        <div class="modal-field">
+          <label for="selAdminNewRole">角色权限</label>
+          <select id="selAdminNewRole" class="text-input">
+            <option value="member">普通员工（仅看本人项目）</option>
+            <option value="admin">管理员（可看全员项目与账号管理）</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btnCancelAdminUserModal" class="btn-secondary">取消</button>
+          <button type="submit" id="btnSaveAdminUser" class="btn-primary">创建账号</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：查看进行中任务提交的视频与产品图 -->
+  <div id="jobDetailModal" class="modal-backdrop hidden">
+    <div class="modal-box modal-xl">
+      <div class="modal-head">
+        <div style="min-width:0;">
+          <h3 id="detailJobTitle">任务素材详情</h3>
+          <div id="detailJobMeta" class="changelog-sub"></div>
+        </div>
+        <button type="button" id="btnCloseJobDetail" class="modal-close">×</button>
+      </div>
+      <div class="modal-body detail-modal-body">
+        <div id="detailStatusBar" class="detail-status-bar"></div>
+        <div id="detailJobNote" class="detail-note-box hidden"></div>
+        <div class="job-detail-grid">
+          <div class="detail-media-card">
+            <div class="detail-media-head">
+              <span>提交的参考视频</span>
+              <a id="detailRefDownload" class="link-btn hidden" href="#" download>下载原视频</a>
+            </div>
+            <div class="detail-video-box">
+              <video id="detailRefVideo" controls playsinline preload="metadata"></video>
+              <div id="detailRefVideoNotice" class="video-preview-notice hidden"></div>
+            </div>
+          </div>
+          <div class="detail-media-card">
+            <div class="detail-media-head">
+              <span>提交的产品图</span>
+              <a id="detailProductOpen" class="link-btn hidden" href="#" target="_blank" rel="noopener">新窗口看大图</a>
+            </div>
+            <div class="detail-img-box">
+              <img id="detailProductImg" alt="提交的产品图" />
+              <div id="detailProductEmpty" class="muted-small hidden">未找到产品图</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：填写前必看使用说明书 -->
+  <div id="guideModal" class="modal-backdrop hidden">
+    <div class="modal-box modal-xl">
+      <div class="modal-head">
+        <div>
+          <h3>📖 爆款视频复刻 · 填写前必看说明书</h3>
+          <div class="changelog-sub">30 秒掌握模式选择、备注写法、6 大禁区与一键模板，减少穿模与返工</div>
+        </div>
+        <button type="button" id="btnCloseGuideModal" class="modal-close">×</button>
+      </div>
+      <div class="modal-body guide-modal-body">
+        <div class="guide-section">
+          <div class="guide-sec-title">1. 「纯换品」vs「去重二创」怎么选？</div>
+          <div class="guide-compare-grid">
+            <div class="guide-compare-card">
+              <div class="guide-card-head">
+                <strong>纯换品</strong>
+                <span class="guide-tag tag-neutral">测品 / 自有素材</span>
+              </div>
+              <p><strong>做什么：</strong>只替换画面里的商品，原片的人物、宠物、手势、桌面与房间背景几乎 1:1 保留。</p>
+              <p><strong>适用场景：</strong>自家实拍老素材换新颜色/新 SKU，或快速测试商品上身/手持效果。</p>
+              <p class="guide-warn-line">注意：搬运外部他人爆款选纯换品，平台查重风险较高。</p>
+            </div>
+            <div class="guide-compare-card guide-compare-rec">
+              <div class="guide-card-head">
+                <strong>去重二创</strong>
+                <span class="guide-tag tag-blue">外站爆款投放推荐</span>
+              </div>
+              <p><strong>做什么：</strong>换商品 + 换主角/宠物外观 + 换房间/背景材质与装饰，只借用原片的真实物理动作与运镜节奏。</p>
+              <p><strong>适用场景：</strong>拿外部 TikTok / 抖音爆款视频做防查重二创投放（最常用）。</p>
+              <p class="guide-ok-line">优势：自动生成统一主角定妆照保证跨镜不串脸，原创度高、过审友好。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-section">
+          <div class="guide-sec-title">2. 需求备注：不填会怎样？填了能控制什么？</div>
+          <div class="guide-info-box">
+            <div class="guide-info-row">
+              <strong>留空不填完全没问题：</strong>系统会按安全默认规则自动出片——纯换品默认只换产品；去重二创默认换成干净的欧美日常家居背景并替换同体型主角；默认同时输出「无字幕纯净版」+「顶部英文钩子字幕版」双母版。
+            </div>
+            <div class="guide-info-row">
+              <strong>填备注最有效的 4 个维度：</strong>
+              <ul class="guide-list">
+                <li><strong>指定新主角/宠物</strong>（去重二创）：如「换成棕白柯基」「换成穿米白针织衫的欧美女生手部」</li>
+                <li><strong>指定新背景 / 去杂物</strong>（去重二创）：如「浅灰布艺沙发+木地板」「白色大理石桌面」「去掉原片圣诞树」</li>
+                <li><strong>说明产品关键细节</strong>（防 AI 认错）：如「发光宠物球，被咬会亮蓝灯」「产品图带中文角标请先去干净」</li>
+                <li><strong>指定顶部字幕策略</strong>：如「不要加任何字幕」或「顶部英文钩子写：Wait till my dog sees this!」</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-section">
+          <div class="guide-sec-title guide-sec-danger">3. 备注 6 大禁区（绝对不要写，写了会穿模或一眼假 AI）</div>
+          <div class="guide-ban-grid">
+            <div class="guide-ban-item">
+              <div class="guide-ban-title">❌ 不要改原片动作 / 剧情 / 时长</div>
+              <div class="guide-ban-desc">如“让狗跳更高”“加一段拆快递”“变 30 秒慢动作”。底层动作锁死原片物理轨道，硬改必撕裂穿模；想要什么动作请直接换对应参考视频。</div>
+            </div>
+            <div class="guide-ban-item">
+              <div class="guide-ban-title">❌ 不要跨体型换主角</div>
+              <div class="guide-ban-desc">如原片是“大金毛”却写“换小仓鼠”，或“单手拿”写“双手抱”。主体轮廓对不上必出现多肢体畸形，请换<strong>同体型</strong>宠物或人物。</div>
+            </div>
+            <div class="guide-ban-item">
+              <div class="guide-ban-title">❌ 不要要求画面里长出文字 / Logo / 价格牌</div>
+              <div class="guide-ban-desc">如“桌上放牌子写 50% OFF”。视频模型生成画内文字极易乱码变形；要加字请用顶部英文贴字，或下载纯净版进剪映加字。</div>
+            </div>
+            <div class="guide-ban-item">
+              <div class="guide-ban-title">❌ 不要写电影特效 / 高饱和画风词</div>
+              <div class="guide-ban-desc">如“赛博朋克、皮克斯3D、大片光影、4K HDR”。系统已调好真实 iPhone 低饱和实拍质感，写画风词反而像假 AI。</div>
+            </div>
+            <div class="guide-ban-item">
+              <div class="guide-ban-title">❌ 不要写长段中文口播 / 对口型要求</div>
+              <div class="guide-ban-desc">若产品自带专属发声（如拳击手偶、发声球、音乐玩具），请选「智能保留原声」或「强制保留原声」；需要长段口播请下载无字纯净版后期配音。</div>
+            </div>
+            <div class="guide-ban-item">
+              <div class="guide-ban-title">❌ 不要写平台违禁极限词进字幕</div>
+              <div class="guide-ban-desc">严禁“全网第一 / 100%有效 / 最强 / 稳赚”等词，避免投放限流拒审；优先写体验反差钩子。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="guide-section">
+          <div class="guide-sec-title">4. 好备注模板（点击任意一条即可一键填入表单）</div>
+          <div class="guide-tpl-grid">
+            <button
+              type="button"
+              class="guide-tpl-btn"
+              data-tpl-mode="remix"
+              data-tpl-note="换成棕白柯基，客厅换成浅灰布艺沙发+浅木地板，去掉原片圣诞装饰，顶部加简短英文钩子"
+            >
+              <div class="guide-tpl-head">
+                <strong>🐾 宠物类 · 去重二创</strong>
+                <span>点此套用 →</span>
+              </div>
+              <div class="guide-tpl-text">换成棕白柯基，客厅换成浅灰布艺沙发+浅木地板，去掉原片圣诞装饰，顶部加简短英文钩子</div>
+            </button>
+
+            <button
+              type="button"
+              class="guide-tpl-btn"
+              data-tpl-mode="remix"
+              data-tpl-note="换成浅色橡木桌面+窗边自然光，人物袖子换成米白色针织衫，顶部英文钩子写：I wish I found this sooner"
+            >
+              <div class="guide-tpl-head">
+                <strong>🏠 桌面好物 · 去重二创</strong>
+                <span>点此套用 →</span>
+              </div>
+              <div class="guide-tpl-text">换成浅色橡木桌面+窗边自然光，人物袖子换成米白色针织衫，顶部英文钩子写：I wish I found this sooner</div>
+            </button>
+
+            <button
+              type="button"
+              class="guide-tpl-btn"
+              data-tpl-mode="swap"
+              data-tpl-note="产品图带中文角标请先去干净，保留原背景和人物，顶部加简短英文钩子"
+            >
+              <div class="guide-tpl-head">
+                <strong>🛍️ 纯换品 · 去水印 + 英文钩子</strong>
+                <span>点此套用 →</span>
+              </div>
+              <div class="guide-tpl-text">产品图带中文角标请先去干净，保留原背景和人物，顶部加简短英文钩子</div>
+            </button>
+
+            <button
+              type="button"
+              class="guide-tpl-btn"
+              data-tpl-mode="swap"
+              data-tpl-note="不要加任何字幕，只要无字纯净版，注意严格保留产品原外观和颜色"
+            >
+              <div class="guide-tpl-head">
+                <strong>🎬 纯换品 · 只要无字纯净版</strong>
+                <span>点此套用 →</span>
+              </div>
+              <div class="guide-tpl-text">不要加任何字幕，只要无字纯净版，注意严格保留产品原外观和颜色</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" id="btnConfirmGuideModal" class="btn-primary">我已了解，继续填写</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：前端版本更新日志 -->
+  <div id="changelogModal" class="modal-backdrop hidden">
+    <div class="modal-box modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3>前端版本与更新日志</h3>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.12.0</div>
+        </div>
+        <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
+      </div>
+      <div id="changelogBody" class="modal-body changelog-body"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/remake.js"></script>
+  <script src="/static/remake.js?v=1.12.0"></script>
 </body>
 </html>

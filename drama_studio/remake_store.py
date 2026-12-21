@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
+import secrets
 import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,10 +22,15 @@ from pydantic import BaseModel, Field
 from drama_studio import config
 
 RemakeMode = Literal["swap", "remix"]
+RemakeAudioMode = Literal["auto", "preserve_source", "product_sfx", "ai_generated"]
+PlanAudioSource = Literal["generated", "source", "mix", "product_sfx"]
+ShotAudioSource = Literal["inherit", "generated", "source", "mix", "product_sfx"]
+ProductSfxAlign = Literal["energy_gate", "loop"]
 RemakeJobStatus = Literal[
     "queued_preprocess",
     "preprocessing",
     "waiting_analysis",
+    "analyzing",
     "queued_render",
     "generating",
     "compositing",
@@ -30,6 +39,7 @@ RemakeJobStatus = Literal[
 ]
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+AUDIO_OR_VIDEO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac", ".mp4", ".mov", ".m4v", ".webm"}
 
 
 def utc_now_iso() -> str:
@@ -47,21 +57,24 @@ def _is_usable_lan_ip(ip: str) -> bool:
 
 def get_lan_ip() -> str:
     """获取本机真实局域网 IPv4 地址（优先物理网卡，自动避开代理 TUN 虚拟网段）。"""
-    # 1. macOS 优先读取 en0 / en1 物理网卡地址
-    for iface in ("en0", "en1", "en2"):
-        try:
-            proc = subprocess.run(
-                ["ipconfig", "getifaddr", iface],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-                check=False,
-            )
-            ip = proc.stdout.strip()
-            if proc.returncode == 0 and _is_usable_lan_ip(ip):
-                return ip
-        except OSError:
-            break
+    # 1. 仅在 macOS 上读取 en0 / en1 物理网卡地址（避免 Windows 下 ipconfig.exe 输出 GBK 触发 PYTHONUTF8 解码异常）
+    if sys.platform == "darwin":
+        for iface in ("en0", "en1", "en2"):
+            try:
+                proc = subprocess.run(
+                    ["ipconfig", "getifaddr", iface],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    timeout=1.5,
+                    check=False,
+                )
+                ip = (proc.stdout or "").strip()
+                if proc.returncode == 0 and _is_usable_lan_ip(ip):
+                    return ip
+            except OSError:
+                break
 
     # 2. 跨平台回退探测默认局域网出口
     for target in (("192.168.0.1", 80), ("10.0.0.1", 80)):
@@ -110,6 +123,11 @@ class RemakeShotPlan(BaseModel):
     width: int = 736
     height: int = 1280
     enabled: bool = True
+    audio_source: ShotAudioSource = "inherit"
+    source_audio_volume: float = 1.0
+    generated_audio_volume: float = 1.0
+    product_sfx_volume: float = 0.90
+    product_sfx_align: ProductSfxAlign = "energy_gate"
 
 
 class SubtitleOverlayPlan(BaseModel):
@@ -129,6 +147,10 @@ class RemakePlan(BaseModel):
 
     job_id: str
     mode: RemakeMode = "swap"
+    audio_source: PlanAudioSource = "generated"
+    audio_dedupe: bool = False
+    product_sfx_path: str = ""
+    product_sfx_volume: float = 0.90
     character_t2i: CharacterT2IPlan | None = None
     shots: list[RemakeShotPlan] = Field(default_factory=list)
     subtitle: SubtitleOverlayPlan = Field(default_factory=SubtitleOverlayPlan)
@@ -170,6 +192,43 @@ def init_remake_db() -> None:
                 shots_done INTEGER NOT NULL DEFAULT 0,
                 output_clean_rel TEXT NOT NULL DEFAULT '',
                 output_subtitled_rel TEXT NOT NULL DEFAULT '',
+                agent_session_id TEXT NOT NULL DEFAULT '',
+                owner_user_id TEXT NOT NULL DEFAULT '',
+                shot_states_json TEXT NOT NULL DEFAULT '{}',
+                audio_mode TEXT NOT NULL DEFAULT 'auto',
+                audio_dedupe INTEGER NOT NULL DEFAULT 1,
+                reference_audio_rel TEXT NOT NULL DEFAULT '',
+                product_sfx_rel TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(remake_jobs)").fetchall()}
+        if "agent_session_id" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN agent_session_id TEXT NOT NULL DEFAULT ''")
+        if "owner_user_id" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT ''")
+        if "shot_states_json" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN shot_states_json TEXT NOT NULL DEFAULT '{}'")
+        if "audio_mode" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN audio_mode TEXT NOT NULL DEFAULT 'auto'")
+        if "audio_dedupe" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN audio_dedupe INTEGER NOT NULL DEFAULT 1")
+        if "reference_audio_rel" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN reference_audio_rel TEXT NOT NULL DEFAULT ''")
+        if "product_sfx_rel" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_sfx_rel TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_jobs_owner ON remake_jobs(owner_user_id)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS remake_users (
+                user_id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'member',
+                is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -177,16 +236,37 @@ def init_remake_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS remake_sessions (
+                token TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_sessions_user ON remake_sessions(user_id)")
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS remake_products (
                 product_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 category TEXT NOT NULL DEFAULT '',
                 filename TEXT NOT NULL,
+                sfx_filename TEXT NOT NULL DEFAULT '',
+                sfx_label TEXT NOT NULL DEFAULT '',
+                sfx_duration_sec REAL NOT NULL DEFAULT 0.0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
         )
+        prod_cols = {row["name"] for row in conn.execute("PRAGMA table_info(remake_products)").fetchall()}
+        if "sfx_filename" not in prod_cols:
+            conn.execute("ALTER TABLE remake_products ADD COLUMN sfx_filename TEXT NOT NULL DEFAULT ''")
+        if "sfx_label" not in prod_cols:
+            conn.execute("ALTER TABLE remake_products ADD COLUMN sfx_label TEXT NOT NULL DEFAULT ''")
+        if "sfx_duration_sec" not in prod_cols:
+            conn.execute("ALTER TABLE remake_products ADD COLUMN sfx_duration_sec REAL NOT NULL DEFAULT 0.0")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS remake_meta (
@@ -208,7 +288,7 @@ _LEGACY_FRIENDLY_NAMES: dict[str, tuple[str, str]] = {
 
 
 def _seed_initial_products_once() -> None:
-    """首次初始化时，把已有目录里的产品图自动迁入产品库并赋予可读中文名（仅执行一次）。"""
+    """首次初始化时，把历史目录里的产品图迁入产品库并赋予可读中文名（仅执行一次，绝不自我复制）。"""
     with _connect() as conn:
         seeded = conn.execute(
             "SELECT value FROM remake_meta WHERE key = 'products_seeded'"
@@ -216,22 +296,32 @@ def _seed_initial_products_once() -> None:
         if seeded is not None:
             return
         now = utc_now_iso()
+        prod_dir_resolved = config.PRODUCTS_DIR.resolve()
         sources = [config.PRODUCTS_DIR, config.LEGACY_PRODUCTS_DIR]
         seen_names: set[str] = set()
+        managed_pat = re.compile(r"^prod_[0-9a-f]{8}$")
         for folder in sources:
             if not folder.exists() or not folder.is_dir():
                 continue
+            in_products_dir = folder.resolve() == prod_dir_resolved
             for p in sorted(folder.iterdir()):
                 if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+                    continue
+                if in_products_dir and managed_pat.match(p.stem):
+                    # 跳过已由其他数据库或历史记录托管的 prod_xxxxxxxx 文件，彻底杜绝指数级自我复制
                     continue
                 if p.stem in seen_names:
                     continue
                 seen_names.add(p.stem)
                 pid = f"prod_{uuid.uuid4().hex[:8]}"
                 ext = p.suffix.lower()
-                dest_name = f"{pid}{ext}"
-                dest = config.PRODUCTS_DIR / dest_name
-                shutil.copy2(p, dest)
+                if in_products_dir:
+                    # 已在 PRODUCTS_DIR 内的手工素材直接原地纳管，不做额外拷贝
+                    dest_name = p.name
+                else:
+                    dest_name = f"{pid}{ext}"
+                    dest = config.PRODUCTS_DIR / dest_name
+                    shutil.copy2(p, dest)
                 friendly_name, category = _LEGACY_FRIENDLY_NAMES.get(p.stem, (p.stem, ""))
                 conn.execute(
                     """
@@ -246,6 +336,331 @@ def _seed_initial_products_once() -> None:
         conn.commit()
 
 
+def _hash_password(password: str, salt: str | None = None) -> str:
+    salt_hex = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_hex.encode("utf-8"), 200_000)
+    return f"pbkdf2_sha256${salt_hex}${dk.hex()}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    parts = (stored_hash or "").split("$")
+    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
+        return False
+    expected = _hash_password(password, salt=parts[1])
+    return hmac.compare_digest(expected, stored_hash)
+
+
+def _normalize_username(username: str) -> str:
+    clean = (username or "").strip().lower()
+    if len(clean) < 2 or len(clean) > 32:
+        raise ValueError("账号长度需在 2～32 个字符之间。")
+    if any(ch.isspace() for ch in clean):
+        raise ValueError("账号不能包含空格。")
+    return clean
+
+
+def _validate_password(password: str) -> str:
+    if not password or len(password) < 4:
+        raise ValueError("密码至少需要 4 位字符。")
+    if len(password) > 128:
+        raise ValueError("密码过长。")
+    return password
+
+
+def _user_row_to_public(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d.pop("password_hash", None)
+    d["is_active"] = bool(d.get("is_active", 1))
+    return d
+
+
+def count_users() -> int:
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM remake_users").fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def get_user(user_id: str) -> dict[str, Any]:
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM remake_users WHERE user_id = ?", (user_id,)).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"找不到员工账号: {user_id}")
+    return _user_row_to_public(row)
+
+
+def register_user(
+    username: str,
+    password: str,
+    display_name: str = "",
+    role: Literal["admin", "member"] | None = None,
+) -> dict[str, Any]:
+    """注册新员工账号；若库内尚无账号且未指定角色，首名注册者自动成为管理员。"""
+    init_remake_db()
+    norm_user = _normalize_username(username)
+    valid_pw = _validate_password(password)
+    clean_display = (display_name or "").strip()[:24] or (username or "").strip()[:24]
+    pw_hash = _hash_password(valid_pw)
+    now = utc_now_iso()
+    uid = f"usr_{uuid.uuid4().hex[:10]}"
+
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        exists = conn.execute(
+            "SELECT 1 FROM remake_users WHERE username = ?", (norm_user,)
+        ).fetchone()
+        if exists is not None:
+            conn.rollback()
+            raise ValueError("该账号已被注册，请换一个账号或直接登录。")
+        if role in ("admin", "member"):
+            assigned_role = role
+        else:
+            total = int(conn.execute("SELECT COUNT(*) FROM remake_users").fetchone()[0])
+            assigned_role = "admin" if total == 0 else "member"
+        conn.execute(
+            """
+            INSERT INTO remake_users (user_id, username, display_name, password_hash, role, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+            """,
+            (uid, norm_user, clean_display, pw_hash, assigned_role, now, now),
+        )
+        conn.commit()
+    return get_user(uid)
+
+
+def authenticate_user(username: str, password: str) -> dict[str, Any]:
+    """校验员工用户名与密码，返回脱敏后的员工信息。"""
+    init_remake_db()
+    clean = (username or "").strip().lower()
+    if not clean or not password:
+        raise ValueError("请输入账号和密码。")
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM remake_users WHERE username = ?", (clean,)).fetchone()
+    if row is None or not _verify_password(password, str(row["password_hash"])):
+        raise ValueError("账号或密码错误。")
+    if not bool(row["is_active"]):
+        raise ValueError("该账号已被停用，请联系管理员。")
+    return _user_row_to_public(row)
+
+
+def create_session(user_id: str, ttl_days: int = 30) -> str:
+    """为已认证员工签发随机 Session Token 并持久化到 SQLite。"""
+    init_remake_db()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    exp_iso = (now_dt + timedelta(days=max(1, ttl_days))).isoformat(timespec="seconds")
+    token = secrets.token_urlsafe(32)
+    with _connect() as conn:
+        conn.execute("DELETE FROM remake_sessions WHERE expires_at <= ?", (now_iso,))
+        conn.execute(
+            "INSERT INTO remake_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (token, user_id, now_iso, exp_iso),
+        )
+        conn.commit()
+    return token
+
+
+def get_user_by_session(token: str) -> dict[str, Any] | None:
+    """根据 Cookie 中的 Session Token 获取当前登录且启用中的员工信息。"""
+    if not token:
+        return None
+    init_remake_db()
+    now_iso = utc_now_iso()
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT u.*
+            FROM remake_sessions s
+            JOIN remake_users u ON u.user_id = s.user_id
+            WHERE s.token = ? AND s.expires_at > ? AND u.is_active = 1
+            """,
+            (token, now_iso),
+        ).fetchone()
+    if row is None:
+        return None
+    return _user_row_to_public(row)
+
+
+def delete_session(token: str) -> None:
+    if not token:
+        return
+    init_remake_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM remake_sessions WHERE token = ?", (token,))
+        conn.commit()
+
+
+def list_users() -> list[dict[str, Any]]:
+    """列出全部员工账号及各自提交任务数（供管理员管理面板使用）。"""
+    init_remake_db()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.*, COUNT(j.job_id) AS job_count
+            FROM remake_users u
+            LEFT JOIN remake_jobs j ON j.owner_user_id = u.user_id
+            GROUP BY u.user_id
+            ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at ASC
+            """
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = _user_row_to_public(r)
+        d["job_count"] = int(d.get("job_count", 0))
+        out.append(d)
+    return out
+
+
+def update_user_by_admin(
+    user_id: str,
+    *,
+    display_name: str | None = None,
+    role: Literal["admin", "member"] | None = None,
+    is_active: bool | None = None,
+    new_password: str | None = None,
+) -> dict[str, Any]:
+    """管理员更新员工姓名、角色、启停状态或重置密码。"""
+    target = get_user(user_id)
+    new_display = target["display_name"] if display_name is None else (display_name.strip()[:24] or target["username"])
+    new_role = target["role"] if role is None else ("admin" if role == "admin" else "member")
+    new_active = target["is_active"] if is_active is None else bool(is_active)
+
+    now = utc_now_iso()
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # 防止把最后一个启用中的管理员降级或停用
+        if target["role"] == "admin" and (new_role != "admin" or not new_active):
+            other_admins = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM remake_users WHERE role = 'admin' AND is_active = 1 AND user_id != ?",
+                    (user_id,),
+                ).fetchone()[0]
+            )
+            if other_admins == 0:
+                conn.rollback()
+                raise ValueError("系统至少需要保留 1 名启用中的管理员，不能停用或降级最后一个管理员。")
+
+        if new_password is not None and new_password != "":
+            pw_hash = _hash_password(_validate_password(new_password))
+            conn.execute(
+                """
+                UPDATE remake_users
+                SET display_name = ?, role = ?, is_active = ?, password_hash = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (new_display, new_role, 1 if new_active else 0, pw_hash, now, user_id),
+            )
+            conn.execute("DELETE FROM remake_sessions WHERE user_id = ?", (user_id,))
+        else:
+            conn.execute(
+                """
+                UPDATE remake_users
+                SET display_name = ?, role = ?, is_active = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (new_display, new_role, 1 if new_active else 0, now, user_id),
+            )
+            if not new_active:
+                conn.execute("DELETE FROM remake_sessions WHERE user_id = ?", (user_id,))
+        conn.commit()
+    return get_user(user_id)
+
+
+def update_own_profile(
+    user_id: str,
+    *,
+    display_name: str | None = None,
+    old_password: str = "",
+    new_password: str = "",
+) -> dict[str, Any]:
+    """员工修改自己的姓名或密码。"""
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM remake_users WHERE user_id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise FileNotFoundError("找不到当前员工账号。")
+        new_display = row["display_name"]
+        if display_name is not None:
+            cleaned = display_name.strip()[:24]
+            if not cleaned:
+                raise ValueError("姓名不能为空。")
+            new_display = cleaned
+        pw_hash = row["password_hash"]
+        if new_password:
+            if not _verify_password(old_password, str(pw_hash)):
+                raise ValueError("原密码不正确。")
+            pw_hash = _hash_password(_validate_password(new_password))
+        conn.execute(
+            "UPDATE remake_users SET display_name = ?, password_hash = ?, updated_at = ? WHERE user_id = ?",
+            (new_display, pw_hash, utc_now_iso(), user_id),
+        )
+        conn.commit()
+    return get_user(user_id)
+
+
+def _product_sfx_dir() -> Path:
+    d = config.PRODUCTS_DIR / "sfx"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def normalize_audio_to_wav(src: Path, dst: Path, max_sec: float = 45.0) -> float:
+    """用 FFmpeg 将任意音频或短视频中的音轨归一化导出为 44.1kHz 立体声 16-bit WAV，返回时长（秒）。"""
+    import wave
+
+    if not src.exists() or not src.is_file():
+        raise ValueError("找不到上传的音频/视频文件。")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(".tmp.wav")
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(src),
+        "-vn",
+        "-t",
+        f"{max(1.0, float(max_sec)):.2f}",
+        "-ac",
+        "2",
+        "-ar",
+        "44100",
+        "-c:a",
+        "pcm_s16le",
+        str(tmp),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size <= 64:
+        tmp.unlink(missing_ok=True)
+        raise ValueError("无法从该文件中提取有效音轨，请上传包含声音的 WAV/MP3/M4A/MP4 文件。")
+    try:
+        with wave.open(str(tmp), "rb") as wf:
+            frames = wf.getnframes()
+            sr = wf.getframerate() or 44100
+        dur = round(frames / float(sr), 2)
+    except Exception as exc:
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"音频解码校验失败：{exc}") from exc
+    if dur < 0.15:
+        tmp.unlink(missing_ok=True)
+        raise ValueError("提取到的音频过短（不足 0.15 秒），请上传完整的产品专属音效。")
+    tmp.replace(dst)
+    return dur
+
+
+def _product_row_to_public(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    sfx_fn = str(d.get("sfx_filename") or "").strip()
+    has_sfx = bool(sfx_fn and (_product_sfx_dir() / sfx_fn).is_file())
+    d["sfx_filename"] = sfx_fn if has_sfx else ""
+    d["sfx_label"] = str(d.get("sfx_label") or "").strip() if has_sfx else ""
+    d["sfx_duration_sec"] = round(float(d.get("sfx_duration_sec") or 0.0), 2) if has_sfx else 0.0
+    d["has_sfx"] = has_sfx
+    return d
+
+
 def list_products() -> list[dict[str, Any]]:
     """列出产品库全部产品（按创建时间倒序）。"""
     init_remake_db()
@@ -255,7 +670,7 @@ def list_products() -> list[dict[str, Any]]:
         ).fetchall()
     items: list[dict[str, Any]] = []
     for r in rows:
-        d = dict(r)
+        d = _product_row_to_public(r)
         if (config.PRODUCTS_DIR / d["filename"]).exists():
             items.append(d)
     return items
@@ -269,7 +684,7 @@ def get_product(product_id: str) -> dict[str, Any]:
         ).fetchone()
     if row is None:
         raise FileNotFoundError(f"找不到产品: {product_id}")
-    return dict(row)
+    return _product_row_to_public(row)
 
 
 def resolve_product_image(product_id: str) -> Path | None:
@@ -283,12 +698,74 @@ def resolve_product_image(product_id: str) -> Path | None:
     return target
 
 
+def resolve_product_sfx(product_id: str) -> Path | None:
+    try:
+        item = get_product(product_id)
+    except FileNotFoundError:
+        return None
+    sfx_fn = str(item.get("sfx_filename") or "").strip()
+    if not sfx_fn:
+        return None
+    sfx_dir = _product_sfx_dir().resolve()
+    target = (sfx_dir / sfx_fn).resolve()
+    if sfx_dir not in target.parents or not target.is_file():
+        return None
+    return target
+
+
+def set_product_sfx(
+    product_id: str,
+    audio_src: Path,
+    label: str = "",
+) -> dict[str, Any]:
+    """为产品库中的产品绑定或替换专属纯净音效（自动归一化为 44.1kHz stereo WAV）。"""
+    item = get_product(product_id)
+    sfx_name = f"{product_id}_sfx.wav"
+    dst = _product_sfx_dir() / sfx_name
+    dur = normalize_audio_to_wav(audio_src, dst)
+    clean_label = (label or "").strip()[:40] or f"{item['name']} 专属音效"
+    with _connect() as conn:
+        conn.execute(
+            """
+            UPDATE remake_products
+            SET sfx_filename = ?, sfx_label = ?, sfx_duration_sec = ?, updated_at = ?
+            WHERE product_id = ?
+            """,
+            (sfx_name, clean_label, dur, utc_now_iso(), product_id),
+        )
+        conn.commit()
+    return get_product(product_id)
+
+
+def clear_product_sfx(product_id: str) -> dict[str, Any]:
+    """清除产品库中绑定的专属音效。"""
+    item = get_product(product_id)
+    old_fn = str(item.get("sfx_filename") or "").strip()
+    with _connect() as conn:
+        conn.execute(
+            """
+            UPDATE remake_products
+            SET sfx_filename = '', sfx_label = '', sfx_duration_sec = 0.0, updated_at = ?
+            WHERE product_id = ?
+            """,
+            (utc_now_iso(), product_id),
+        )
+        conn.commit()
+    if old_fn:
+        old_p = (_product_sfx_dir() / old_fn).resolve()
+        if _product_sfx_dir().resolve() in old_p.parents and old_p.exists():
+            old_p.unlink(missing_ok=True)
+    return get_product(product_id)
+
+
 def create_product(
     image_src: Path,
     name: str,
     category: str = "",
+    sfx_src: Path | None = None,
+    sfx_label: str = "",
 ) -> dict[str, Any]:
-    """新增一个产品到公司共享产品库。"""
+    """新增一个产品到公司共享产品库（可选同时绑定产品专属音效）。"""
     init_remake_db()
     clean_name = (name or "").strip()[:40]
     if not clean_name:
@@ -299,14 +776,24 @@ def create_product(
     pid = f"prod_{uuid.uuid4().hex[:8]}"
     dest_name = f"{pid}{ext}"
     shutil.copy2(image_src, config.PRODUCTS_DIR / dest_name)
+
+    sfx_name = ""
+    sfx_dur = 0.0
+    clean_sfx_label = ""
+    if sfx_src is not None and sfx_src.exists():
+        sfx_name = f"{pid}_sfx.wav"
+        sfx_dur = normalize_audio_to_wav(sfx_src, _product_sfx_dir() / sfx_name)
+        clean_sfx_label = (sfx_label or "").strip()[:40] or f"{clean_name} 专属音效"
+
     now = utc_now_iso()
     with _connect() as conn:
         conn.execute(
             """
-            INSERT INTO remake_products (product_id, name, category, filename, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO remake_products (
+                product_id, name, category, filename, sfx_filename, sfx_label, sfx_duration_sec, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (pid, clean_name, (category or "").strip()[:24], dest_name, now, now),
+            (pid, clean_name, (category or "").strip()[:24], dest_name, sfx_name, clean_sfx_label, sfx_dur, now, now),
         )
         conn.commit()
     return get_product(pid)
@@ -341,6 +828,11 @@ def delete_product(product_id: str) -> None:
     img = (config.PRODUCTS_DIR / item["filename"]).resolve()
     if config.PRODUCTS_DIR.resolve() in img.parents and img.exists():
         img.unlink(missing_ok=True)
+    sfx_fn = str(item.get("sfx_filename") or "").strip()
+    if sfx_fn:
+        sfx_p = (_product_sfx_dir() / sfx_fn).resolve()
+        if _product_sfx_dir().resolve() in sfx_p.parents and sfx_p.exists():
+            sfx_p.unlink(missing_ok=True)
 
 
 def remake_job_dir(job_id: str) -> Path:
@@ -352,7 +844,7 @@ def remake_job_dir(job_id: str) -> Path:
 
 def ensure_remake_job_dirs(job_id: str) -> Path:
     root = remake_job_dir(job_id)
-    for sub in ("input", "source_shots", "frames", "assets", "generated_shots", "output"):
+    for sub in ("input", "source_shots", "frames", "audio", "assets", "generated_shots", "output"):
         (root / sub).mkdir(parents=True, exist_ok=True)
     return root
 
@@ -361,6 +853,16 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     root = remake_job_dir(d["job_id"])
     d["has_plan"] = (root / "plan.json").exists()
+    d["audio_mode"] = d.get("audio_mode") or "auto"
+    d["audio_dedupe"] = bool(d.get("audio_dedupe", 1))
+    d["reference_audio_rel"] = d.get("reference_audio_rel") or ""
+    d["product_sfx_rel"] = d.get("product_sfx_rel") or ""
+    raw_states = d.pop("shot_states_json", "{}") or "{}"
+    try:
+        parsed_states = json.loads(raw_states)
+        d["shot_states"] = parsed_states if isinstance(parsed_states, dict) else {}
+    except json.JSONDecodeError:
+        d["shot_states"] = {}
     return d
 
 
@@ -422,8 +924,12 @@ def create_remake_job(
     mode: RemakeMode = "swap",
     note: str = "",
     save_to_product_library: bool = False,
+    owner_user_id: str = "",
+    audio_mode: RemakeAudioMode = "auto",
+    audio_dedupe: bool = True,
+    product_sfx_src: Path | None = None,
 ) -> dict[str, Any]:
-    """创建一条新的复刻任务，复制输入素材并写入 SQLite 队列。"""
+    """创建一条新的复刻任务，复制输入素材（含可选产品专属音效）并写入 SQLite 队列。"""
     init_remake_db()
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     job_id = f"rm_{ts}_{uuid.uuid4().hex[:6]}"
@@ -440,6 +946,15 @@ def create_remake_job(
     clean_dest = root / "assets" / f"product_clean{prod_ext}"
     shutil.copy2(product_image_src, clean_dest)
 
+    product_sfx_rel = ""
+    if product_sfx_src is not None and product_sfx_src.exists():
+        sfx_dest = root / "assets" / "product_sfx.wav"
+        if product_sfx_src.suffix.lower() == ".wav":
+            shutil.copy2(product_sfx_src, sfx_dest)
+        else:
+            normalize_audio_to_wav(product_sfx_src, sfx_dest)
+        product_sfx_rel = "assets/product_sfx.wav"
+
     if save_to_product_library:
         safe_stem = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", product_image_src.stem).strip("_") or f"prod_{uuid.uuid4().hex[:6]}"
         lib_dest = config.PRODUCTS_DIR / f"{safe_stem}{prod_ext}"
@@ -449,6 +964,10 @@ def create_remake_job(
     clean_title = (title or "").strip() or reference_video_src.stem[:40] or f"复刻任务 {job_id}"
     clean_submitter = (submitter or "").strip()[:24] or "同事"
     clean_mode: RemakeMode = "remix" if mode == "remix" else "swap"
+    clean_audio_mode: RemakeAudioMode = (
+        audio_mode if audio_mode in ("auto", "preserve_source", "product_sfx", "ai_generated") else "auto"
+    )
+    clean_audio_dedupe = 1 if audio_dedupe else 0
     now = utc_now_iso()
 
     with _connect() as conn:
@@ -456,8 +975,9 @@ def create_remake_job(
             """
             INSERT INTO remake_jobs (
                 job_id, title, submitter, mode, note, status, progress_text,
-                reference_video_rel, product_image_rel, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                reference_video_rel, product_image_rel, owner_user_id,
+                audio_mode, audio_dedupe, product_sfx_rel, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -469,6 +989,10 @@ def create_remake_job(
                 "已提交，等待本机切镜抽帧...",
                 f"input/{ref_dest.name}",
                 f"input/{prod_dest.name}",
+                (owner_user_id or "").strip(),
+                clean_audio_mode,
+                clean_audio_dedupe,
+                product_sfx_rel,
                 now,
                 now,
             ),
@@ -489,6 +1013,7 @@ def get_remake_job(job_id: str) -> dict[str, Any]:
 def list_remake_jobs(
     status: str | None = None,
     submitter: str | None = None,
+    owner_user_id: str | None = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     init_remake_db()
@@ -500,6 +1025,9 @@ def list_remake_jobs(
     if submitter:
         clauses.append("submitter = ?")
         params.append(submitter)
+    if owner_user_id is not None:
+        clauses.append("owner_user_id = ?")
+        params.append(owner_user_id)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"SELECT * FROM remake_jobs {where} ORDER BY created_at DESC LIMIT ?"
     params.append(max(1, min(500, int(limit))))
@@ -524,8 +1052,16 @@ def update_remake_job(job_id: str, **fields: Any) -> dict[str, Any]:
         "shots_done",
         "output_clean_rel",
         "output_subtitled_rel",
+        "agent_session_id",
+        "shot_states_json",
+        "audio_mode",
+        "audio_dedupe",
+        "reference_audio_rel",
+        "product_sfx_rel",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
+    if "audio_dedupe" in updates:
+        updates["audio_dedupe"] = 1 if updates["audio_dedupe"] else 0
     updates["updated_at"] = utc_now_iso()
     sets = ", ".join(f"{k} = ?" for k in updates)
     values = list(updates.values()) + [job_id]
@@ -557,6 +1093,69 @@ def claim_next_job(from_status: RemakeJobStatus, to_status: RemakeJobStatus, pro
         )
         conn.commit()
     return get_remake_job(jid)
+
+
+def has_job_in_status(status: RemakeJobStatus) -> bool:
+    """检查是否存在任意处于指定状态的任务。"""
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM remake_jobs WHERE status = ? LIMIT 1",
+            (status,),
+        ).fetchone()
+    return row is not None
+
+
+def fail_stale_analyzing_jobs(timeout_sec: int) -> int:
+    """将长时间未提交 plan.json 的 analyzing 任务标为失败，避免阻塞后续排队。"""
+    if timeout_sec <= 0:
+        return 0
+    init_remake_db()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    expired_ids: list[str] = []
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT job_id, updated_at FROM remake_jobs WHERE status = 'analyzing'"
+        ).fetchall()
+        for r in rows:
+            try:
+                upd = datetime.fromisoformat(str(r["updated_at"]))
+                if upd.tzinfo is None:
+                    upd = upd.replace(tzinfo=timezone.utc)
+                if (now_dt - upd).total_seconds() >= timeout_sec:
+                    expired_ids.append(str(r["job_id"]))
+            except ValueError:
+                continue
+        for jid in expired_ids:
+            conn.execute(
+                """
+                UPDATE remake_jobs
+                SET status = 'failed',
+                    progress_text = '智能体分析超时（可点重试重新触发）',
+                    error_text = ?,
+                    updated_at = ?
+                WHERE job_id = ? AND status = 'analyzing'
+                """,
+                (
+                    f"Orca 智能体超过 {timeout_sec}s 未提交 plan.json，已自动释放队列，可点击重试重新唤起。",
+                    now_iso,
+                    jid,
+                ),
+            )
+        conn.commit()
+    return len(expired_ids)
+
+
+def mark_remake_job_failed(job_id: str, reason: str) -> dict[str, Any]:
+    """显式将任务标为失败（供后台智能体上报无法自动修复的素材异常）。"""
+    clean_reason = (reason or "").strip() or "智能体分析失败"
+    return update_remake_job(
+        job_id,
+        status="failed",
+        progress_text="智能体分析失败（可查看原因后重试）",
+        error_text=clean_reason,
+    )
 
 
 def recover_interrupted_jobs() -> int:
@@ -594,6 +1193,8 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
             raise FileNotFoundError(f"镜头 {shot.shot_id} 的源视频不存在: {shot.source_video}")
         if not shot.prompt.strip():
             raise ValueError(f"镜头 {shot.shot_id} 的提示词为空。")
+        if "TODO:" in shot.prompt:
+            raise ValueError(f"镜头 {shot.shot_id} 的提示词仍包含 TODO 占位符，请先补全完整提示词。")
         if not shot.reference_images:
             raise ValueError(f"镜头 {shot.shot_id} 至少需要 1 张 reference_images。")
 
@@ -611,6 +1212,7 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
             error_text="",
             shots_total=len(enabled_shots),
             shots_done=0,
+            shot_states_json="{}",
         )
     return job
 
@@ -625,7 +1227,7 @@ def load_remake_plan(job_id: str) -> RemakePlan:
 
 
 def retry_remake_job(job_id: str) -> dict[str, Any]:
-    """重试失败任务：有 plan.json 则断点续跑副机生成，否则重跑切镜。"""
+    """重试失败或待分析任务：有 plan.json 则断点续跑副机生成，已切镜则重走智能体分析，否则重跑切镜。"""
     job = get_remake_job(job_id)
     if job["status"] in ("preprocessing", "generating", "compositing"):
         raise ValueError("任务正在运行中，无需重试。")
@@ -636,6 +1238,14 @@ def retry_remake_job(job_id: str) -> dict[str, Any]:
             status="queued_render",
             progress_text="已重新加入副机生成队列（已生成镜头将自动断点跳过）...",
             error_text="",
+        )
+    if (root / "analysis_brief.md").exists():
+        return update_remake_job(
+            job_id,
+            status="waiting_analysis",
+            progress_text="已重新排队等待 Orca 智能体分析写词...",
+            error_text="",
+            agent_session_id="",
         )
     return update_remake_job(
         job_id,
@@ -653,3 +1263,101 @@ def delete_remake_job(job_id: str) -> None:
         conn.execute("DELETE FROM remake_jobs WHERE job_id = ?", (job_id,))
         conn.commit()
     shutil.rmtree(remake_job_dir(job_id), ignore_errors=True)
+
+
+def _estimate_job_remaining_gpu_sec(job: dict[str, Any]) -> float:
+    """估算单条进行中任务的剩余单卡 GPU 秒数（基于本机 RTX 5080 25 步 HD 实测约 4.9s/帧）。"""
+    status = job.get("status", "")
+    if status in ("done", "failed"):
+        return 0.0
+    if status == "compositing":
+        return 25.0
+
+    sec_per_frame = 4.9
+    root = remake_job_dir(job["job_id"])
+    plan_path = root / "plan.json"
+    states = job.get("shot_states") if isinstance(job.get("shot_states"), dict) else {}
+
+    if plan_path.exists():
+        try:
+            raw = json.loads(plan_path.read_text(encoding="utf-8"))
+            shots = [s for s in raw.get("shots", []) if s.get("enabled", True)]
+            rem = 25.0
+            if raw.get("character_t2i"):
+                char_rel = raw["character_t2i"].get("output_path", "assets/character_clean.png")
+                if not (root / char_rel).exists():
+                    rem += 18.0
+            for s in shots:
+                sid = str(s.get("shot_id", ""))
+                frames = int(s.get("total_frames") or 56)
+                st = (states.get(sid) or {}).get("status", "pending")
+                if st == "done" or (root / "generated_shots" / f"{sid}.mp4").exists():
+                    continue
+                if st == "running":
+                    rem += frames * sec_per_frame * 0.5
+                else:
+                    rem += frames * sec_per_frame
+            return max(25.0, rem)
+        except Exception:
+            pass
+
+    shots_total = int(job.get("shots_total") or 0)
+    shots_done = int(job.get("shots_done") or 0)
+    rem_shots = max(1, shots_total - shots_done) if shots_total > 0 else 6
+    extra_analysis = 180.0 if status in ("queued_preprocess", "preprocessing", "waiting_analysis", "analyzing") else 0.0
+    return rem_shots * 56.0 * sec_per_frame + extra_analysis + 25.0
+
+
+def enrich_jobs_queue_eta(jobs: list[dict[str, Any]], gpu_count: int = 1) -> list[dict[str, Any]]:
+    """为进行中任务补充全局排队位次与预计剩余分钟数（不泄露其他员工任务内容）。"""
+    if not jobs:
+        return jobs
+    init_remake_db()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM remake_jobs
+            WHERE status NOT IN ('done', 'failed')
+            ORDER BY
+                CASE status
+                    WHEN 'compositing' THEN 0
+                    WHEN 'generating' THEN 1
+                    WHEN 'queued_render' THEN 2
+                    WHEN 'analyzing' THEN 3
+                    WHEN 'waiting_analysis' THEN 4
+                    WHEN 'preprocessing' THEN 5
+                    ELSE 6
+                END ASC,
+                created_at ASC
+            """
+        ).fetchall()
+    active_all = [_row_to_dict(r) for r in rows]
+    total_active = len(active_all)
+    gpus = max(1, int(gpu_count))
+
+    meta_by_id: dict[str, dict[str, int]] = {}
+    cum_gpu_sec = 0.0
+    for idx, aj in enumerate(active_all):
+        own_sec = _estimate_job_remaining_gpu_sec(aj)
+        if aj["status"] in ("generating", "compositing"):
+            ahead = 0
+            eta_sec = own_sec / gpus
+        else:
+            ahead = idx
+            eta_sec = (cum_gpu_sec + own_sec) / gpus
+        cum_gpu_sec += own_sec
+        meta_by_id[aj["job_id"]] = {
+            "queue_jobs_ahead": ahead,
+            "queue_total_active": total_active,
+            "eta_minutes": max(1, int(round(eta_sec / 60.0))),
+        }
+
+    for j in jobs:
+        info = meta_by_id.get(j["job_id"])
+        if info:
+            j.update(info)
+        else:
+            j["queue_jobs_ahead"] = 0
+            j["queue_total_active"] = total_active
+            j["eta_minutes"] = 0
+    return jobs

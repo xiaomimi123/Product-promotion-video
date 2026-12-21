@@ -26,6 +26,7 @@ build/
 .vscode/
 
 # Generated heavy media, local projects & private company assets
+logs/
 projects/*
 !projects/.gitkeep
 assets/products/

@@ -1,5 +1,7 @@
 /* 本地 Web 审查工作台交互脚本（零框架构建依赖） */
 
+const FRONTEND_VERSION = "1.12.0";
+
 const BEAT_LABELS = {
   hook: "黄金钩子",
   setup: "剧情铺垫",
@@ -154,9 +156,17 @@ async function loadMeta(preferProjectId = null) {
   await loadProject(chosen);
 }
 
-async function loadProject(projectId) {
+async function loadProject(projectId, { skipIfUnchanged = false } = {}) {
   if (!projectId) return;
   const proj = await api(`/api/projects/${encodeURIComponent(projectId)}`);
+  if (
+    skipIfUnchanged &&
+    state.currentProjectId === projectId &&
+    state.project &&
+    JSON.stringify(state.project) === JSON.stringify(proj)
+  ) {
+    return;
+  }
   state.currentProjectId = projectId;
   state.project = proj;
 
@@ -644,8 +654,12 @@ function renderSidebar(proj) {
   const outWrap = $("outputPreviewWrap");
   const dl = $("btnDownloadOutput");
   if (proj.last_output_video) {
-    const url = `${fileUrl(proj.project_id, proj.last_output_video)}?t=${Date.now()}`;
-    outWrap.innerHTML = `<video src="${url}" controls playsinline></video>`;
+    const ver = proj.updated_at ? `?v=${encodeURIComponent(proj.updated_at)}` : "";
+    const url = `${fileUrl(proj.project_id, proj.last_output_video)}${ver}`;
+    const existingVideo = outWrap.querySelector("video");
+    if (!existingVideo || existingVideo.dataset.srcUrl !== url) {
+      outWrap.innerHTML = `<video data-src-url="${escapeHtml(url)}" src="${escapeHtml(url)}" controls playsinline preload="metadata"></video>`;
+    }
     dl.href = url;
     dl.classList.remove("hidden");
   } else {
@@ -714,8 +728,49 @@ async function triggerRender() {
   }
 }
 
+async function openStudioChangelog() {
+  let info = { version: FRONTEND_VERSION, releases: [] };
+  try {
+    const resp = await fetch(`/static/version.json?t=${Date.now()}`, { cache: "no-store" });
+    if (resp.ok) info = await resp.json();
+  } catch {
+    // ignore
+  }
+  const serverVer = info.version || FRONTEND_VERSION;
+  const sub = $("studioChangelogSub");
+  if (sub) {
+    sub.textContent = serverVer !== FRONTEND_VERSION
+      ? `当前页面：v${FRONTEND_VERSION} · 最新可用：v${serverVer}（刷新页面生效）`
+      : `当前已加载最新版本：v${FRONTEND_VERSION}`;
+  }
+  const body = $("studioChangelogBody");
+  const releases = Array.isArray(info.releases) ? info.releases : [];
+  if (body) {
+    body.innerHTML = releases.map((rel, idx) => `
+      <div class="studio-rel-item">
+        <div class="studio-rel-head">
+          <strong>v${escapeHtml(rel.version)}</strong>
+          ${idx === 0 ? `<span class="pill">最新</span>` : ""}
+          ${rel.version === FRONTEND_VERSION ? `<span class="pill pill-mode">当前运行</span>` : ""}
+          <span class="studio-rel-date">${escapeHtml(rel.date || "")}</span>
+        </div>
+        ${rel.title ? `<div class="studio-rel-title">${escapeHtml(rel.title)}</div>` : ""}
+        <ul class="studio-rel-list">
+          ${(rel.changes || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("")}
+        </ul>
+      </div>
+    `).join("") || `<p class="muted">暂无版本记录。</p>`;
+  }
+  $("modalChangelog")?.classList.remove("hidden");
+}
+
 // ---- 全局事件绑定 ----
 function initEvents() {
+  const btnVer = $("btnStudioVersion");
+  if (btnVer) {
+    btnVer.textContent = `v${FRONTEND_VERSION}`;
+    btnVer.addEventListener("click", openStudioChangelog);
+  }
   $("projectSelect").addEventListener("change", (e) => loadProject(e.target.value));
   $("btnProbeH3").addEventListener("click", async () => {
     const btn = $("btnProbeH3");
@@ -742,10 +797,10 @@ function initEvents() {
   });
   $("btnRefresh").addEventListener("click", () => loadMeta(state.currentProjectId).then(() => showToast("已同步最新本地工程")));
 
-  // 切回浏览器标签时静默同步（AI 在对话里改完 JSON 立刻可见）
+  // 切回浏览器标签时静默同步（仅数据变更时才重绘，避免打断正在播放的视频）
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.currentProjectId) {
-      loadProject(state.currentProjectId).catch(() => {});
+      loadProject(state.currentProjectId, { skipIfUnchanged: true }).catch(() => {});
     }
   });
 

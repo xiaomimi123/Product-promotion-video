@@ -57,4 +57,11 @@ description: >-
 统一使用以下已验证滤镜与混音参数，一次输出 **无字幕纯净母版**（方便进 TikTok App 自行加字或换多语种）和 **欧美 TikTok 贴字终稿**（顶部安全区 `MarginV=310`，`Arial Rounded MT Bold` 64px 白色粗体 + 6px 黑描边，结尾 2 秒切换 `Comment "关键词"` CTA）：
 - **视频光学滤镜链**：
   `scale=1080:1920:flags=lanczos:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1,unsharp=5:5:0.55:3:3:0.0,noise=alls=4:allf=t+u,eq=saturation=0.97:contrast=1.01`
-- **音频混音配比**：保留 H3 原生逼真拟音 `volume=1.20` + 轻快背景 BGM `volume=0.16`（结尾 0.8s 淡出）+ `alimiter=limit=0.95`（多路输出时音频流须用 `asplit=2`）。
+- **音频路由与保护产品专属音效（防发声产品原声被替代）**：
+  - 预处理阶段已自动导出 `audio/reference_audio.wav` 并在 `analysis_brief.md` 标出各镜响度与活跃度，**拉片时务必用多模态读文件听取 `audio/reference_audio.wav`**，禁止仅看静态拼图盲写音频；
+  - MiniMax H3 `rv2v` 会按提示词从零重生成音轨，不会自动保留原片里的产品发声（如拳击手偶李小龙叫声、发声球、音乐玩具、ASMR 等）；
+  - 必须在 `plan.json` 中显式配置全局 `audio_source`（`generated | source | mix | product_sfx`）、`audio_dedupe`（无感知声学防判重微调）、`product_sfx_path`（若产品库已绑定专属干声则自动落盘为 `assets/product_sfx.wav`）及单镜 `shots[i].audio_source`（`inherit | source | generated | mix | product_sfx`）：
+    - 若提单选择 `product_sfx`，或 `auto` 下已绑定 `assets/product_sfx.wav` 且原片产品声音里混有中文对话/中式 BGM：设 `plan.product_sfx_path = "assets/product_sfx.wav"`、产品发声镜头设 `audio_source = "product_sfx"`（系统将按原片能量包络自动把纯净产品干声融入 H3 轻环境拟音中，彻底杜绝原片中文对话穿帮）、`subtitle.bgm_volume = 0.0`、`subtitle.native_audio_volume = 1.0`；非发声纯过渡镜头可单镜设 `audio_source = "generated"`；
+    - 若提单选择 `preserve_source`：设 `plan.audio_source = "source"`、`subtitle.bgm_volume = 0.0`、`subtitle.native_audio_volume = 1.0`；
+    - 若提单选择 `auto`（未绑定专属干声）：含产品专属发声且无冲突中文口播的镜头设 `audio_source = "source"`（并设 `subtitle.bgm_volume = 0.0` 避免内置 BGM 盖掉产品声），仅对含冲突中文解说且需替换为英文解说的镜头设 `audio_source = "generated"` 或 `"mix"`；
+    - 若提单选择 `ai_generated` 或全片无特色产品发声：沿用 H3 原生逼真拟音 `volume=1.20` + 轻快背景 BGM `volume=0.16`（结尾 0.8s 淡出）+ `alimiter=limit=0.95`。

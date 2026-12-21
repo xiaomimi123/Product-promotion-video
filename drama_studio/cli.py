@@ -10,16 +10,22 @@ from rich.table import Table
 from drama_studio import config
 from drama_studio.analyzer import ingest_reference_video
 from drama_studio.demo import create_demo_project
-from drama_studio.h3_client import H3ConfigError, MiniMaxH3Client
+from drama_studio.h3_client import H3ConfigError, MiniMaxH3Client, probe_h3_cluster
 from drama_studio.remake_store import (
     RemakePlan,
     get_lan_ip,
     get_remake_job,
     list_remake_jobs,
+    mark_remake_job_failed,
     remake_job_dir,
     save_remake_plan,
 )
-from drama_studio.remake_worker import preprocess_remake_job, run_remake_render_job
+from drama_studio.remake_worker import (
+    dispatch_remake_agent_analysis,
+    preprocess_remake_job,
+    recomposite_remake_job,
+    run_remake_render_job,
+)
 from drama_studio.renderer import render_project
 from drama_studio.sfx_gen import ensure_builtin_audio_library
 from drama_studio.storage import (
@@ -143,18 +149,28 @@ def cmd_tts_status() -> None:
 
 @app.command("h3-status")
 def cmd_h3_status() -> None:
-    """探测副机 MiniMax H3 视频生成网关在线状态与当前排队数。"""
-    client = MiniMaxH3Client()
-    try:
-        st = client.probe_status()
-        console.print(
-            f"[green]副机 MiniMax H3 在线[/green]（{st['route']} {st['base_url']} · {st['latency_ms']}ms）\n"
-            f"  鉴权: {'通过' if st['auth_ok'] else '未配置或无效'}\n"
-            f"  队列: 运行中 {st['queue_running']} / 排队中 {st['queue_pending']}\n"
-            f"  可用模式: {', '.join(st['modes'])}"
-        )
-    except H3ConfigError as exc:
-        console.print(f"[yellow]{exc}[/yellow]")
+    """探测所有已配置 MiniMax H3 算力节点的在线状态、延迟与当前排队数。"""
+    st = probe_h3_cluster()
+    nodes = st.get("nodes") or []
+    if not nodes:
+        console.print("[yellow]尚未配置任何 MiniMax H3 算力节点，请检查 .env。[/yellow]")
+        raise typer.Exit(code=1)
+    color = "green" if st["nodes_online"] == st["nodes_total"] else ("yellow" if st["nodes_online"] > 0 else "red")
+    console.print(
+        f"[{color}]MiniMax H3 算力集群：{st['nodes_online']}/{st['nodes_total']} 台在线[/{color}]"
+        f"（运行中 {st['queue_running']} / 排队中 {st['queue_pending']}）"
+    )
+    for n in nodes:
+        if n["online"] and n["auth_ok"]:
+            console.print(
+                f"  [green]●[/green] {n['name']} | {n['base_url']} | {n['latency_ms']}ms | "
+                f"队列 {n['queue_running']}运行/{n['queue_pending']}排队"
+            )
+        else:
+            console.print(
+                f"  [red]○[/red] {n['name']} | {n['base_url']} | 离线/异常: {n.get('error') or '不可达'}"
+            )
+    if st["nodes_online"] == 0:
         raise typer.Exit(code=1)
 
 
@@ -281,6 +297,52 @@ def cmd_remake_submit_plan(
     )
 
 
+@app.command("remake-analyze")
+def cmd_remake_analyze(
+    job_id: str = typer.Argument(..., help="任务 ID"),
+) -> None:
+    """手动唤起本机 Orca 智能体对已切镜的复刻任务执行拉片写词并自动入队渲染。"""
+    try:
+        updated = dispatch_remake_agent_analysis(job_id)
+        console.print(
+            f"[green]已唤起本机 Orca 智能体！[/green]\n"
+            f"  任务: {updated['job_id']} ({updated['title']})\n"
+            f"  会话: {updated.get('agent_session_id') or '(已投递)'}\n"
+            f"  状态: {updated['status']} · {updated['progress_text']}"
+        )
+    except Exception as exc:
+        console.print(f"[red]唤起智能体失败:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+
+@app.command("remake-fail")
+def cmd_remake_fail(
+    job_id: str = typer.Argument(..., help="任务 ID"),
+    reason: str = typer.Option(..., "--reason", "-r", help="失败原因"),
+) -> None:
+    """将复刻任务显式标记为失败并回显错误原因到前端工作台。"""
+    updated = mark_remake_job_failed(job_id, reason)
+    console.print(f"[yellow]已标记任务失败:[/yellow] {updated['job_id']} -> {updated['error_text']}")
+
+
+@app.command("remake-recomposite")
+def cmd_remake_recomposite(
+    job_id: str = typer.Argument(..., help="任务 ID"),
+) -> None:
+    """零显卡耗时重合成：基于已生成镜头与最新 plan.json 重新执行音频路由与双母版导出。"""
+    try:
+        res = recomposite_remake_job(job_id)
+        console.print(
+            f"[green]重合成完成并已更新成片库！[/green]\n"
+            f"  任务: {res['job_id']} ({res['title']})\n"
+            f"  纯净母版: {remake_job_dir(job_id) / res['output_clean_rel']}\n"
+            f"  贴字终稿: {(remake_job_dir(job_id) / res['output_subtitled_rel']) if res['output_subtitled_rel'] else '未启用字幕'}"
+        )
+    except Exception as exc:
+        console.print(f"[red]重合成失败:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+
 @app.command("remake-run")
 def cmd_remake_run(
     job_id: str = typer.Argument(..., help="任务 ID"),
@@ -300,6 +362,33 @@ def cmd_remake_run(
         f"  纯净母版: {remake_job_dir(job_id) / res['output_clean_rel']}\n"
         f"  贴字终稿: {(remake_job_dir(job_id) / res['output_subtitled_rel']) if res['output_subtitled_rel'] else '未启用字幕'}"
     )
+
+
+@app.command("remake-intake")
+def cmd_remake_intake(
+    pause: bool = typer.Option(False, "--pause", help="暂停前端新任务接单"),
+    resume: bool = typer.Option(False, "--resume", help="恢复前端新任务接单"),
+    reason: str = typer.Option("", "--reason", "-r", help="暂停原因提示文案（暂停时可选）"),
+) -> None:
+    """查看、暂停或恢复前端复刻工作台的新任务接单开关（不影响已有队列渲染与成片下载）。"""
+    from drama_studio.web.app import _load_intake_state, _save_intake_state
+
+    if pause and resume:
+        console.print("[red]--pause 与 --resume 不能同时指定。[/red]")
+        raise typer.Exit(code=1)
+    if pause:
+        st = _save_intake_state(paused=True, reason=reason)
+        console.print(f"[yellow]已暂停前端新任务接单[/yellow]\n  提示文案: {st['reason']}")
+        return
+    if resume:
+        _save_intake_state(paused=False, reason="")
+        console.print("[green]已恢复前端新任务接单！[/green]")
+        return
+    st = _load_intake_state()
+    if st["paused"]:
+        console.print(f"[yellow]当前状态: 已暂停接单[/yellow]\n  提示文案: {st['reason']}")
+    else:
+        console.print("[green]当前状态: 正常接单中[/green]")
 
 
 def _pick_available_port(bind_host: str, preferred_port: int) -> int:

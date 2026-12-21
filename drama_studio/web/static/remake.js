@@ -1,25 +1,52 @@
+const FRONTEND_VERSION = "1.12.0";
+
 const state = {
-  view: "create", // create | tasks | products
+  view: "create", // create | tasks | products | users
   lanUrl: "",
-  userName: localStorage.getItem("remake_submitter") || "",
+  versionInfo: null,
+  intake: { paused: false, reason: "" },
+  user: null,
+  hasUsers: true,
+  users: [],
   products: [],
   jobs: [],
+  detailJobId: null,
 
   // 新建复刻表单状态
   videoFile: null,
+  videoPreviewUrl: "",
+  videoPreviewToken: 0,
+  videoFallbackTried: false,
   selectedProductId: "",
+  createProdQuery: "",
   tempProductFile: null,
   tempProductUrl: "",
+  tempProductSfxFile: null,
+  tempProductSfxUrl: "",
   mode: "swap",
+  audioMode: "auto",
 
   // 任务与成片筛选状态
+  taskTab: "running", // running | queued | failed
+  taskTabUserPicked: false,
   doneScope: "all", // all | mine
+  doneOwnerFilter: "",
   searchQuery: "",
   previewTrack: {},
+  prevStatuses: {},
+  justFinishedIds: new Set(),
+  isLoadingJobs: false,
 
-  // 产品弹窗状态
+  // 产品库筛选与弹窗状态
+  libProdQuery: "",
+  libProdCat: "",
   editingProductId: null,
   modalImageFile: null,
+  modalImageUrl: "",
+  modalSfxFile: null,
+  modalSfxUrl: "",
+  modalSfxRemoved: false,
+  modalHasExistingSfx: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -52,12 +79,84 @@ function formatTime(iso) {
 async function fetchJson(url, opts = {}) {
   const resp = await fetch(url, opts);
   const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401 && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/register")) {
+    handleAuthExpired();
+  }
   if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
   return data;
 }
 
-/* ==================== 导航与身份 ==================== */
+/* ==================== 导航与员工认证 ==================== */
+function isAdmin() {
+  return Boolean(state.user && state.user.role === "admin");
+}
+
+function setAuthTab(tab) {
+  document.querySelectorAll(".auth-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.authTab === tab);
+  });
+  $("loginForm").classList.toggle("hidden", tab !== "login");
+  $("registerForm").classList.toggle("hidden", tab !== "register");
+  $("loginError").classList.add("hidden");
+  $("registerError").classList.add("hidden");
+  if (tab === "login") {
+    $("inpLoginUser")?.focus();
+  } else {
+    $("inpRegUser")?.focus();
+  }
+}
+
+function showAuthGate(hasUsers = true) {
+  state.hasUsers = hasUsers;
+  $("appShell").classList.add("hidden");
+  $("authGate").classList.remove("hidden");
+  $("firstAdminBanner").classList.toggle("hidden", hasUsers);
+  setAuthTab(hasUsers ? "login" : "register");
+}
+
+function showWorkspace() {
+  $("authGate").classList.add("hidden");
+  $("appShell").classList.remove("hidden");
+  syncUserDisplay();
+}
+
+function clearWorkspaceMedia() {
+  const doneGrid = $("doneGrid");
+  if (doneGrid) {
+    for (const card of Array.from(doneGrid.children)) {
+      releaseCardMedia(card);
+    }
+    doneGrid.innerHTML = "";
+  }
+  const activeList = $("activeList");
+  if (activeList) activeList.innerHTML = "";
+  state.jobs = [];
+  state.products = [];
+  state.users = [];
+  state.prevStatuses = {};
+  state.justFinishedIds = new Set();
+  state.previewTrack = {};
+  state.doneScope = "all";
+  state.doneOwnerFilter = "";
+  state.taskTab = "running";
+  state.taskTabUserPicked = false;
+  closeJobDetailModal();
+  clearVideoFile();
+  clearTempProduct();
+}
+
+function handleAuthExpired() {
+  if (!state.user) return;
+  state.user = null;
+  clearWorkspaceMedia();
+  showAuthGate(true);
+  showToast("登录状态已失效，请重新登录");
+}
+
 function switchView(view) {
+  if (view === "users" && !isAdmin()) {
+    view = "create";
+  }
   state.view = view;
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === view);
@@ -65,19 +164,61 @@ function switchView(view) {
   $("viewCreate").classList.toggle("hidden", view !== "create");
   $("viewTasks").classList.toggle("hidden", view !== "tasks");
   $("viewProducts").classList.toggle("hidden", view !== "products");
+  $("viewUsers")?.classList.toggle("hidden", view !== "users");
+  if ((view === "create" || view === "products") && state.user) {
+    loadProducts();
+  }
+  if (view === "users" && isAdmin()) {
+    loadUsers();
+  }
 }
 
 function syncUserDisplay() {
-  const name = state.userName.trim();
-  $("sidebarUserText").textContent = name ? `当前：${name}` : "设置昵称";
-  $("submitterHint").textContent = name
-    ? `将以「${name}」署名提交`
-    : "未设置昵称（可在左下角填写，方便筛选自己的成片）";
+  const user = state.user;
+  const admin = isAdmin();
+  const displayName = user ? user.display_name || user.username : "";
+  $("sidebarUserText").textContent = user ? displayName : "未登录";
+  const roleTag = $("sidebarRoleTag");
+  if (roleTag) {
+    if (user) {
+      roleTag.textContent = admin ? "管理员" : "员工";
+      roleTag.classList.toggle("admin", admin);
+      roleTag.classList.remove("hidden");
+    } else {
+      roleTag.classList.add("hidden");
+    }
+  }
+  $("navUsersBtn")?.classList.toggle("hidden", !admin);
+  $("btnToggleIntake")?.classList.toggle("hidden", !admin);
+  $("doneScopeControl")?.classList.toggle("hidden", !admin);
+  $("selDoneOwner")?.classList.toggle("hidden", !admin);
+  syncIntakeUI();
+  const sub = $("tasksViewSubtitle");
+  if (sub) {
+    sub.textContent = admin
+      ? "管理员视角：默认查看全员任务与成片，也可切换「只看我的」。"
+      : "仅展示你提交的任务与成片（按员工账号隔离），完成后可直接在线对比预览与一键下载。";
+  }
+  $("submitterHint").textContent = user
+    ? `当前登录：${displayName}（@${user.username}），提交后仅本人${admin ? "" : "及管理员"}可见`
+    : "请先登录员工账号";
+  if (!admin && state.view === "users") {
+    switchView("create");
+  }
 }
 
 /* ==================== 板块 1：新建复刻 ==================== */
 function renderCreateProducts() {
   const grid = $("createProductGrid");
+  const searchEl = $("inpCreateProdSearch");
+  if (searchEl) {
+    searchEl.classList.toggle("hidden", state.products.length <= 4);
+  }
+  const q = state.createProdQuery.trim().toLowerCase();
+  const filtered = q
+    ? state.products.filter((p) => `${p.name} ${p.category || ""}`.toLowerCase().includes(q))
+    : state.products;
+
   const cards = [];
 
   if (state.tempProductFile && state.tempProductUrl) {
@@ -90,11 +231,12 @@ function renderCreateProducts() {
     `);
   }
 
-  for (const p of state.products) {
+  for (const p of filtered) {
     const selected = !state.tempProductFile && state.selectedProductId === p.product_id;
     cards.push(`
-      <button type="button" class="prod-pick ${selected ? "selected" : ""}" data-pid="${escapeHtml(p.product_id)}" title="${escapeHtml(p.name)}">
+      <button type="button" class="prod-pick ${selected ? "selected" : ""}" data-pid="${escapeHtml(p.product_id)}" title="${escapeHtml(p.name)}${p.category ? ` (${escapeHtml(p.category)})` : ""}${p.has_sfx ? " · 已绑定专属音效" : ""}">
         <img class="prod-pick-img" src="/api/remake/products/${encodeURIComponent(p.product_id)}/image" alt="${escapeHtml(p.name)}" loading="lazy" />
+        ${p.has_sfx ? `<span class="prod-pick-sfx-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">🔊</span>` : ""}
         <div class="prod-pick-name">${escapeHtml(p.name)}</div>
         <span class="check-dot">✓</span>
       </button>
@@ -110,6 +252,8 @@ function renderCreateProducts() {
 
   grid.innerHTML = cards.join("");
 
+  $("saveTempProdRow")?.classList.toggle("hidden", !state.tempProductFile);
+
   $("btnPickTempProd")?.addEventListener("click", () => $("inpTempProduct").click());
   $("btnRemoveTempProd")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -122,29 +266,232 @@ function renderCreateProducts() {
       clearTempProduct();
       state.selectedProductId = btn.dataset.pid || "";
       renderCreateProducts();
+      syncCreateProductSfxBar();
     });
   });
+  syncCreateProductSfxBar();
+}
+
+function clearTempProductSfx() {
+  state.tempProductSfxFile = null;
+  if (state.tempProductSfxUrl) {
+    URL.revokeObjectURL(state.tempProductSfxUrl);
+    state.tempProductSfxUrl = "";
+  }
+  const inp = $("inpTempProductSfx");
+  if (inp) inp.value = "";
+}
+
+function getSelectedLibraryProduct() {
+  if (state.tempProductFile || !state.selectedProductId) return null;
+  return state.products.find((x) => x.product_id === state.selectedProductId) || null;
+}
+
+function syncCreateProductSfxBar() {
+  const bar = $("createProductSfxBar");
+  const label = $("createProductSfxLabel");
+  const audioEl = $("createProductSfxPreview");
+  const btnPick = $("btnPickTempSfx");
+  const btnClear = $("btnClearTempSfx");
+  if (!bar || !label || !audioEl) return;
+
+  const prod = getSelectedLibraryProduct();
+  const hasTempSfx = Boolean(state.tempProductSfxFile);
+  const hasBoundSfx = Boolean(prod && prod.has_sfx);
+  const showBar = hasTempSfx || hasBoundSfx || state.audioMode === "product_sfx";
+  bar.classList.toggle("hidden", !showBar);
+  if (!showBar) {
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+    audioEl.classList.add("hidden");
+    return;
+  }
+
+  if (hasTempSfx) {
+    label.textContent = `🔊 本次临时专属音效：${state.tempProductSfxFile.name}`;
+    if (audioEl.dataset.curSrc !== state.tempProductSfxUrl) {
+      audioEl.src = state.tempProductSfxUrl;
+      audioEl.dataset.curSrc = state.tempProductSfxUrl;
+    }
+    audioEl.classList.remove("hidden");
+    if (btnPick) btnPick.textContent = "更换音效";
+    btnClear?.classList.remove("hidden");
+  } else if (hasBoundSfx) {
+    const durTxt = prod.sfx_duration_sec ? ` (${prod.sfx_duration_sec}s)` : "";
+    label.textContent = `🔊 已关联产品专属音效：${prod.sfx_label || prod.name}${durTxt}`;
+    const url = `/api/remake/products/${encodeURIComponent(prod.product_id)}/sfx?t=${encodeURIComponent(prod.updated_at || "")}`;
+    if (audioEl.dataset.curSrc !== url) {
+      audioEl.src = url;
+      audioEl.dataset.curSrc = url;
+    }
+    audioEl.classList.remove("hidden");
+    if (btnPick) btnPick.textContent = "临时替换音效";
+    btnClear?.classList.add("hidden");
+  } else {
+    label.textContent = "🔊 当前所选产品未绑定专属音效：请点击右侧上传干声/短视频，或去产品库永久绑定";
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+    audioEl.dataset.curSrc = "";
+    audioEl.classList.add("hidden");
+    if (btnPick) btnPick.textContent = "上传产品音效";
+    btnClear?.classList.add("hidden");
+  }
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isLikelyVideoFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith("video/")) return true;
+  return /\.(mp4|mov|m4v|webm|mkv|avi|flv|ts|wmv|3gp)$/i.test(file.name || "");
+}
+
+function createLocalVideoUrl(file) {
+  // Windows 上 .mov 或无 MIME 的 .mp4 直接传给 <video> 容易无法识别，改用 video/mp4 Blob 包装可原生播放 H.264 MOV
+  const name = file.name || "";
+  const isMp4Family = /\.(mp4|mov|m4v)$/i.test(name);
+  const needsMp4Mime =
+    isMp4Family &&
+    (!file.type || file.type === "video/quicktime" || file.type === "application/octet-stream");
+  if (needsMp4Mime) {
+    return URL.createObjectURL(new Blob([file], { type: "video/mp4" }));
+  }
+  return URL.createObjectURL(file);
+}
+
+function setVideoPreviewNotice(title, detail = "") {
+  const box = $("videoPreviewNotice");
+  if (!box) return;
+  if (!title) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = `<strong>${escapeHtml(title)}</strong>${detail ? `<span>${escapeHtml(detail)}</span>` : ""}`;
+  box.classList.remove("hidden");
+}
+
+async function requestCompatibleVideoPreview(file, token) {
+  if (token !== state.videoPreviewToken || state.videoFallbackTried) return;
+  state.videoFallbackTried = true;
+  setVideoPreviewNotice(
+    "正在生成 Windows 兼容预览...",
+    "该视频为 H.265/MOV 或特殊编码，正在用服务端 FFmpeg 转码预览（文件已选中，可直接点下方「提交制作」）"
+  );
+  try {
+    const fd = new FormData();
+    fd.append("file", file, file.name || "video.mp4");
+    const resp = await fetch("/api/remake/preview-video", { method: "POST", body: fd });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const compatBlob = await resp.blob();
+    if (token !== state.videoPreviewToken) return;
+    if (!compatBlob || compatBlob.size < 256) {
+      throw new Error("预览流为空");
+    }
+    if (state.videoPreviewUrl) {
+      URL.revokeObjectURL(state.videoPreviewUrl);
+    }
+    state.videoPreviewUrl = URL.createObjectURL(compatBlob);
+    const preview = $("videoLocalPreview");
+    preview.src = state.videoPreviewUrl;
+    preview.load();
+    setVideoPreviewNotice("");
+    showToast("已自动转为兼容预览（提交仍使用原片画质）");
+  } catch {
+    if (token !== state.videoPreviewToken) return;
+    setVideoPreviewNotice(
+      "视频已选中，当前浏览器暂不支持直接预览该编码",
+      `${file.name} (${formatBytes(file.size)}) · 可直接点击下方「提交制作」，后端 FFmpeg 支持完整解码`
+    );
+  }
 }
 
 function setVideoFile(file) {
   if (!file) return;
+  if (!isLikelyVideoFile(file)) {
+    showToast("请上传视频文件（支持 MP4 / MOV / MKV 等格式）");
+    return;
+  }
+  if (state.videoPreviewUrl) {
+    URL.revokeObjectURL(state.videoPreviewUrl);
+    state.videoPreviewUrl = "";
+  }
+  state.videoPreviewToken += 1;
+  const token = state.videoPreviewToken;
+  state.videoFallbackTried = false;
   state.videoFile = file;
-  $("videoFileName").textContent = file.name;
-  $("videoLocalPreview").src = URL.createObjectURL(file);
+  state.videoPreviewUrl = createLocalVideoUrl(file);
+
+  $("videoFileName").textContent = `${file.name} (${formatBytes(file.size)})`;
+  setVideoPreviewNotice("");
   $("videoPlaceholder").classList.add("hidden");
   $("videoSelected").classList.remove("hidden");
+
+  const preview = $("videoLocalPreview");
+  preview.onloadedmetadata = () => {
+    if (token !== state.videoPreviewToken) return;
+    // Windows 浏览器遇到 H.265/HEVC 常出现“有音轨但无画面”（videoWidth === 0）
+    if (preview.videoWidth === 0 || preview.videoHeight === 0) {
+      requestCompatibleVideoPreview(file, token);
+      return;
+    }
+    setVideoPreviewNotice("");
+    if (preview.readyState < 2 && preview.duration > 0.1) {
+      try {
+        preview.currentTime = Math.min(0.1, preview.duration / 10);
+      } catch {
+        // ignore seek before buffered
+      }
+    }
+  };
+  preview.onloadeddata = () => {
+    if (token !== state.videoPreviewToken) return;
+    if (preview.videoWidth > 0 && preview.videoHeight > 0) {
+      setVideoPreviewNotice("");
+    }
+  };
+  preview.onerror = () => {
+    if (token !== state.videoPreviewToken) return;
+    requestCompatibleVideoPreview(file, token);
+  };
+
+  preview.src = state.videoPreviewUrl;
+  preview.load();
 }
 
 function clearVideoFile() {
+  state.videoPreviewToken += 1;
+  state.videoFallbackTried = false;
+  if (state.videoPreviewUrl) {
+    URL.revokeObjectURL(state.videoPreviewUrl);
+    state.videoPreviewUrl = "";
+  }
   state.videoFile = null;
   $("inpVideo").value = "";
-  $("videoLocalPreview").removeAttribute("src");
+  const preview = $("videoLocalPreview");
+  preview.onloadedmetadata = null;
+  preview.onloadeddata = null;
+  preview.onerror = null;
+  preview.pause();
+  preview.removeAttribute("src");
+  preview.load();
+  setVideoPreviewNotice("");
   $("videoSelected").classList.add("hidden");
   $("videoPlaceholder").classList.remove("hidden");
 }
 
 function setTempProduct(file) {
   if (!file) return;
+  if (state.tempProductUrl) {
+    URL.revokeObjectURL(state.tempProductUrl);
+  }
   state.tempProductFile = file;
   state.selectedProductId = "";
   state.tempProductUrl = URL.createObjectURL(file);
@@ -152,94 +499,495 @@ function setTempProduct(file) {
 }
 
 function clearTempProduct() {
+  if (state.tempProductUrl) {
+    URL.revokeObjectURL(state.tempProductUrl);
+  }
   state.tempProductFile = null;
   state.tempProductUrl = "";
   $("inpTempProduct").value = "";
+  $("saveTempProdRow")?.classList.add("hidden");
+}
+
+function buildAutoJobTitle() {
+  let prodName = "";
+  if (state.tempProductFile) {
+    prodName = (state.tempProductFile.name || "").replace(/\.[^.]+$/, "").trim();
+  } else if (state.selectedProductId) {
+    const prod = state.products.find((p) => p.product_id === state.selectedProductId);
+    prodName = (prod?.name || "").trim();
+  }
+  const modeLabel = state.mode === "remix" ? "去重二创" : "纯换品";
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+  const videoStem = (state.videoFile?.name || "").replace(/\.[^.]+$/, "").trim();
+  const base = prodName ? prodName.slice(0, 22) : videoStem.slice(0, 22) || "视频复刻";
+  return `${base} · ${modeLabel} · ${stamp}`;
+}
+
+function uploadJobWithProgress(formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/remake/jobs");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && typeof onProgress === "function") {
+        onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)), ev.loaded, ev.total);
+      }
+    };
+    xhr.onload = () => {
+      let data = {};
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        data = {};
+      }
+      if (xhr.status === 401) {
+        handleAuthExpired();
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else {
+        reject(new Error(data.detail || `提交失败 (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("网络中断，请重试"));
+    xhr.send(formData);
+  });
 }
 
 /* ==================== 板块 2：任务与成片 ==================== */
+function formatDurationSec(totalSec) {
+  const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+  if (sec < 60) return `${sec}秒`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  if (m < 60) return `${m}分${String(s).padStart(2, "0")}秒`;
+  const h = Math.floor(m / 60);
+  return `${h}小时${m % 60}分`;
+}
+
+function formatElapsed(iso) {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  return formatDurationSec(Math.floor((Date.now() - t) / 1000));
+}
+
+function buildLiveStatusMeta(j, elapsedStr, agoStr, aheadN) {
+  const total = Math.max(1, j.shots_total || 1);
+  const done = Math.min(total, j.shots_done || 0);
+  if (j.status === "queued_preprocess" || j.status === "waiting_analysis" || j.status === "queued_render") {
+    const queueHint = aheadN > 0 ? `前方 ${aheadN} 单处理中` : "等待调度接单";
+    return `已排队 ${elapsedStr} · ${queueHint}`;
+  }
+  if (j.status === "generating") {
+    const states = j.shot_states && typeof j.shot_states === "object" ? j.shot_states : {};
+    const runningEntries = Object.values(states).filter((s) => s?.status === "running");
+    if (done === 0 && runningEntries.length === 0) {
+      return `已排队 ${elapsedStr} · 等待前单释放空闲显卡`;
+    }
+    let maxShotSec = 0;
+    for (const item of runningEntries) {
+      const m = String(item?.detail || "").match(/(\d+)\s*s/);
+      if (m) {
+        maxShotSec = Math.max(maxShotSec, Number(m[1]) || 0);
+      }
+    }
+    if (maxShotSec > 0) {
+      return `当前镜已画 ${formatDurationSec(maxShotSec)} · 含排队共 ${elapsedStr} · ${agoStr}`;
+    }
+    return `渲染中 ${done}/${total} 镜 · 含排队共 ${elapsedStr} · ${agoStr}`;
+  }
+  if (j.status === "preprocessing") return `切镜中 · 已提交 ${elapsedStr} · ${agoStr}`;
+  if (j.status === "analyzing") return `拉片写词中 · 含排队共 ${elapsedStr} · ${agoStr}`;
+  if (j.status === "compositing") return `光学精修合成中 · 含排队共 ${elapsedStr} · ${agoStr}`;
+  return `含排队共 ${elapsedStr} · ${agoStr}`;
+}
+
+function formatAgo(iso) {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (sec < 5) return "刚刚更新";
+  if (sec < 60) return `${sec}秒前更新`;
+  const m = Math.floor(sec / 60);
+  return `${m}分钟前更新`;
+}
+
 function getStatusInfo(job) {
+  const total = Math.max(1, job.shots_total || 1);
+  const done = Math.min(total, job.shots_done || 0);
   switch (job.status) {
     case "queued_preprocess":
+      return { text: "排队切镜", cls: "running", pct: 8, stageIdx: 0 };
     case "preprocessing":
-      return { text: "切镜中", cls: "running", pct: 20 };
+      return { text: "自动切镜中", cls: "running", pct: 18, stageIdx: 0 };
     case "waiting_analysis":
-      return { text: "待本机分析", cls: "waiting", pct: 40 };
+      return { text: "待智能体分析", cls: "waiting", pct: 28, stageIdx: 1 };
+    case "analyzing":
+      return { text: "智能体拉片中", cls: "running", pct: 40, stageIdx: 1 };
     case "queued_render":
-      return { text: "排队等副机", cls: "running", pct: 55 };
+      return { text: "排队等副机", cls: "running", pct: 48, stageIdx: 2 };
     case "generating": {
-      const done = job.shots_done || 0;
-      const total = job.shots_total || 1;
-      const pct = Math.min(88, 55 + Math.round((done / total) * 33));
-      return { text: `副机生成 ${done}/${total}`, cls: "running", pct };
+      const states = job.shot_states && typeof job.shot_states === "object" ? job.shot_states : {};
+      const runningIds = Object.keys(states)
+        .filter((k) => states[k]?.status === "running")
+        .sort();
+      const runningCount = runningIds.length;
+      if (done === 0 && runningCount === 0) {
+        return { text: "已预取 · 等待空闲显卡", cls: "waiting", pct: 49, stageIdx: 2 };
+      }
+      const activeOffset = done < total ? Math.min(total - done, Math.max(1, runningCount)) * 0.35 : 0;
+      const pct = Math.min(90, Math.round(48 + ((done + activeOffset) / total) * 42));
+      if (runningCount >= 2) {
+        return {
+          text: `${runningCount}机并发 ${done}/${total} 镜 (${runningIds.join(", ")})`,
+          cls: "running",
+          pct,
+          stageIdx: 2,
+        };
+      }
+      const curLabel = runningIds[0] || `S${String(Math.min(total, done + 1)).padStart(2, "0")}`;
+      return { text: `算力渲染 ${done}/${total} 镜 (${curLabel})`, cls: "running", pct, stageIdx: 2 };
     }
     case "compositing":
-      return { text: "精修合成中", cls: "running", pct: 94 };
+      return { text: "光学精修合成中", cls: "running", pct: 95, stageIdx: 3 };
     case "failed":
-      return { text: "失败", cls: "failed", pct: 100 };
+      return { text: "任务失败", cls: "failed", pct: 100, stageIdx: -1 };
     default:
-      return { text: "处理中", cls: "running", pct: 30 };
+      return { text: "处理中", cls: "running", pct: 30, stageIdx: 0 };
   }
 }
 
-function renderTasksAndDone() {
-  const activeJobs = state.jobs.filter((j) => j.status !== "done");
-  const allDone = state.jobs.filter((j) => j.status === "done");
-
-  // 左侧导航角标
-  const badge = $("navActiveBadge");
-  if (activeJobs.length > 0) {
-    badge.textContent = String(activeJobs.length);
-    badge.classList.remove("hidden");
-  } else {
-    badge.classList.add("hidden");
-  }
-
-  // 上区：进行中（无任务时隐藏）
-  const activeSection = $("activeSection");
-  const activeList = $("activeList");
-  $("activeCountTag").textContent = String(activeJobs.length);
-
-  if (!activeJobs.length) {
-    activeSection.classList.add("hidden");
-    activeList.innerHTML = "";
-  } else {
-    activeSection.classList.remove("hidden");
-    activeList.innerHTML = activeJobs
-      .map((j) => {
-        const st = getStatusInfo(j);
-        const modeText = j.mode === "remix" ? "去重二创" : "纯换品";
-        const thumb = j.product_image_rel
-          ? `<img class="mini-thumb" src="/remake-files/${j.job_id}/${j.product_image_rel}" alt="" />`
-          : "";
-        const canDel = !["preprocessing", "generating", "compositing"].includes(j.status);
-        return `
-          <div class="active-row">
-            <div class="active-row-top">
-              ${thumb}
-              <div class="row-info">
-                <div class="row-title">${escapeHtml(j.title)}</div>
-                <div class="row-sub">${escapeHtml(j.submitter)} · ${modeText} · ${formatTime(j.created_at)}${j.note ? ` · ${escapeHtml(j.note)}` : ""}</div>
-              </div>
-              <div class="row-right">
-                <span class="status-pill ${st.cls}">${st.text}</span>
-                ${j.status === "failed" ? `<button type="button" class="text-action btn-retry" data-jid="${j.job_id}">重试</button>` : ""}
-                ${canDel ? `<button type="button" class="text-action danger btn-del-job" data-jid="${j.job_id}">删除</button>` : ""}
-              </div>
+function renderStageStepper(job, st) {
+  const stages = [
+    { name: "自动切镜" },
+    { name: "智能体拉片" },
+    {
+      name:
+        job.shots_total > 0
+          ? `副机渲染 (${job.shots_done || 0}/${job.shots_total})`
+          : "副机渲染",
+    },
+    { name: "精修合成" },
+  ];
+  return `
+    <div class="stage-stepper">
+      ${stages
+        .map((item, idx) => {
+          let cls = "";
+          let icon = String(idx + 1);
+          if (st.stageIdx > idx) {
+            cls = "done";
+            icon = "✓";
+          } else if (st.stageIdx === idx) {
+            cls = st.cls === "waiting" ? "waiting" : "active";
+          }
+          return `
+            <div class="stage-step ${cls}">
+              <span class="step-dot">${icon}</span>
+              <span class="step-name">${escapeHtml(item.name)}</span>
             </div>
-            ${j.status !== "failed" ? `<div class="thin-bar"><div class="thin-bar-fill ${st.cls === "waiting" ? "waiting" : ""}" style="width:${st.pct}%"></div></div>` : ""}
-            ${j.error_text ? `<div class="row-err">${escapeHtml(j.error_text)}</div>` : ""}
-          </div>
-        `;
-      })
-      .join("");
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function renderShotChips(job) {
+  const total = job.shots_total || 0;
+  if (total <= 0 || !["queued_render", "generating", "compositing"].includes(job.status)) {
+    return "";
+  }
+  const done = job.shots_done || 0;
+  const states = job.shot_states && typeof job.shot_states === "object" ? job.shot_states : {};
+  const hasExplicitStates = Object.keys(states).length > 0;
+  const chips = [];
+  for (let i = 1; i <= total; i++) {
+    const label = `S${String(i).padStart(2, "0")}`;
+    const st = states[label];
+    let cls = "";
+    let titleText = label;
+    let extra = "";
+    if (job.status === "compositing") {
+      cls = "done";
+      titleText = `${label} · 已完成`;
+    } else if (hasExplicitStates && st) {
+      if (st.status === "done") {
+        cls = "done";
+        titleText = `${label} · 已完成${st.node ? ` (${st.node})` : ""}`;
+      } else if (st.status === "running") {
+        cls = "current";
+        const shortNode = st.node ? st.node.replace(/\(.*?\)/g, "").trim() : "";
+        titleText = `${label} · ${st.node || "算力机"} ${st.detail || "渲染中"}`;
+        if (shortNode) {
+          extra = `<span class="shot-node-tag">${escapeHtml(shortNode)}</span>`;
+        }
+      } else if (st.status === "failed") {
+        cls = "failed";
+        titleText = `${label} · 失败${st.detail ? ` (${st.detail})` : ""}`;
+      }
+    } else if (i <= done) {
+      cls = "done";
+    } else if (job.status === "generating" && i === done + 1) {
+      cls = "current";
+    }
+    chips.push(`<span class="shot-chip ${cls}" title="${escapeHtml(titleText)}">${label}${extra}</span>`);
+  }
+  return `
+    <div class="shot-dots-wrap">
+      <span class="shot-dots-label">分镜进度：</span>
+      ${chips.join("")}
+    </div>
+  `;
+}
+
+function formatEtaMinutes(minutes) {
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  if (m <= 0) return "";
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem > 0 ? `${h}小时${String(rem).padStart(2, "0")}分` : `${h}小时`;
+}
+
+function formatEtaClock(minutes) {
+  const m = Math.max(1, Math.round(Number(minutes) || 0));
+  const d = new Date(Date.now() + m * 60000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function isRunningJobStatus(status) {
+  return ["compositing", "generating", "analyzing", "preprocessing"].includes(status);
+}
+
+function splitActiveJobs(jobs) {
+  const runningRank = { compositing: 0, generating: 1, analyzing: 2, preprocessing: 3 };
+  const queuedRank = { queued_render: 0, waiting_analysis: 1, queued_preprocess: 2 };
+  const runningJobs = [];
+  const queuedJobs = [];
+  const failedJobs = [];
+
+  for (const j of jobs) {
+    if (j.status === "done") continue;
+    if (j.status === "failed") {
+      failedJobs.push(j);
+    } else if (isRunningJobStatus(j.status)) {
+      runningJobs.push(j);
+    } else {
+      queuedJobs.push(j);
+    }
   }
 
-  // 下区：成片库
-  const me = state.userName.trim();
+  const byCreatedAsc = (a, b) => String(a.created_at || "").localeCompare(String(b.created_at || ""));
+  runningJobs.sort((a, b) => {
+    const rDiff = (runningRank[a.status] ?? 9) - (runningRank[b.status] ?? 9);
+    if (rDiff !== 0) return rDiff;
+    return byCreatedAsc(a, b);
+  });
+  queuedJobs.sort((a, b) => {
+    const rDiff = (queuedRank[a.status] ?? 9) - (queuedRank[b.status] ?? 9);
+    if (rDiff !== 0) return rDiff;
+    const aheadDiff = Number(a.queue_jobs_ahead || 0) - Number(b.queue_jobs_ahead || 0);
+    if (aheadDiff !== 0) return aheadDiff;
+    return byCreatedAsc(a, b);
+  });
+  failedJobs.sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+
+  return { runningJobs, queuedJobs, failedJobs };
+}
+
+function renderSidebarProgress(runningJobs, queuedJobs, failedJobs) {
+  const card = $("sidebarProgressCard");
+  if (!card) return;
+  const totalCount = runningJobs.length + queuedJobs.length + failedJobs.length;
+  const featured = runningJobs[0] || queuedJobs[0] || failedJobs[0];
+  if (!featured) {
+    card.classList.add("hidden");
+    delete card.dataset.targetTab;
+    return;
+  }
+  const targetTab = runningJobs[0] ? "running" : queuedJobs[0] ? "queued" : "failed";
+  card.dataset.targetTab = targetTab;
+  const st = getStatusInfo(featured);
+  card.classList.remove("hidden");
+  $("sideProgStage").textContent =
+    totalCount > 1 ? `${st.text} (+${totalCount - 1})` : st.text;
+  $("sideProgPct").textContent = featured.status === "failed" ? "失败" : `${st.pct}%`;
+  $("sideProgTitle").textContent = featured.title || featured.job_id;
+  $("sideProgFill").style.width = `${st.pct}%`;
+  const etaMin = Number(featured.eta_minutes || 0);
+  const etaPrefix =
+    ["generating", "compositing"].includes(featured.status) && etaMin > 0
+      ? `预计约 ${formatEtaMinutes(etaMin)} 后出片 · `
+      : "";
+  $("sideProgDetail").textContent = `${etaPrefix}${featured.progress_text || "后台处理中..."}`;
+}
+
+function buildDoneCardViewModel(j) {
+  const defaultTrack = j.output_subtitled_rel ? "sub" : "clean";
+  let track = state.previewTrack[j.job_id] || defaultTrack;
+  if (track === "sub" && !j.output_subtitled_rel) track = "clean";
+  if (track === "ref" && !j.reference_video_rel) track = defaultTrack;
+
+  let srcRel = j.output_clean_rel;
+  if (track === "sub" && j.output_subtitled_rel) srcRel = j.output_subtitled_rel;
+  if (track === "ref" && j.reference_video_rel) srcRel = j.reference_video_rel;
+
+  const ver = j.updated_at ? `?v=${encodeURIComponent(j.updated_at)}` : "";
+  const videoSrc = srcRel ? `/remake-files/${j.job_id}/${srcRel}${ver}` : "";
+
+  const safeName = (j.title || j.job_id).replace(/[\\/:*?"<>|]/g, "_");
+  const subUrl = j.output_subtitled_rel
+    ? `/remake-files/${j.job_id}/${j.output_subtitled_rel}?download=1&name=${encodeURIComponent(`${safeName}_贴字版.mp4`)}`
+    : "";
+  const cleanUrl = j.output_clean_rel
+    ? `/remake-files/${j.job_id}/${j.output_clean_rel}?download=1&name=${encodeURIComponent(`${safeName}_纯净版.mp4`)}`
+    : "";
+
+  const isNew = state.justFinishedIds.has(j.job_id);
+  const trackSig = `${track}|${Boolean(j.output_subtitled_rel)}|${Boolean(j.reference_video_rel)}`;
+  const bodySig = JSON.stringify([j.title || "", j.submitter || "", j.created_at || "", isNew, subUrl, cleanUrl]);
+
+  return { track, videoSrc, subUrl, cleanUrl, isNew, trackSig, bodySig };
+}
+
+function renderTrackSwitchHtml(j, track) {
+  return `
+    ${j.output_subtitled_rel ? `<button type="button" class="track-btn ${track === "sub" ? "active" : ""}" data-jid="${escapeHtml(j.job_id)}" data-track="sub">贴字</button>` : ""}
+    <button type="button" class="track-btn ${track === "clean" ? "active" : ""}" data-jid="${escapeHtml(j.job_id)}" data-track="clean">纯净</button>
+    ${j.reference_video_rel ? `<button type="button" class="track-btn ${track === "ref" ? "active" : ""}" data-jid="${escapeHtml(j.job_id)}" data-track="ref">原片</button>` : ""}
+  `;
+}
+
+function renderDoneBodyHtml(j, vm) {
+  return `
+    <div class="done-title-row">
+      <div style="min-width:0;">
+        <div class="done-title" title="${escapeHtml(j.title)}">${escapeHtml(j.title)}${vm.isNew ? `<span class="new-done-badge">刚刚完成</span>` : ""}</div>
+        <div class="done-meta">${escapeHtml(j.submitter)} · ${formatTime(j.created_at)}</div>
+      </div>
+      <div class="done-card-actions">
+        <button type="button" class="text-action btn-view-detail" data-jid="${escapeHtml(j.job_id)}" title="查看提交的参考视频、产品图与备注">素材</button>
+        <button type="button" class="text-action danger btn-del-job" data-jid="${escapeHtml(j.job_id)}">删除</button>
+      </div>
+    </div>
+    <div class="dl-row">
+      ${vm.subUrl ? `<a class="btn-dl" href="${vm.subUrl}">下载贴字版</a>` : ""}
+      ${vm.cleanUrl ? `<a class="btn-dl ${vm.subUrl ? "outline" : ""}" href="${vm.cleanUrl}">下载纯净版</a>` : ""}
+    </div>
+  `;
+}
+
+function createDoneCard(j, vm) {
+  const card = document.createElement("article");
+  card.className = "done-card";
+  card.dataset.jid = j.job_id;
+  card.dataset.videoSrc = vm.videoSrc;
+  card.dataset.trackSig = vm.trackSig;
+  card.dataset.bodySig = vm.bodySig;
+  card.innerHTML = `
+    <div class="done-video-wrap">
+      <video ${vm.videoSrc ? `src="${escapeHtml(vm.videoSrc)}"` : ""} controls playsinline preload="metadata"></video>
+      <div class="done-video-notice hidden"></div>
+      <div class="track-switch">${renderTrackSwitchHtml(j, vm.track)}</div>
+    </div>
+    <div class="done-body">${renderDoneBodyHtml(j, vm)}</div>
+  `;
+  return card;
+}
+
+function updateDoneCard(card, j, vm) {
+  // 仅当视频地址实际变化（如手动切换贴字/纯净/原片，或任务重跑后更新）时才更新 <video>，绝不中断正在播放的视频
+  if (card.dataset.videoSrc !== vm.videoSrc) {
+    const video = card.querySelector("video");
+    const notice = card.querySelector(".done-video-notice");
+    if (notice) {
+      notice.classList.add("hidden");
+      notice.innerHTML = "";
+    }
+    card.dataset.videoSrc = vm.videoSrc;
+    if (video) {
+      const wasPlaying = !video.paused && !video.ended;
+      if (vm.videoSrc) {
+        video.src = vm.videoSrc;
+        video.load();
+        if (wasPlaying) {
+          video.play().catch(() => {});
+        }
+      } else {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+    }
+  }
+
+  if (card.dataset.trackSig !== vm.trackSig) {
+    card.dataset.trackSig = vm.trackSig;
+    const trackWrap = card.querySelector(".track-switch");
+    if (trackWrap) {
+      trackWrap.innerHTML = renderTrackSwitchHtml(j, vm.track);
+    }
+  }
+
+  if (card.dataset.bodySig !== vm.bodySig) {
+    card.dataset.bodySig = vm.bodySig;
+    const bodyEl = card.querySelector(".done-body");
+    if (bodyEl) {
+      bodyEl.innerHTML = renderDoneBodyHtml(j, vm);
+    }
+  }
+}
+
+function releaseCardMedia(card) {
+  const video = card.querySelector("video");
+  if (video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+function syncDoneOwnerOptions() {
+  const sel = $("selDoneOwner");
+  if (!sel || !isAdmin()) return;
+  const opts = [{ value: "", label: "全部员工" }];
+  const seen = new Set();
+  for (const u of state.users) {
+    if (!seen.has(u.user_id)) {
+      seen.add(u.user_id);
+      opts.push({ value: u.user_id, label: `${u.display_name || u.username}` });
+    }
+  }
+  const hasLegacy = state.jobs.some((j) => j.status === "done" && !j.owner_user_id);
+  if (hasLegacy) {
+    opts.push({ value: "__legacy__", label: "历史未归属任务" });
+  }
+  const prevVal = state.doneOwnerFilter;
+  const sig = opts.map((o) => `${o.value}:${o.label}`).join("|");
+  if (sel.dataset.optSig !== sig) {
+    sel.dataset.optSig = sig;
+    sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("");
+  }
+  sel.value = opts.some((o) => o.value === prevVal) ? prevVal : "";
+}
+
+function renderDoneGrid(allDone) {
+  syncDoneOwnerOptions();
+  const myUid = state.user?.user_id || "";
   const q = state.searchQuery.trim().toLowerCase();
   const visibleDone = allDone.filter((j) => {
-    if (state.doneScope === "mine" && (!me || j.submitter !== me)) return false;
+    if (isAdmin()) {
+      if (state.doneScope === "mine" && myUid && j.owner_user_id !== myUid) return false;
+      if (state.doneOwnerFilter === "__legacy__" && j.owner_user_id) return false;
+      if (state.doneOwnerFilter && state.doneOwnerFilter !== "__legacy__" && j.owner_user_id !== state.doneOwnerFilter) {
+        return false;
+      }
+    }
     if (q) {
       const hay = `${j.title} ${j.submitter} ${j.note}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -252,86 +1000,401 @@ function renderTasksAndDone() {
   const doneEmpty = $("doneEmpty");
 
   if (!visibleDone.length) {
+    for (const card of Array.from(doneGrid.children)) {
+      releaseCardMedia(card);
+    }
     doneGrid.innerHTML = "";
     doneEmpty.classList.remove("hidden");
-  } else {
-    doneEmpty.classList.add("hidden");
-    doneGrid.innerHTML = visibleDone
-      .map((j) => {
-        const defaultTrack = j.output_subtitled_rel ? "sub" : "clean";
-        const track = state.previewTrack[j.job_id] || defaultTrack;
-        let srcRel = j.output_clean_rel;
-        if (track === "sub" && j.output_subtitled_rel) srcRel = j.output_subtitled_rel;
-        if (track === "ref" && j.reference_video_rel) srcRel = j.reference_video_rel;
-
-        const safeName = (j.title || j.job_id).replace(/[\\/:*?"<>|]/g, "_");
-        const subUrl = j.output_subtitled_rel
-          ? `/remake-files/${j.job_id}/${j.output_subtitled_rel}?download=1&name=${encodeURIComponent(`${safeName}_贴字版.mp4`)}`
-          : "";
-        const cleanUrl = j.output_clean_rel
-          ? `/remake-files/${j.job_id}/${j.output_clean_rel}?download=1&name=${encodeURIComponent(`${safeName}_纯净版.mp4`)}`
-          : "";
-
-        return `
-          <article class="done-card">
-            <div class="done-video-wrap">
-              <video src="/remake-files/${j.job_id}/${srcRel}" controls playsinline preload="metadata"></video>
-              <div class="track-switch">
-                ${j.output_subtitled_rel ? `<button type="button" class="track-btn ${track === "sub" ? "active" : ""}" data-jid="${j.job_id}" data-track="sub">贴字</button>` : ""}
-                <button type="button" class="track-btn ${track === "clean" ? "active" : ""}" data-jid="${j.job_id}" data-track="clean">纯净</button>
-                <button type="button" class="track-btn ${track === "ref" ? "active" : ""}" data-jid="${j.job_id}" data-track="ref">原片</button>
-              </div>
-            </div>
-            <div class="done-body">
-              <div class="done-title-row">
-                <div style="min-width:0;">
-                  <div class="done-title" title="${escapeHtml(j.title)}">${escapeHtml(j.title)}</div>
-                  <div class="done-meta">${escapeHtml(j.submitter)} · ${formatTime(j.created_at)}</div>
-                </div>
-                <button type="button" class="text-action danger btn-del-job" data-jid="${j.job_id}">删除</button>
-              </div>
-              <div class="dl-row">
-                ${subUrl ? `<a class="btn-dl" href="${subUrl}">下载贴字版</a>` : ""}
-                ${cleanUrl ? `<a class="btn-dl ${subUrl ? "outline" : ""}" href="${cleanUrl}">下载纯净版</a>` : ""}
-              </div>
-            </div>
-          </article>
-        `;
-      })
-      .join("");
+    return;
   }
 
-  doneGrid.querySelectorAll(".track-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.previewTrack[btn.dataset.jid] = btn.dataset.track;
-      renderTasksAndDone();
-    });
+  doneEmpty.classList.add("hidden");
+
+  // 按 job_id 增量复用现有卡片 DOM，避免 4 秒轮询重建 <video> 导致播放刷新与卡顿
+  const existingMap = new Map();
+  for (const el of Array.from(doneGrid.children)) {
+    const jid = el.dataset?.jid;
+    if (jid) {
+      existingMap.set(jid, el);
+    } else {
+      el.remove();
+    }
+  }
+
+  const visibleIds = new Set(visibleDone.map((j) => j.job_id));
+  for (const [jid, card] of existingMap.entries()) {
+    if (!visibleIds.has(jid)) {
+      releaseCardMedia(card);
+      card.remove();
+      existingMap.delete(jid);
+    }
+  }
+
+  visibleDone.forEach((j, idx) => {
+    const vm = buildDoneCardViewModel(j);
+    let card = existingMap.get(j.job_id);
+    if (card) {
+      updateDoneCard(card, j, vm);
+    } else {
+      card = createDoneCard(j, vm);
+    }
+    const currentAtIdx = doneGrid.children[idx];
+    if (currentAtIdx !== card) {
+      doneGrid.insertBefore(card, currentAtIdx || null);
+    }
+  });
+}
+
+function buildActiveRowParts(j, bucket = "running") {
+  const st = getStatusInfo(j);
+  const modeText = j.mode === "remix" ? "去重二创" : "纯换品";
+  const thumb = j.product_image_rel
+    ? `<img class="mini-thumb" src="/remake-files/${j.job_id}/${j.product_image_rel}" alt="" />`
+    : "";
+  const canDel = !["preprocessing", "generating", "compositing"].includes(j.status);
+  const rowStateCls =
+    j.status === "failed" ? "state-failed" : st.cls === "waiting" ? "state-waiting" : "";
+  const dotCls =
+    j.status === "failed" ? "red" : st.cls === "waiting" ? "amber" : "";
+  const elapsedStr = formatElapsed(j.created_at);
+  const agoStr = formatAgo(j.updated_at);
+  const aheadN = Number(j.queue_jobs_ahead || 0);
+  const etaMin = Number(j.eta_minutes || 0);
+  const etaStr = formatEtaMinutes(etaMin);
+  let queueMetaText = "";
+  let etaBadgeCls = "";
+  if (j.status !== "failed") {
+    if (bucket === "running" && ["generating", "compositing"].includes(j.status)) {
+      queueMetaText = etaStr ? `预计约 ${etaStr} 完成（约 ${formatEtaClock(etaMin)}）` : "";
+      etaBadgeCls = "running-eta";
+    } else if (aheadN > 0) {
+      queueMetaText = `前方 ${aheadN} 单排队${etaStr ? ` · 预计约 ${etaStr}` : ""}`;
+      etaBadgeCls = "queued";
+    } else if (etaStr) {
+      queueMetaText = bucket === "queued" ? `即将接单 · 预计约 ${etaStr}` : `预计剩余约 ${etaStr}`;
+      etaBadgeCls = bucket === "queued" ? "queued" : "running-eta";
+    }
+  }
+
+  const topHtml = `
+    ${thumb}
+    <div class="row-info">
+      <div class="row-title-line">
+        <div class="row-title">${escapeHtml(j.title)}</div>
+        <span class="mode-badge">${modeText}</span>
+        ${queueMetaText ? `<span class="eta-badge ${etaBadgeCls}">${escapeHtml(queueMetaText)}</span>` : ""}
+      </div>
+      <div class="row-sub">${escapeHtml(j.submitter)} · 提交于 ${formatTime(j.created_at)}${j.note ? ` · 备注：${escapeHtml(j.note)}` : ""}</div>
+    </div>
+    <div class="row-right">
+      <span class="status-pill ${st.cls}"><span class="pulse-dot ${dotCls}"></span>${st.text}</span>
+      ${j.status !== "failed" ? `<span class="pct-big ${st.cls === "waiting" ? "waiting" : ""}">${st.pct}%</span>` : ""}
+      <button type="button" class="text-action btn-view-detail" data-jid="${escapeHtml(j.job_id)}">查看素材</button>
+      ${j.status === "waiting_analysis" ? `<button type="button" class="text-action btn-analyze" data-jid="${j.job_id}">智能体分析</button>` : ""}
+      ${j.status === "analyzing" ? `<button type="button" class="text-action btn-analyze" data-jid="${j.job_id}">重新分析</button>` : ""}
+      ${j.status === "failed" ? `<button type="button" class="text-action btn-retry" data-jid="${j.job_id}">重试</button>` : ""}
+      ${canDel ? `<button type="button" class="text-action danger btn-del-job" data-jid="${j.job_id}">删除</button>` : ""}
+    </div>
+  `;
+
+  const liveMetaText = buildLiveStatusMeta(j, elapsedStr, agoStr, aheadN);
+  const progressHtml = `
+    ${j.status !== "failed" ? renderStageStepper(j, st) : ""}
+    ${j.status !== "failed" ? `<div class="progress-track"><div class="progress-fill ${st.cls}" style="width:${st.pct}%"></div></div>` : ""}
+    ${renderShotChips(j)}
+    ${j.status !== "failed" && j.progress_text ? `
+      <div class="live-status-banner ${st.cls === "waiting" ? "waiting" : ""}">
+        <div class="live-status-left">
+          ${st.cls === "running" ? `<span class="live-spinner"></span>` : `<span class="pulse-dot amber"></span>`}
+          <span class="live-status-text">${escapeHtml(j.progress_text)}</span>
+        </div>
+        <div class="live-status-meta">${escapeHtml(liveMetaText)}</div>
+      </div>
+    ` : ""}
+    ${j.error_text ? `<div class="row-err">${escapeHtml(j.error_text)}</div>` : ""}
+  `;
+
+  const topSig = JSON.stringify([j.title, j.mode, j.submitter, j.note, j.status, st.text, st.pct, j.product_image_rel, aheadN, etaMin, bucket, queueMetaText]);
+  return { rowStateCls, topHtml, progressHtml, topSig };
+}
+
+function renderActiveListIncremental(runningJobs, queuedJobs, failedJobs) {
+  const activeSection = $("activeSection");
+  const activeList = $("activeList");
+  const emptyBox = $("taskTabEmpty");
+  const summaryEl = $("taskTabSummary");
+  const totalActive = runningJobs.length + queuedJobs.length + failedJobs.length;
+
+  if ($("runningCountTag")) $("runningCountTag").textContent = String(runningJobs.length);
+  if ($("queuedCountTag")) $("queuedCountTag").textContent = String(queuedJobs.length);
+  if ($("failedCountTag")) $("failedCountTag").textContent = String(failedJobs.length);
+  $("tabFailedJobs")?.classList.toggle("hidden", failedJobs.length === 0);
+
+  if (totalActive === 0) {
+    activeSection.classList.add("hidden");
+    if (activeList.childElementCount > 0) {
+      activeList.innerHTML = "";
+    }
+    emptyBox?.classList.add("hidden");
+    return;
+  }
+
+  activeSection.classList.remove("hidden");
+
+  if (state.taskTab === "failed" && failedJobs.length === 0) {
+    state.taskTab = runningJobs.length > 0 ? "running" : "queued";
+  }
+  if (!state.taskTabUserPicked) {
+    if (runningJobs.length > 0) {
+      state.taskTab = "running";
+    } else if (queuedJobs.length > 0) {
+      state.taskTab = "queued";
+    } else if (failedJobs.length > 0) {
+      state.taskTab = "failed";
+    }
+  }
+
+  const curTab = state.taskTab;
+  document.querySelectorAll(".task-tab").forEach((btn) => {
+    const isAct = btn.dataset.taskTab === curTab;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
   });
 
-  document.querySelectorAll(".btn-retry").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        await fetchJson(`/api/remake/jobs/${btn.dataset.jid}/retry`, { method: "POST" });
-        showToast("已重新排队");
-        await loadJobs();
-      } catch (err) {
-        showToast(err.message);
+  if (summaryEl) {
+    if (curTab === "running") {
+      const gpuJobs = runningJobs.filter((j) => ["compositing", "generating"].includes(j.status));
+      const etas = gpuJobs.map((j) => Number(j.eta_minutes || 0)).filter((n) => n > 0);
+      if (gpuJobs.length > 0 && etas.length > 0) {
+        const minEta = Math.min(...etas);
+        summaryEl.textContent = `当前 ${gpuJobs.length} 条渲染中 · 预计约 ${formatEtaMinutes(minEta)} 后出片（约 ${formatEtaClock(minEta)}）`;
+      } else if (runningJobs.length > 0) {
+        summaryEl.textContent = `当前 ${runningJobs.length} 条任务正在切镜 / 拉片处理中`;
+      } else {
+        summaryEl.textContent = "当前暂无正在渲染的任务";
       }
-    });
-  });
+    } else if (curTab === "queued") {
+      summaryEl.textContent = queuedJobs.length > 0
+        ? `共 ${queuedJobs.length} 条排队等待 · 按先后顺序自动接单`
+        : "当前暂无排队中的任务";
+    } else {
+      summaryEl.textContent = `共 ${failedJobs.length} 条异常任务 · 可点击重试或查看报错`;
+    }
+  }
 
-  document.querySelectorAll(".btn-del-job").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!window.confirm("确定删除这条任务记录？")) return;
-      try {
-        await fetchJson(`/api/remake/jobs/${btn.dataset.jid}`, { method: "DELETE" });
-        showToast("已删除任务");
-        await loadJobs();
-      } catch (err) {
-        showToast(err.message);
+  const displayJobs =
+    curTab === "running" ? runningJobs : curTab === "queued" ? queuedJobs : failedJobs;
+
+  if (!displayJobs.length) {
+    if (activeList.childElementCount > 0) {
+      activeList.innerHTML = "";
+    }
+    if (emptyBox) {
+      if (curTab === "running") {
+        emptyBox.innerHTML =
+          queuedJobs.length > 0
+            ? `当前暂无正在执行的任务，队列中还有 <strong>${queuedJobs.length}</strong> 条任务等待调度。<button type="button" class="link-btn task-empty-switch" data-jump-tab="queued">查看排队中 →</button>`
+            : "当前暂无正在执行的任务。";
+      } else if (curTab === "queued") {
+        emptyBox.innerHTML =
+          runningJobs.length > 0
+            ? `当前暂无排队等待的任务，正在执行 <strong>${runningJobs.length}</strong> 条任务。<button type="button" class="link-btn task-empty-switch" data-jump-tab="running">查看进行中 →</button>`
+            : "当前暂无排队中的任务。";
+      } else {
+        emptyBox.textContent = "当前无异常失败任务。";
       }
-    });
+      emptyBox.classList.remove("hidden");
+    }
+    return;
+  }
+
+  emptyBox?.classList.add("hidden");
+
+  const existingMap = new Map();
+  for (const el of Array.from(activeList.children)) {
+    const jid = el.dataset?.jid;
+    if (jid) existingMap.set(jid, el);
+    else el.remove();
+  }
+  const visibleIds = new Set(displayJobs.map((j) => j.job_id));
+  for (const [jid, row] of existingMap.entries()) {
+    if (!visibleIds.has(jid)) {
+      row.remove();
+      existingMap.delete(jid);
+    }
+  }
+
+  displayJobs.forEach((j, idx) => {
+    const parts = buildActiveRowParts(j, curTab);
+    let row = existingMap.get(j.job_id);
+    if (!row) {
+      row = document.createElement("div");
+      row.dataset.jid = j.job_id;
+      row.title = "点击查看提交的参考视频与产品图";
+      row.innerHTML = `<div class="active-row-top"></div><div class="active-row-progress"></div>`;
+    }
+    row.className = `active-row clickable ${parts.rowStateCls}`.trim();
+    // 顶部操作区仅在标题/状态/按钮变化时重绘，避免每 4 秒计时刷新时吞掉按钮点击
+    if (row.dataset.topSig !== parts.topSig) {
+      row.dataset.topSig = parts.topSig;
+      const topEl = row.querySelector(".active-row-top");
+      if (topEl) topEl.innerHTML = parts.topHtml;
+    }
+    const progEl = row.querySelector(".active-row-progress");
+    if (progEl && row.dataset.progHtml !== parts.progressHtml) {
+      row.dataset.progHtml = parts.progressHtml;
+      progEl.innerHTML = parts.progressHtml;
+    }
+    const cur = activeList.children[idx];
+    if (cur !== row) {
+      activeList.insertBefore(row, cur || null);
+    }
   });
+}
+
+function renderTasksAndDone() {
+  const { runningJobs, queuedJobs, failedJobs } = splitActiveJobs(state.jobs);
+  const activeCount = runningJobs.length + queuedJobs.length + failedJobs.length;
+  const allDone = state.jobs.filter((j) => j.status === "done");
+
+  renderSidebarProgress(runningJobs, queuedJobs, failedJobs);
+
+  // 左侧导航角标
+  const badge = $("navActiveBadge");
+  if (activeCount > 0) {
+    badge.textContent = String(activeCount);
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
+
+  // 上区：进行中 / 排队中 / 异常失败 状态页（按 job_id 增量更新）
+  renderActiveListIncremental(runningJobs, queuedJobs, failedJobs);
+
+  // 下区：成片库（增量更新，避免破坏正在播放的视频）
+  renderDoneGrid(allDone);
+  // 若正在查看某个任务的素材详情弹窗，仅同步状态文字，不打断视频播放
+  syncOpenJobDetailModal();
+}
+
+function renderDetailStatusHtml(job) {
+  if (job.status === "done") {
+    return `
+      <span class="status-pill" style="background:#dcfce7;color:#15803d;">已完成</span>
+      <span class="detail-status-text">${escapeHtml(job.progress_text || "成片已上架，可在下方成片库查看与下载")}</span>
+    `;
+  }
+  const st = getStatusInfo(job);
+  const dotCls = job.status === "failed" ? "red" : st.cls === "waiting" ? "amber" : "";
+  return `
+    <span class="status-pill ${st.cls}"><span class="pulse-dot ${dotCls}"></span>${st.text}</span>
+    <span class="detail-status-text">${escapeHtml(job.error_text || job.progress_text || "处理中...")}</span>
+    ${job.status !== "failed" ? `<span class="pct-big ${st.cls === "waiting" ? "waiting" : ""}">${st.pct}%</span>` : ""}
+  `;
+}
+
+function syncOpenJobDetailModal() {
+  if (!state.detailJobId) return;
+  const modal = $("jobDetailModal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  const job = state.jobs.find((x) => x.job_id === state.detailJobId);
+  if (!job) {
+    closeJobDetailModal();
+    return;
+  }
+  $("detailStatusBar").innerHTML = renderDetailStatusHtml(job);
+}
+
+function openJobDetailModal(jobId) {
+  const job = state.jobs.find((x) => x.job_id === jobId);
+  if (!job) return;
+  state.detailJobId = job.job_id;
+
+  const modeText = job.mode === "remix" ? "去重二创" : "纯换品";
+  const audioLabels = {
+    auto: "智能保留原声",
+    product_sfx: "融入产品音效",
+    preserve_source: "强制保留原声",
+    ai_generated: "AI 重做拟音",
+  };
+  const audioText = audioLabels[job.audio_mode] || "智能保留原声";
+  const dedupeText = job.audio_mode !== "ai_generated" && job.audio_dedupe !== false ? "·原声防判重" : "";
+  $("detailJobTitle").textContent = job.title || job.job_id;
+  $("detailJobMeta").textContent = `${job.submitter || "同事"} · ${modeText} · ${audioText}${dedupeText} · 提交于 ${formatTime(job.created_at)}`;
+  $("detailStatusBar").innerHTML = renderDetailStatusHtml(job);
+
+  const noteBox = $("detailJobNote");
+  if (job.note) {
+    noteBox.textContent = `需求备注：${job.note}`;
+    noteBox.classList.remove("hidden");
+  } else {
+    noteBox.classList.add("hidden");
+  }
+
+  // 参考视频
+  const vid = $("detailRefVideo");
+  const vidNotice = $("detailRefVideoNotice");
+  const dlLink = $("detailRefDownload");
+  vidNotice.classList.add("hidden");
+  vidNotice.innerHTML = "";
+  const refUrl = job.reference_video_rel ? `/remake-files/${job.job_id}/${job.reference_video_rel}` : "";
+  if (refUrl) {
+    const safeName = (job.title || job.job_id).replace(/[\\/:*?"<>|]/g, "_");
+    dlLink.href = `${refUrl}?download=1&name=${encodeURIComponent(`${safeName}_参考原片.mp4`)}`;
+    dlLink.classList.remove("hidden");
+    vid.onerror = () => {
+      vidNotice.innerHTML = `<strong>当前浏览器暂不支持直接播放该原视频编码</strong><span>如为 H.265/MOV 格式，可点击右上角「下载原视频」本地查看</span>`;
+      vidNotice.classList.remove("hidden");
+    };
+    vid.onloadedmetadata = () => {
+      if (vid.videoWidth === 0 || vid.videoHeight === 0) {
+        vidNotice.innerHTML = `<strong>原视频为 H.265 等特殊编码（无画面）</strong><span>可点击右上角「下载原视频」查看，后端 FFmpeg 会自动正常解码处理</span>`;
+        vidNotice.classList.remove("hidden");
+      }
+    };
+    vid.src = refUrl;
+    vid.load();
+  } else {
+    dlLink.classList.add("hidden");
+    vid.removeAttribute("src");
+    vid.load();
+    vidNotice.innerHTML = `<strong>未找到参考视频</strong>`;
+    vidNotice.classList.remove("hidden");
+  }
+
+  // 产品图
+  const img = $("detailProductImg");
+  const imgEmpty = $("detailProductEmpty");
+  const imgOpen = $("detailProductOpen");
+  const prodUrl = job.product_image_rel ? `/remake-files/${job.job_id}/${job.product_image_rel}` : "";
+  if (prodUrl) {
+    img.src = prodUrl;
+    img.classList.remove("hidden");
+    imgEmpty.classList.add("hidden");
+    imgOpen.href = prodUrl;
+    imgOpen.classList.remove("hidden");
+  } else {
+    img.removeAttribute("src");
+    img.classList.add("hidden");
+    imgEmpty.classList.remove("hidden");
+    imgOpen.classList.add("hidden");
+  }
+
+  $("jobDetailModal").classList.remove("hidden");
+}
+
+function closeJobDetailModal() {
+  state.detailJobId = null;
+  const modal = $("jobDetailModal");
+  if (modal) modal.classList.add("hidden");
+  const vid = $("detailRefVideo");
+  if (vid) {
+    vid.onerror = null;
+    vid.onloadedmetadata = null;
+    vid.pause();
+    vid.removeAttribute("src");
+    vid.load();
+  }
 }
 
 /* ==================== 板块 3：产品库 ==================== */
@@ -339,15 +1402,49 @@ function renderProductLibrary() {
   $("navProdCount").textContent = String(state.products.length);
   const grid = $("libraryGrid");
   const empty = $("libraryEmpty");
+  const toolbar = $("libraryToolbar");
+  const catWrap = $("libraryCatChips");
 
   if (!state.products.length) {
+    toolbar?.classList.add("hidden");
     grid.innerHTML = "";
+    empty.textContent = "产品库还是空的，点击右上角「+ 添加产品」上传第一张公司产品图。";
+    empty.classList.remove("hidden");
+    return;
+  }
+
+  toolbar?.classList.remove("hidden");
+  const categories = Array.from(new Set(state.products.map((p) => (p.category || "").trim()).filter(Boolean)));
+  if (state.libProdCat && !categories.includes(state.libProdCat)) {
+    state.libProdCat = "";
+  }
+  if (catWrap) {
+    const chips = [
+      `<button type="button" class="cat-chip-btn ${state.libProdCat === "" ? "active" : ""}" data-cat="">全部 (${state.products.length})</button>`,
+      ...categories.map(
+        (c) =>
+          `<button type="button" class="cat-chip-btn ${state.libProdCat === c ? "active" : ""}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`
+      ),
+    ];
+    catWrap.innerHTML = chips.join("");
+  }
+
+  const q = state.libProdQuery.trim().toLowerCase();
+  const visibleProducts = state.products.filter((p) => {
+    if (state.libProdCat && (p.category || "").trim() !== state.libProdCat) return false;
+    if (q && !`${p.name} ${p.category || ""}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  if (!visibleProducts.length) {
+    grid.innerHTML = "";
+    empty.textContent = "没有匹配筛选条件的产品。";
     empty.classList.remove("hidden");
     return;
   }
   empty.classList.add("hidden");
 
-  grid.innerHTML = state.products
+  grid.innerHTML = visibleProducts
     .map(
       (p) => `
       <article class="lib-card">
@@ -357,9 +1454,12 @@ function renderProductLibrary() {
         <div class="lib-body">
           <div class="lib-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
           <div class="lib-footer">
-            <span>${p.category ? `<span class="cat-tag">${escapeHtml(p.category)}</span>` : ""}</span>
+            <span>
+              ${p.category ? `<span class="cat-tag">${escapeHtml(p.category)}</span>` : ""}
+              ${p.has_sfx ? `<span class="sfx-pill-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">🔊 ${p.sfx_duration_sec ? `${p.sfx_duration_sec}s` : "音效"}</span>` : ""}
+            </span>
             <div class="lib-actions">
-              <button type="button" class="text-action btn-edit-prod" data-pid="${escapeHtml(p.product_id)}">改名</button>
+              <button type="button" class="text-action btn-edit-prod" data-pid="${escapeHtml(p.product_id)}">编辑/音效</button>
               <button type="button" class="text-action danger btn-del-prod" data-pid="${escapeHtml(p.product_id)}">删除</button>
             </div>
           </div>
@@ -391,15 +1491,71 @@ function renderProductLibrary() {
   });
 }
 
+function revokeModalImageUrl() {
+  if (state.modalImageUrl) {
+    URL.revokeObjectURL(state.modalImageUrl);
+    state.modalImageUrl = "";
+  }
+}
+
+function revokeModalSfxUrl() {
+  if (state.modalSfxUrl) {
+    URL.revokeObjectURL(state.modalSfxUrl);
+    state.modalSfxUrl = "";
+  }
+}
+
+function syncModalSfxUi(existingProduct = null) {
+  const statusEl = $("modalSfxStatus");
+  const audioEl = $("modalSfxPreview");
+  const labelInp = $("inpModalSfxLabel");
+  const btnRemove = $("btnRemoveModalSfx");
+  const btnPick = $("btnPickModalSfx");
+  if (!statusEl || !audioEl) return;
+
+  if (state.modalSfxFile) {
+    statusEl.textContent = `待上传音效：${state.modalSfxFile.name}`;
+    audioEl.src = state.modalSfxUrl;
+    audioEl.classList.remove("hidden");
+    labelInp?.classList.remove("hidden");
+    btnRemove?.classList.remove("hidden");
+    if (btnPick) btnPick.textContent = "重选音效";
+  } else if (existingProduct && existingProduct.has_sfx && !state.modalSfxRemoved) {
+    const durTxt = existingProduct.sfx_duration_sec ? ` (${existingProduct.sfx_duration_sec}s)` : "";
+    statusEl.textContent = `已绑定：${existingProduct.sfx_label || "产品专属音效"}${durTxt}`;
+    audioEl.src = `/api/remake/products/${encodeURIComponent(existingProduct.product_id)}/sfx?t=${encodeURIComponent(existingProduct.updated_at || "")}`;
+    audioEl.classList.remove("hidden");
+    labelInp?.classList.add("hidden");
+    btnRemove?.classList.remove("hidden");
+    if (btnPick) btnPick.textContent = "替换音效";
+  } else {
+    statusEl.textContent = "未绑定专属音效（支持上传 WAV/MP3 或纯发声短视频自动提取）";
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+    audioEl.classList.add("hidden");
+    labelInp?.classList.add("hidden");
+    btnRemove?.classList.add("hidden");
+    if (btnPick) btnPick.textContent = "上传音效";
+  }
+}
+
 function openProductModal(product = null) {
   state.editingProductId = product ? product.product_id : null;
   state.modalImageFile = null;
+  state.modalSfxFile = null;
+  state.modalSfxRemoved = false;
+  state.modalHasExistingSfx = Boolean(product && product.has_sfx);
+  revokeModalImageUrl();
+  revokeModalSfxUrl();
   $("inpModalProdImg").value = "";
+  if ($("inpModalProdSfx")) $("inpModalProdSfx").value = "";
+  if ($("inpModalSfxLabel")) $("inpModalSfxLabel").value = product?.sfx_label || "";
+  $("modalImgPreview").removeAttribute("src");
   $("modalImgPreview").classList.add("hidden");
   $("modalImgPlaceholder").classList.remove("hidden");
 
   if (product) {
-    $("productModalTitle").textContent = "编辑产品信息";
+    $("productModalTitle").textContent = "编辑产品与专属音效";
     $("modalImageField").classList.add("hidden");
     $("inpModalProdName").value = product.name || "";
     $("inpModalProdCat").value = product.category || "";
@@ -409,11 +1565,19 @@ function openProductModal(product = null) {
     $("inpModalProdName").value = "";
     $("inpModalProdCat").value = "";
   }
+  syncModalSfxUi(product);
   $("productModal").classList.remove("hidden");
   $("inpModalProdName").focus();
 }
 
 function closeProductModal() {
+  revokeModalImageUrl();
+  revokeModalSfxUrl();
+  const audioEl = $("modalSfxPreview");
+  if (audioEl) {
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+  }
   $("productModal").classList.add("hidden");
 }
 
@@ -431,35 +1595,244 @@ async function loadProducts() {
   }
 }
 
+function syncIntakeUI() {
+  const paused = Boolean(state.intake?.paused);
+  const reason =
+    (state.intake?.reason || "").trim() ||
+    "当前排队任务较多，已临时暂停前端新任务接单；已有任务继续正常渲染，已完成成片可正常预览与下载。";
+  const banner = $("intakePausedBanner");
+  const reasonEl = $("intakePausedReason");
+  const form = $("submitForm");
+  const submitBtn = $("btnSubmit");
+  if (banner) banner.classList.toggle("hidden", !paused);
+  if (reasonEl) reasonEl.textContent = reason;
+  if (form) form.classList.toggle("intake-paused", paused);
+  if (submitBtn && !submitBtn.dataset.uploading) {
+    submitBtn.disabled = paused;
+    submitBtn.textContent = paused ? "已暂停接单" : "提交制作";
+  }
+
+  const toggleBtn = $("btnToggleIntake");
+  const dot = $("intakeDot");
+  const label = $("intakeToggleText");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("is-paused", paused);
+  }
+  if (dot) {
+    dot.classList.remove("online", "paused", "offline");
+    dot.classList.add(paused ? "paused" : "online");
+  }
+  if (label) {
+    label.textContent = paused ? "已暂停接单 · 点击恢复" : "接单中 · 点击暂停";
+  }
+}
+
+async function loadIntakeState() {
+  try {
+    const resp = await fetch(`/static/intake_state.json?t=${Date.now()}`, { cache: "no-store" });
+    if (resp.ok) {
+      const data = await resp.json();
+      state.intake = {
+        paused: Boolean(data?.paused),
+        reason: String(data?.reason || ""),
+      };
+      syncIntakeUI();
+      return state.intake;
+    }
+  } catch {
+    // ignore
+  }
+  return state.intake;
+}
+
+async function loadVersionInfo(force = false) {
+  try {
+    const resp = await fetch(`/static/version.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    state.versionInfo = data;
+    syncVersionBadge();
+    return data;
+  } catch {
+    if (force) syncVersionBadge();
+    return null;
+  }
+}
+
+function syncVersionBadge() {
+  const labelEl = $("frontendVersionText");
+  const authVerEl = $("authVersionLabel");
+  const pillEl = $("versionUpdateTag");
+  const serverVer = state.versionInfo?.version || FRONTEND_VERSION;
+  const hasNewer = Boolean(state.versionInfo?.version && state.versionInfo.version !== FRONTEND_VERSION);
+  if (labelEl) {
+    labelEl.textContent = `版本 v${FRONTEND_VERSION}`;
+  }
+  if (authVerEl) {
+    authVerEl.textContent = `版本 v${FRONTEND_VERSION}`;
+  }
+  if (pillEl) {
+    pillEl.textContent = hasNewer ? `新版本 v${serverVer}` : "更新日志";
+    pillEl.classList.toggle("has-update", hasNewer);
+  }
+}
+
+async function openChangelogModal() {
+  await loadVersionInfo(true);
+  const info = state.versionInfo || { version: FRONTEND_VERSION, releases: [] };
+  const serverVer = info.version || FRONTEND_VERSION;
+  const hasNewer = serverVer !== FRONTEND_VERSION;
+  $("changelogSub").textContent = hasNewer
+    ? `当前页面：v${FRONTEND_VERSION} · 最新可用：v${serverVer}`
+    : `当前已加载最新版本：v${FRONTEND_VERSION}`;
+
+  const blocks = [];
+  if (hasNewer) {
+    blocks.push(`
+      <div class="release-refresh-bar">
+        <span>检测到前端已升级到 <strong>v${escapeHtml(serverVer)}</strong>，刷新即可生效</span>
+        <button type="button" class="btn-primary" id="btnReloadLatest" style="height:30px;padding:0 12px;font-size:12px;">立即刷新</button>
+      </div>
+    `);
+  }
+
+  const releases = Array.isArray(info.releases) ? info.releases : [];
+  if (!releases.length) {
+    blocks.push(`<div class="empty-card">暂无版本记录。</div>`);
+  } else {
+    releases.forEach((rel, idx) => {
+      const isCurrent = rel.version === FRONTEND_VERSION;
+      const isLatest = idx === 0;
+      const items = (rel.changes || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("");
+      blocks.push(`
+        <div class="release-item ${isLatest ? "latest" : ""}">
+          <div class="release-head">
+            <span class="release-ver">v${escapeHtml(rel.version)}</span>
+            ${isLatest ? `<span class="release-badge">最新</span>` : ""}
+            ${isCurrent ? `<span class="release-badge" style="background:#dcfce7;color:#15803d;">当前运行</span>` : ""}
+            <span class="release-date">${escapeHtml(rel.date || "")}</span>
+          </div>
+          ${rel.title ? `<div class="release-title">${escapeHtml(rel.title)}</div>` : ""}
+          ${items ? `<ul class="release-list">${items}</ul>` : ""}
+        </div>
+      `);
+    });
+  }
+
+  $("changelogBody").innerHTML = blocks.join("");
+  $("btnReloadLatest")?.addEventListener("click", () => window.location.reload());
+  $("changelogModal").classList.remove("hidden");
+}
+
+function closeChangelogModal() {
+  $("changelogModal").classList.add("hidden");
+}
+
+/* ==================== 板块 4：员工管理（管理员） ==================== */
+function renderUsersList() {
+  const wrap = $("usersTableWrap");
+  if (!wrap) return;
+  $("navUserCount").textContent = String(state.users.length);
+  if (!state.users.length) {
+    wrap.innerHTML = `<div class="empty-card">暂无员工账号。</div>`;
+    return;
+  }
+  const myUid = state.user?.user_id || "";
+  wrap.innerHTML = state.users
+    .map((u) => {
+      const isMe = u.user_id === myUid;
+      const isAdm = u.role === "admin";
+      return `
+        <div class="user-row ${u.is_active ? "" : "disabled"}" data-uid="${escapeHtml(u.user_id)}">
+          <div class="user-row-main">
+            <div class="user-row-name">
+              <span>${escapeHtml(u.display_name || u.username)}</span>
+              <span class="user-tag ${isAdm ? "admin" : ""}">${isAdm ? "管理员" : "普通员工"}</span>
+              <span class="user-tag ${u.is_active ? "active" : "disabled"}">${u.is_active ? "启用中" : "已停用"}</span>
+              ${isMe ? `<span class="user-tag">当前账号</span>` : ""}
+            </div>
+            <div class="user-row-meta">账号：@${escapeHtml(u.username)} · 已生成 ${u.job_count || 0} 个项目 · 注册于 ${formatTime(u.created_at)}</div>
+          </div>
+          <div class="user-row-actions">
+            <button type="button" class="text-action btn-user-reset-pw" data-uid="${escapeHtml(u.user_id)}">重置密码</button>
+            ${!isMe ? `<button type="button" class="text-action btn-user-toggle-role" data-uid="${escapeHtml(u.user_id)}" data-role="${isAdm ? "member" : "admin"}">${isAdm ? "降为普通员工" : "设为管理员"}</button>` : ""}
+            ${!isMe ? `<button type="button" class="text-action ${u.is_active ? "danger" : ""} btn-user-toggle-active" data-uid="${escapeHtml(u.user_id)}" data-active="${u.is_active ? "0" : "1"}">${u.is_active ? "停用账号" : "重新启用"}</button>` : ""}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function loadUsers() {
+  if (!isAdmin()) return;
+  try {
+    state.users = await fetchJson("/api/auth/users");
+    renderUsersList();
+    syncDoneOwnerOptions();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
 async function loadInfo() {
   try {
     const info = await fetchJson("/api/remake/info");
     state.lanUrl = info.lan_url || window.location.origin;
     $("lanUrlText").textContent = state.lanUrl.replace(/^https?:\/\//, "");
-    state.products = info.products || [];
-    renderCreateProducts();
-    renderProductLibrary();
+    state.hasUsers = Boolean(info.has_users);
+    if (info.authenticated && info.user) {
+      state.user = info.user;
+      state.products = info.products || [];
+      renderCreateProducts();
+      renderProductLibrary();
+    }
+    return info;
   } catch {
-    // ignore
+    return null;
+  }
+}
+
+async function enterAuthenticatedWorkspace(user) {
+  state.user = user;
+  state.hasUsers = true;
+  showWorkspace();
+  await loadInfo();
+  probeH3(false);
+  await loadJobs();
+  if (isAdmin()) {
+    loadUsers();
   }
 }
 
 async function probeH3(notify = false) {
   const dot = $("h3Dot");
   const label = $("h3Label");
+  const btn = $("btnProbeH3");
   try {
     const st = await fetchJson("/api/h3/status?probe=true");
-    dot.classList.remove("online", "offline");
-    if (st.online) {
+    dot.classList.remove("online", "offline", "partial");
+    const total = Number(st.nodes_total || 0);
+    const onlineN = Number(st.nodes_online ?? (st.online ? 1 : 0));
+    const nodeLines = Array.isArray(st.nodes)
+      ? st.nodes.map((n) => `${n.name}: ${n.online && n.auth_ok ? `在线 ${n.latency_ms}ms` : `离线 (${n.error || "不可达"})`}`)
+      : [];
+    if (btn && nodeLines.length) {
+      btn.title = `点击刷新算力状态\n${nodeLines.join("\n")}`;
+    }
+    if (onlineN > 0 && (total <= 1 || onlineN >= total)) {
       dot.classList.add("online");
-      label.textContent = "副机在线";
+      label.textContent = total > 1 ? `算力在线 (${onlineN}/${total})` : "副机在线";
+    } else if (onlineN > 0) {
+      dot.classList.add("partial");
+      label.textContent = `算力部分在线 (${onlineN}/${total})`;
     } else {
       dot.classList.add("offline");
-      label.textContent = "副机离线";
+      label.textContent = total > 1 ? `算力离线 (0/${total})` : "副机离线";
     }
-    if (notify) showToast(label.textContent);
+    if (notify) showToast(nodeLines.length ? `${label.textContent} · ${nodeLines.join(" / ")}` : label.textContent);
   } catch {
-    dot.classList.remove("online");
+    dot.classList.remove("online", "partial");
     dot.classList.add("offline");
     label.textContent = "副机离线";
     if (notify) showToast("副机探测失败");
@@ -467,11 +1840,25 @@ async function probeH3(notify = false) {
 }
 
 async function loadJobs() {
+  if (!state.user || state.isLoadingJobs) return;
+  state.isLoadingJobs = true;
   try {
-    state.jobs = await fetchJson("/api/remake/jobs");
+    const nextJobs = await fetchJson("/api/remake/jobs");
+    const hasPrev = Object.keys(state.prevStatuses).length > 0;
+    for (const j of nextJobs) {
+      const prev = state.prevStatuses[j.job_id];
+      if (hasPrev && prev && prev !== "done" && j.status === "done") {
+        state.justFinishedIds.add(j.job_id);
+        showToast(`「${j.title || j.job_id}」制作完成，已上架成片库！`);
+      }
+      state.prevStatuses[j.job_id] = j.status;
+    }
+    state.jobs = nextJobs;
     renderTasksAndDone();
   } catch {
     // silent poll
+  } finally {
+    state.isLoadingJobs = false;
   }
 }
 
@@ -483,6 +1870,31 @@ function bindEvents() {
   });
   $("btnGoProducts").addEventListener("click", () => switchView("products"));
   $("btnNewFromTasks").addEventListener("click", () => switchView("create"));
+  $("sidebarProgressCard")?.addEventListener("click", () => {
+    const targetTab = $("sidebarProgressCard")?.dataset.targetTab;
+    if (targetTab) {
+      state.taskTab = targetTab;
+      state.taskTabUserPicked = true;
+    }
+    switchView("tasks");
+    renderTasksAndDone();
+  });
+
+  // 任务状态标签页切换（进行中 / 排队中 / 异常失败）
+  document.querySelectorAll(".task-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.taskTab = btn.dataset.taskTab || "running";
+      state.taskTabUserPicked = true;
+      renderTasksAndDone();
+    });
+  });
+  $("taskTabEmpty")?.addEventListener("click", (e) => {
+    const jumpBtn = e.target.closest(".task-empty-switch");
+    if (!jumpBtn) return;
+    state.taskTab = jumpBtn.dataset.jumpTab || "running";
+    state.taskTabUserPicked = true;
+    renderTasksAndDone();
+  });
 
   // 副机状态 & 复制地址
   $("btnProbeH3").addEventListener("click", () => probeH3(true));
@@ -496,9 +1908,207 @@ function bindEvents() {
     }
   });
 
-  // 昵称弹窗
+  // 填写前必看说明书弹窗
+  const openGuideModal = () => {
+    $("guideModal")?.classList.remove("hidden");
+  };
+  const closeGuideModal = () => {
+    $("guideModal")?.classList.add("hidden");
+  };
+  const setCreateMode = (mode) => {
+    state.mode = mode === "remix" ? "remix" : "swap";
+    document.querySelectorAll(".mode-card").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mode === state.mode);
+    });
+  };
+  const setAudioMode = (audioMode) => {
+    const valid = ["auto", "preserve_source", "product_sfx", "ai_generated"].includes(audioMode) ? audioMode : "auto";
+    state.audioMode = valid;
+    document.querySelectorAll(".audio-mode-card").forEach((b) => {
+      b.classList.toggle("active", b.dataset.audioMode === valid);
+    });
+    $("audioDedupeRow")?.classList.toggle("hidden", valid === "ai_generated");
+    syncCreateProductSfxBar();
+  };
+  $("btnOpenGuideTop")?.addEventListener("click", openGuideModal);
+  $("btnOpenGuideStep3")?.addEventListener("click", openGuideModal);
+  $("createGuideBanner")?.addEventListener("click", openGuideModal);
+  $("createGuideBanner")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      openGuideModal();
+    }
+  });
+  $("btnCloseGuideModal")?.addEventListener("click", closeGuideModal);
+  $("btnConfirmGuideModal")?.addEventListener("click", closeGuideModal);
+  $("guideModal")?.addEventListener("click", (e) => {
+    if (e.target === $("guideModal")) closeGuideModal();
+  });
+  document.querySelectorAll(".guide-tpl-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tplMode = btn.dataset.tplMode || "swap";
+      const tplNote = btn.dataset.tplNote || "";
+      setCreateMode(tplMode);
+      const noteEl = $("inpNote");
+      if (noteEl) {
+        noteEl.value = tplNote;
+        noteEl.focus();
+      }
+      closeGuideModal();
+      showToast(`已套用「${tplMode === "remix" ? "去重二创" : "纯换品"}」备注模板，可按需微调`);
+    });
+  });
+
+  // 管理员一键暂停 / 恢复接单开关
+  $("btnToggleIntake")?.addEventListener("click", async () => {
+    if (!isAdmin()) return;
+    const nextPaused = !Boolean(state.intake?.paused);
+    let reason = "";
+    if (nextPaused) {
+      const input = window.prompt(
+        "暂停前端新任务接单提示文案（留空使用默认提示）：",
+        state.intake?.reason || "当前排队任务较多，已临时暂停前端新任务接单；已有任务继续正常渲染，已完成成片可正常预览与下载。"
+      );
+      if (input === null) return;
+      reason = input.trim();
+    } else if (!window.confirm("确定恢复前端新任务接单吗？")) {
+      return;
+    }
+    try {
+      const res = await fetchJson("/api/remake/intake", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paused: nextPaused, reason }),
+      });
+      state.intake = { paused: Boolean(res.paused), reason: String(res.reason || "") };
+      syncIntakeUI();
+      showToast(state.intake.paused ? "已暂停前端新任务接单" : "已恢复前端新任务接单");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // 任务素材详情弹窗 & 全局 Esc 快捷关闭任意打开的弹窗
+  $("btnCloseJobDetail")?.addEventListener("click", closeJobDetailModal);
+  $("jobDetailModal")?.addEventListener("click", (e) => {
+    if (e.target === $("jobDetailModal")) closeJobDetailModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("guideModal")?.classList.contains("hidden")) {
+      closeGuideModal();
+    } else if (state.detailJobId) {
+      closeJobDetailModal();
+    } else if (!$("changelogModal")?.classList.contains("hidden")) {
+      closeChangelogModal();
+    } else if (!$("productModal")?.classList.contains("hidden")) {
+      closeProductModal();
+    } else if (!$("userModal")?.classList.contains("hidden")) {
+      $("userModal").classList.add("hidden");
+    } else if (!$("adminUserModal")?.classList.contains("hidden")) {
+      $("adminUserModal").classList.add("hidden");
+    }
+  });
+
+  // 版本与更新日志弹窗
+  $("btnShowChangelog")?.addEventListener("click", openChangelogModal);
+  $("btnAuthChangelog")?.addEventListener("click", openChangelogModal);
+  $("btnCloseChangelog")?.addEventListener("click", closeChangelogModal);
+  $("changelogModal")?.addEventListener("click", (e) => {
+    if (e.target === $("changelogModal")) closeChangelogModal();
+  });
+
+  // 员工登录 / 注册门禁表单
+  document.querySelectorAll(".auth-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setAuthTab(btn.dataset.authTab || "login"));
+  });
+  $("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("loginError");
+    errEl.classList.add("hidden");
+    const btn = $("btnDoLogin");
+    btn.disabled = true;
+    btn.textContent = "登录中...";
+    try {
+      const res = await fetchJson("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: $("inpLoginUser").value.trim(),
+          password: $("inpLoginPass").value,
+        }),
+      });
+      $("loginForm").reset();
+      await enterAuthenticatedWorkspace(res.user);
+      showToast(`欢迎回来，${res.user.display_name || res.user.username}`);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "登录工作台";
+    }
+  });
+  $("registerForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("registerError");
+    errEl.classList.add("hidden");
+    const pw1 = $("inpRegPass").value;
+    const pw2 = $("inpRegPass2").value;
+    if (pw1 !== pw2) {
+      errEl.textContent = "两次输入的密码不一致。";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    const btn = $("btnDoRegister");
+    btn.disabled = true;
+    btn.textContent = "注册中...";
+    try {
+      const res = await fetchJson("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: $("inpRegUser").value.trim(),
+          display_name: $("inpRegName").value.trim(),
+          password: pw1,
+        }),
+      });
+      $("registerForm").reset();
+      await enterAuthenticatedWorkspace(res.user);
+      showToast(
+        res.user.role === "admin"
+          ? `管理员账号「${res.user.display_name}」已创建并登录`
+          : `欢迎加入，${res.user.display_name}`
+      );
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "注册并进入工作台";
+    }
+  });
+
+  // 退出登录
+  $("btnLogout").addEventListener("click", async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    state.user = null;
+    clearWorkspaceMedia();
+    showAuthGate(true);
+    showToast("已退出登录");
+  });
+
+  // 个人账号设置弹窗（修改姓名 / 密码）
   $("btnEditUser").addEventListener("click", () => {
-    $("inpUserModalName").value = state.userName;
+    if (!state.user) return;
+    $("inpUserModalAccount").value = state.user.username || "";
+    $("inpUserModalName").value = state.user.display_name || "";
+    $("inpUserOldPass").value = "";
+    $("inpUserNewPass").value = "";
     $("userModal").classList.remove("hidden");
     $("inpUserModalName").focus();
   });
@@ -508,20 +2118,134 @@ function bindEvents() {
   $("userModal").addEventListener("click", (e) => {
     if (e.target === $("userModal")) closeUserModal();
   });
-  $("userModalForm").addEventListener("submit", (e) => {
+  $("userModalForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    state.userName = $("inpUserModalName").value.trim();
-    localStorage.setItem("remake_submitter", state.userName);
-    syncUserDisplay();
-    renderTasksAndDone();
-    closeUserModal();
-    showToast(state.userName ? `已设置昵称：${state.userName}` : "已清空昵称");
+    const saveBtn = $("btnSaveUserModal");
+    saveBtn.disabled = true;
+    try {
+      const res = await fetchJson("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          display_name: $("inpUserModalName").value.trim(),
+          old_password: $("inpUserOldPass").value,
+          new_password: $("inpUserNewPass").value,
+        }),
+      });
+      state.user = res.user;
+      syncUserDisplay();
+      closeUserModal();
+      showToast("个人账号设置已保存");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  });
+
+  // 管理员：新增与管理员工账号
+  const closeAdminUserModal = () => $("adminUserModal").classList.add("hidden");
+  $("btnAdminAddUser")?.addEventListener("click", () => {
+    $("adminUserForm").reset();
+    $("adminUserModal").classList.remove("hidden");
+    $("inpAdminNewUsername").focus();
+  });
+  $("btnCloseAdminUserModal")?.addEventListener("click", closeAdminUserModal);
+  $("btnCancelAdminUserModal")?.addEventListener("click", closeAdminUserModal);
+  $("adminUserModal")?.addEventListener("click", (e) => {
+    if (e.target === $("adminUserModal")) closeAdminUserModal();
+  });
+  $("adminUserForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("btnSaveAdminUser");
+    btn.disabled = true;
+    try {
+      await fetchJson("/api/auth/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: $("inpAdminNewUsername").value.trim(),
+          display_name: $("inpAdminNewDisplay").value.trim(),
+          password: $("inpAdminNewPass").value,
+          role: $("selAdminNewRole").value,
+        }),
+      });
+      closeAdminUserModal();
+      showToast("员工账号已创建");
+      await loadUsers();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $("usersTableWrap")?.addEventListener("click", async (e) => {
+    const resetBtn = e.target.closest(".btn-user-reset-pw");
+    if (resetBtn) {
+      const uid = resetBtn.dataset.uid;
+      const npw = window.prompt("请输入新的登录密码（至少 4 位）：");
+      if (npw === null) return;
+      try {
+        await fetchJson(`/api/auth/users/${encodeURIComponent(uid)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ new_password: npw }),
+        });
+        showToast("已重置该员工密码");
+        await loadUsers();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const roleBtn = e.target.closest(".btn-user-toggle-role");
+    if (roleBtn) {
+      const uid = roleBtn.dataset.uid;
+      const nextRole = roleBtn.dataset.role;
+      try {
+        await fetchJson(`/api/auth/users/${encodeURIComponent(uid)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: nextRole }),
+        });
+        showToast("角色权限已更新");
+        await loadUsers();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const actBtn = e.target.closest(".btn-user-toggle-active");
+    if (actBtn) {
+      const uid = actBtn.dataset.uid;
+      const nextActive = actBtn.dataset.active === "1";
+      if (!nextActive && !window.confirm("停用后该员工将立即下线且无法登录，确定停用？")) return;
+      try {
+        await fetchJson(`/api/auth/users/${encodeURIComponent(uid)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        showToast(nextActive ? "已重新启用账号" : "已停用该账号");
+        await loadUsers();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+  });
+
+  // 防止文件拖到上传区边缘时浏览器直接整页打开本地视频
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    if (!e.target.closest("#videoDropzone")) {
+      e.preventDefault();
+    }
   });
 
   // 新建复刻：视频上传
   const dz = $("videoDropzone");
   dz.addEventListener("click", (e) => {
-    if (e.target.closest("button") || e.target.tagName === "VIDEO") return;
+    if (e.target.closest("button") || e.target.tagName === "VIDEO" || e.target.tagName === "INPUT") return;
     $("inpVideo").click();
   });
   dz.addEventListener("dragover", (e) => {
@@ -537,6 +2261,7 @@ function bindEvents() {
   });
   $("inpVideo").addEventListener("change", (e) => {
     const f = e.target.files?.[0];
+    e.target.value = "";
     if (f) setVideoFile(f);
   });
   $("btnClearVideo").addEventListener("click", (e) => {
@@ -547,20 +2272,62 @@ function bindEvents() {
   // 临时产品上传
   $("inpTempProduct").addEventListener("change", (e) => {
     const f = e.target.files?.[0];
+    e.target.value = "";
     if (f) setTempProduct(f);
   });
 
   // 复刻方式选择
   document.querySelectorAll(".mode-card").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.mode = btn.dataset.mode || "swap";
-      document.querySelectorAll(".mode-card").forEach((b) => b.classList.toggle("active", b === btn));
+      setCreateMode(btn.dataset.mode || "swap");
     });
   });
 
-  // 提交复刻任务
+  // 音频处理方式选择 & 临时产品专属音效上传
+  document.querySelectorAll(".audio-mode-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setAudioMode(btn.dataset.audioMode || "auto");
+    });
+  });
+  $("btnPickTempSfx")?.addEventListener("click", () => $("inpTempProductSfx")?.click());
+  $("inpTempProductSfx")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    clearTempProductSfx();
+    state.tempProductSfxFile = f;
+    state.tempProductSfxUrl = URL.createObjectURL(f);
+    syncCreateProductSfxBar();
+  });
+  $("btnClearTempSfx")?.addEventListener("click", () => {
+    clearTempProductSfx();
+    syncCreateProductSfxBar();
+  });
+
+  // 新建页与产品库搜索/分类筛选
+  $("inpCreateProdSearch")?.addEventListener("input", (e) => {
+    state.createProdQuery = e.target.value;
+    renderCreateProducts();
+  });
+  $("inpSearchProducts")?.addEventListener("input", (e) => {
+    state.libProdQuery = e.target.value;
+    renderProductLibrary();
+  });
+  $("libraryCatChips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest(".cat-chip-btn");
+    if (!chip) return;
+    state.libProdCat = chip.dataset.cat || "";
+    renderProductLibrary();
+  });
+
+  // 提交复刻任务（支持实时上传进度百分比、自定义标题、临时产品同步入库）
   $("submitForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const latestIntake = await loadIntakeState();
+    if (latestIntake?.paused) {
+      showToast(latestIntake.reason || "当前已暂停接单，请稍后再试");
+      return;
+    }
     if (!state.videoFile) {
       showToast("请先上传参考视频");
       return;
@@ -571,50 +2338,227 @@ function bindEvents() {
     }
 
     const btn = $("btnSubmit");
+    const progWrap = $("uploadProgressWrap");
+    const progLabel = $("uploadProgressLabel");
+    const progPct = $("uploadProgressPct");
+    const progFill = $("uploadProgressFill");
+    const saveTempToLib = Boolean(state.tempProductFile && $("chkSaveTempProd")?.checked);
+
+    btn.dataset.uploading = "1";
     btn.disabled = true;
-    btn.textContent = "提交中...";
+    btn.textContent = "上传中 0%...";
+    progWrap?.classList.remove("hidden");
+    if (progLabel) progLabel.textContent = `正在上传参考视频 (${formatBytes(state.videoFile.size)})...`;
+    if (progPct) progPct.textContent = "0%";
+    if (progFill) progFill.style.width = "0%";
+
     try {
       const fd = new FormData();
       fd.append("reference_video", state.videoFile);
       if (state.tempProductFile) {
         fd.append("product_image", state.tempProductFile);
+        if (saveTempToLib) {
+          fd.append("save_to_library", "true");
+        }
       } else {
         fd.append("product_id", state.selectedProductId);
       }
       fd.append("mode", state.mode);
-      fd.append("submitter", state.userName.trim() || "同事");
+      fd.append("audio_mode", state.audioMode);
+      fd.append("audio_dedupe", $("chkAudioDedupe")?.checked ? "true" : "false");
+      if (state.tempProductSfxFile) {
+        fd.append("product_sfx", state.tempProductSfxFile);
+      }
+      fd.append("title", buildAutoJobTitle());
       fd.append("note", $("inpNote").value.trim());
 
-      await fetchJson("/api/remake/jobs", { method: "POST", body: fd });
+      await uploadJobWithProgress(fd, (pct) => {
+        if (progPct) progPct.textContent = `${pct}%`;
+        if (progFill) progFill.style.width = `${pct}%`;
+        if (pct >= 100) {
+          if (progLabel) progLabel.textContent = "上传完成，正在创建任务...";
+          btn.textContent = "创建任务中...";
+        } else {
+          btn.textContent = `上传中 ${pct}%...`;
+        }
+      });
+
       clearVideoFile();
       clearTempProduct();
+      clearTempProductSfx();
       $("inpNote").value = "";
-      renderCreateProducts();
+      if (saveTempToLib) {
+        await loadProducts();
+      } else {
+        renderCreateProducts();
+      }
       await loadJobs();
       switchView("tasks");
-      showToast("任务已提交，正在排队切镜");
+      showToast(saveTempToLib ? "任务已提交，且产品图已存入公司产品库" : "任务已提交，正在排队切镜");
     } catch (err) {
       showToast(`提交失败：${err.message}`);
     } finally {
-      btn.disabled = false;
-      btn.textContent = "提交制作";
+      delete btn.dataset.uploading;
+      progWrap?.classList.add("hidden");
+      syncIntakeUI();
     }
   });
 
-  // 成片库筛选与搜索
+  // 成片库筛选与搜索（管理员可切换全部员工 / 只看我的 / 指定员工）
   document.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.doneScope = btn.dataset.scope || "all";
-      if (state.doneScope === "mine" && !state.userName.trim()) {
-        showToast("请先在左下角设置你的名字");
+      if (state.doneScope === "mine") {
+        state.doneOwnerFilter = "";
+        if ($("selDoneOwner")) $("selDoneOwner").value = "";
       }
       document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      renderTasksAndDone();
+      renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
     });
+  });
+  $("selDoneOwner")?.addEventListener("change", (e) => {
+    state.doneOwnerFilter = e.target.value || "";
+    if (state.doneOwnerFilter) {
+      state.doneScope = "all";
+      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.scope === "all"));
+    }
+    renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
   });
   $("inpSearchDone").addEventListener("input", (e) => {
     state.searchQuery = e.target.value;
-    renderTasksAndDone();
+    renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+  });
+
+  // 任务区与成片区统一事件委托（避免每次轮询重复绑定监听器）
+  const handleJobActionClick = async (e) => {
+    const trackBtn = e.target.closest(".track-btn");
+    if (trackBtn) {
+      const jid = trackBtn.dataset.jid;
+      const track = trackBtn.dataset.track;
+      if (jid && track) {
+        state.previewTrack[jid] = track;
+        const job = state.jobs.find((x) => x.job_id === jid);
+        const card = trackBtn.closest(".done-card");
+        if (job && card) {
+          updateDoneCard(card, job, buildDoneCardViewModel(job));
+        }
+      }
+      return;
+    }
+
+    const analyzeBtn = e.target.closest(".btn-analyze");
+    if (analyzeBtn) {
+      const jid = analyzeBtn.dataset.jid;
+      analyzeBtn.disabled = true;
+      try {
+        await fetchJson(`/api/remake/jobs/${encodeURIComponent(jid)}/analyze`, { method: "POST" });
+        showToast("已唤起 Orca 智能体拉片写词");
+        await loadJobs();
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        analyzeBtn.disabled = false;
+      }
+      return;
+    }
+
+    const retryBtn = e.target.closest(".btn-retry");
+    if (retryBtn) {
+      const jid = retryBtn.dataset.jid;
+      try {
+        await fetchJson(`/api/remake/jobs/${encodeURIComponent(jid)}/retry`, { method: "POST" });
+        showToast("已重新排队");
+        await loadJobs();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest(".btn-del-job");
+    if (delBtn) {
+      const jid = delBtn.dataset.jid;
+      if (!window.confirm("确定删除这条任务记录？")) return;
+      try {
+        await fetchJson(`/api/remake/jobs/${encodeURIComponent(jid)}`, { method: "DELETE" });
+        showToast("已删除任务");
+        await loadJobs();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+
+    const detailBtn = e.target.closest(".btn-view-detail");
+    if (detailBtn) {
+      openJobDetailModal(detailBtn.dataset.jid);
+      return;
+    }
+
+    const activeRow = e.target.closest(".active-row");
+    if (activeRow && !e.target.closest("button, a")) {
+      openJobDetailModal(activeRow.dataset.jid);
+    }
+  };
+  $("activeList").addEventListener("click", handleJobActionClick);
+  $("doneGrid").addEventListener("click", handleJobActionClick);
+
+  // 成片库播放互斥（开始播放一条视频时自动暂停其他视频，避免多路声音叠加和解码卡顿）
+  $("doneGrid").addEventListener(
+    "play",
+    (e) => {
+      if (e.target.tagName !== "VIDEO") return;
+      $("doneGrid")
+        .querySelectorAll("video")
+        .forEach((v) => {
+          if (v !== e.target && !v.paused) v.pause();
+        });
+    },
+    true
+  );
+
+  // 成片库视频解码异常兜底（如 Windows 点击「原片」遇到 H.265/MOV）
+  const showDoneVideoFallback = (videoEl) => {
+    const card = videoEl.closest(".done-card");
+    const notice = card?.querySelector(".done-video-notice");
+    if (!card || !notice) return;
+    const jid = card.dataset.jid;
+    const job = state.jobs.find((x) => x.job_id === jid);
+    const track = state.previewTrack[jid] || (job?.output_subtitled_rel ? "sub" : "clean");
+    const src = card.dataset.videoSrc || "";
+    const dlHref = src ? `${src}${src.includes("?") ? "&" : "?"}download=1` : "";
+    const hint =
+      track === "ref"
+        ? "当前浏览器无法直接解码该原片（如 H.265/MOV）"
+        : "视频加载失败，请切换轨道或下载查看";
+    notice.innerHTML = `<span>${escapeHtml(hint)}</span>${dlHref ? `<a href="${escapeHtml(dlHref)}">下载该视频本地播放</a>` : ""}`;
+    notice.classList.remove("hidden");
+  };
+  $("doneGrid").addEventListener(
+    "error",
+    (e) => {
+      if (e.target.tagName === "VIDEO" && e.target.getAttribute("src")) {
+        showDoneVideoFallback(e.target);
+      }
+    },
+    true
+  );
+  $("doneGrid").addEventListener(
+    "loadedmetadata",
+    (e) => {
+      if (e.target.tagName === "VIDEO" && (e.target.videoWidth === 0 || e.target.videoHeight === 0)) {
+        showDoneVideoFallback(e.target);
+      }
+    },
+    true
+  );
+
+  // 页面切回前台时立即同步最新任务状态与公共产品库
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.user) {
+      loadJobs();
+      loadProducts();
+    }
   });
 
   // 产品库弹窗
@@ -627,19 +2571,43 @@ function bindEvents() {
   $("modalImgDrop").addEventListener("click", () => $("inpModalProdImg").click());
   $("inpModalProdImg").addEventListener("change", (e) => {
     const f = e.target.files?.[0];
+    e.target.value = "";
     if (!f) return;
     state.modalImageFile = f;
-    $("modalImgPreview").src = URL.createObjectURL(f);
+    revokeModalImageUrl();
+    state.modalImageUrl = URL.createObjectURL(f);
+    $("modalImgPreview").src = state.modalImageUrl;
     $("modalImgPreview").classList.remove("hidden");
     $("modalImgPlaceholder").classList.add("hidden");
     if (!$("inpModalProdName").value.trim()) {
       $("inpModalProdName").value = f.name.replace(/\.[^.]+$/, "");
     }
   });
+  $("btnPickModalSfx")?.addEventListener("click", () => $("inpModalProdSfx")?.click());
+  $("inpModalProdSfx")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    revokeModalSfxUrl();
+    state.modalSfxFile = f;
+    state.modalSfxUrl = URL.createObjectURL(f);
+    state.modalSfxRemoved = false;
+    if ($("inpModalSfxLabel") && !$("inpModalSfxLabel").value.trim()) {
+      $("inpModalSfxLabel").value = f.name.replace(/\.[^.]+$/, "");
+    }
+    syncModalSfxUi(state.products.find((x) => x.product_id === state.editingProductId) || null);
+  });
+  $("btnRemoveModalSfx")?.addEventListener("click", () => {
+    revokeModalSfxUrl();
+    state.modalSfxFile = null;
+    state.modalSfxRemoved = true;
+    syncModalSfxUi(null);
+  });
   $("productModalForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("inpModalProdName").value.trim();
     const category = $("inpModalProdCat").value.trim();
+    const sfxLabel = $("inpModalSfxLabel")?.value.trim() || "";
     if (!name) {
       showToast("请填写产品名称");
       return;
@@ -654,7 +2622,20 @@ function bindEvents() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name, category }),
         });
-        showToast("产品信息已更新");
+        if (state.modalSfxFile) {
+          const sfd = new FormData();
+          sfd.append("file", state.modalSfxFile);
+          sfd.append("label", sfxLabel);
+          await fetchJson(`/api/remake/products/${encodeURIComponent(state.editingProductId)}/sfx`, {
+            method: "POST",
+            body: sfd,
+          });
+        } else if (state.modalSfxRemoved && state.modalHasExistingSfx) {
+          await fetchJson(`/api/remake/products/${encodeURIComponent(state.editingProductId)}/sfx`, {
+            method: "DELETE",
+          });
+        }
+        showToast("产品信息与专属音效已更新");
       } else {
         if (!state.modalImageFile) {
           showToast("请先上传产品图片");
@@ -665,6 +2646,10 @@ function bindEvents() {
         fd.append("file", state.modalImageFile);
         fd.append("name", name);
         fd.append("category", category);
+        if (state.modalSfxFile) {
+          fd.append("sfx_file", state.modalSfxFile);
+          fd.append("sfx_label", sfxLabel);
+        }
         await fetchJson("/api/remake/products", { method: "POST", body: fd });
         showToast("已添加到产品库");
       }
@@ -679,12 +2664,53 @@ function bindEvents() {
 }
 
 async function init() {
-  syncUserDisplay();
+  syncVersionBadge();
   bindEvents();
-  await loadInfo();
-  probeH3(false);
-  await loadJobs();
-  setInterval(loadJobs, 4000);
+  let authRes = { authenticated: false, user: null, has_users: true, backendNeedsRestart: false };
+  try {
+    const [resp] = await Promise.all([
+      fetch("/api/auth/me", { cache: "no-store" }),
+      loadVersionInfo(),
+      loadIntakeState(),
+    ]);
+    if (resp.status === 404) {
+      authRes.backendNeedsRestart = true;
+    } else if (resp.ok) {
+      authRes = await resp.json();
+    }
+  } catch {
+    // fallback to login gate
+  }
+
+  if (authRes && authRes.authenticated && authRes.user) {
+    await enterAuthenticatedWorkspace(authRes.user);
+  } else {
+    showAuthGate(Boolean(authRes?.has_users));
+    if (authRes?.backendNeedsRestart) {
+      const banner = $("firstAdminBanner");
+      banner.innerHTML =
+        "检测到当前后端服务尚未重启，员工登录接口尚未生效。请重启 <code>uv run drama-studio serve --lan</code> 后刷新本页。";
+      banner.classList.remove("hidden");
+    }
+  }
+
+  setInterval(() => {
+    if (!document.hidden && state.user) {
+      loadJobs();
+    }
+  }, 4000);
+  // 每 15 秒静默同步一次前端接单开关状态
+  setInterval(() => {
+    if (!document.hidden) {
+      loadIntakeState();
+    }
+  }, 15000);
+  // 每 60 秒静默检查一次前端是否发布了新版本
+  setInterval(() => {
+    if (!document.hidden) {
+      loadVersionInfo();
+    }
+  }, 60000);
 }
 
 init();

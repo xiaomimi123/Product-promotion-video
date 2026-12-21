@@ -47,6 +47,69 @@ FISH_AUDIO_DEFAULT_MODEL_ID = os.getenv("FISH_AUDIO_DEFAULT_MODEL_ID", "")
 H3_API_BASE_URL = os.getenv("H3_API_BASE_URL", "").rstrip("/")
 H3_API_FALLBACK_URL = os.getenv("H3_API_FALLBACK_URL", "").rstrip("/")
 H3_API_KEY = os.getenv("H3_API_KEY", "")
+# 多机并发算力节点池（逗号分隔：名称|http://IP:8100/api/v1|API_KEY；留空时自动回退单节点配置）
+H3_WORKERS_RAW = os.getenv("H3_WORKERS", "").strip()
+
+
+def parse_h3_workers(raw: str | None = None) -> list[dict[str, str]]:
+    """解析多台 H3 算力节点配置，未配置 H3_WORKERS 时向下兼容单节点环境变量。"""
+    spec = (H3_WORKERS_RAW if raw is None else raw).strip()
+    nodes: list[dict[str, str]] = []
+    if spec:
+        entries = [part.strip() for part in spec.replace(";", ",").split(",") if part.strip()]
+        for idx, entry in enumerate(entries, start=1):
+            parts = [p.strip() for p in entry.split("|")]
+            if len(parts) == 1:
+                name, url, key = f"算力节点{idx}", parts[0], H3_API_KEY
+            elif len(parts) == 2:
+                name, url, key = parts[0] or f"算力节点{idx}", parts[1], H3_API_KEY
+            else:
+                name = parts[0] or f"算力节点{idx}"
+                url = parts[1]
+                key = parts[2] or H3_API_KEY
+            url = url.rstrip("/")
+            if not url:
+                continue
+            nodes.append(
+                {
+                    "node_id": f"node_{idx}",
+                    "name": name,
+                    "base_url": url,
+                    "fallback_url": "",
+                    "api_key": key,
+                }
+            )
+        if nodes:
+            return nodes
+
+    if H3_API_BASE_URL or H3_API_FALLBACK_URL:
+        return [
+            {
+                "node_id": "node_1",
+                "name": "主算力节点",
+                "base_url": H3_API_BASE_URL,
+                "fallback_url": H3_API_FALLBACK_URL,
+                "api_key": H3_API_KEY,
+            }
+        ]
+    return []
+
+# 局域网复刻工作台 · 第 2 步自动唤起本机 Orca 智能体拉片写词配置
+REMAKE_AUTO_AGENT_ENABLED = os.getenv("REMAKE_AUTO_AGENT_ENABLED", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+REMAKE_AGENT_ORCA_BIN = os.getenv("REMAKE_AGENT_ORCA_BIN", "").strip()
+REMAKE_AGENT_ID = os.getenv("REMAKE_AGENT_ID", "antigravity").strip() or "antigravity"
+REMAKE_AGENT_MODEL = os.getenv("REMAKE_AGENT_MODEL", "").strip()
+REMAKE_AGENT_EFFORT = os.getenv("REMAKE_AGENT_EFFORT", "").strip()
+REMAKE_AGENT_SURFACE = os.getenv("REMAKE_AGENT_SURFACE", "chat").strip()
+REMAKE_AGENT_WORKTREE = os.getenv("REMAKE_AGENT_WORKTREE", "").strip()
+REMAKE_AGENT_BOT_NAME = os.getenv("REMAKE_AGENT_BOT_NAME", "").strip()
+REMAKE_AGENT_TIMEOUT_SEC = int(os.getenv("REMAKE_AGENT_TIMEOUT_SEC", "1200"))
+REMAKE_AGENT_QUOTA_RETRY_SEC = int(os.getenv("REMAKE_AGENT_QUOTA_RETRY_SEC", "1800"))
 
 DEFAULT_CHINESE_FONT = "Hiragino Sans GB"
 
