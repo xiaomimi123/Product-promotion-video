@@ -1,6 +1,10 @@
 # Changelog
 
 ## 2026-12-21（接单 Bot 极速低耗优化 + 前端 v1.12.0 任务状态页拆分）
+- **接单 Bot 彻底根治历史窗口积压与重启误唤醒（方案 A：`--surface terminal` + 完单即销毁标签页）**：
+  - 将默认派单表面切换为 `REMAKE_AGENT_SURFACE=terminal`（`drama_studio/config.py`、`.env.example`、`.env`），派单时自动将完整省流指令写入任务目录 `agent_prompt.md` 并以无引号/无换行单行引导词投递终端，杜绝 Windows PowerShell 转义风险。
+  - `drama_studio/remake_agent.py` 新增 `is_orca_terminal_handle()`、`close_orca_agent_terminal()` 并让 `inspect_orca_agent_session()` 原生兼容 `orca terminal show`。
+  - `drama_studio/remake_store.py` 与 `drama_studio/remake_worker.py` 新增 `cleanup_finished_agent_terminals()`：任务无论提交 `plan.json` 入队、失败、无额度还是超时，后台常驻守护线程都会在 3 秒宽限期后自动执行 `orca terminal close --terminal <handle> --tab` 销毁该终端与标签页并将句柄标为 `closed:<handle>`，彻底实现 0 残留窗口、无需等待凌晨 03:00 清理、重启 Orca 永不误唤醒旧单。
 - **接单 Bot（`复刻接单员`）零降质 Token 瘦身优化（`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`、`.env`）**：
   - 派单指令与拉片简报内联精简 `RemakePlan` JSON 字段清单及 6 段 `Ref2VA` 提示词铁律，**显式禁止**接单 Bot 翻查 `SKILL.md` / `AGENTS.md` / 任何 `.py` 源码及扫仓命令，**显式禁止** `read_file` 整条 `reference.mp4` 和批量全读 `S*_start/mid/end.jpg`（默认仅看 `contact_sheet.jpg` + 产品图，特写模糊镜按需最多补看 1~2 张 `S*_mid.jpg`）。
   - 音频改为按需读取：`preserve_source` / `ai_generated` 模式不读 `reference_audio.wav`，仅 `auto` / `product_sfx` 听 1 次原片音频；干净产品图直接复用，不乱拉子智能体重复读图，将单任务 LLM 往返从 12~26 轮压缩至 3~4 轮。

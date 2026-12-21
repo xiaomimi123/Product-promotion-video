@@ -29,8 +29,10 @@ from drama_studio.h3_client import (
 )
 from drama_studio.models import ReferenceShot
 from drama_studio.remake_agent import (
+    close_orca_agent_terminal,
     get_auto_agent_status,
     inspect_orca_agent_session,
+    is_orca_terminal_handle,
     is_quota_error_text,
     trigger_orca_agent_for_job,
 )
@@ -43,6 +45,7 @@ from drama_studio.remake_store import (
     fail_stale_analyzing_jobs,
     get_remake_job,
     has_job_in_status,
+    list_finished_jobs_with_open_terminals,
     list_remake_jobs,
     load_remake_plan,
     mark_remake_job_failed,
@@ -1769,10 +1772,22 @@ def _mark_job_quota_failed(
     else:
         progress = "智能体额度不足（已快速中止，可点重试）"
         reason = f"Orca 智能体额度不足或触发限流，已提前释放队列（恢复额度后点重试即可）{detail_tail}"
+    next_sid = ""
+    try:
+        cur_job = get_remake_job(job_id)
+        cur_sid = str(cur_job.get("agent_session_id") or "").strip()
+        if is_orca_terminal_handle(cur_sid):
+            if close_orca_agent_terminal(cur_sid):
+                next_sid = f"closed:{cur_sid}"
+            else:
+                # 若本次关闭偶发失败，保留原句柄留给 cleanup_finished_agent_terminals 重试关闭，绝不泄漏标签页
+                next_sid = cur_sid
+    except Exception:
+        pass
     return update_remake_job(
         job_id,
         status="failed",
-        agent_session_id="",
+        agent_session_id=next_sid,
         progress_text=progress,
         error_text=reason,
     )
@@ -1941,8 +1956,44 @@ def check_analyzing_jobs_fast(
     return failed_count
 
 
+def cleanup_finished_agent_terminals(*, min_age_sec: float = 3.0) -> int:
+    """自动关闭已结束分析任务的 Orca 终端及其标签页，彻底消除历史窗口积压与重启误唤醒。"""
+    from datetime import datetime, timezone
+
+    candidates = list_finished_jobs_with_open_terminals(limit=50)
+    if not candidates:
+        return 0
+    now_dt = datetime.now(timezone.utc)
+    closed_count = 0
+    for job in candidates:
+        jid = job["job_id"]
+        sid = str(job.get("agent_session_id") or "").strip()
+        if not is_orca_terminal_handle(sid):
+            continue
+        if min_age_sec > 0:
+            try:
+                upd = datetime.fromisoformat(str(job["updated_at"]))
+                if upd.tzinfo is None:
+                    upd = upd.replace(tzinfo=timezone.utc)
+                if (now_dt - upd).total_seconds() < min_age_sec:
+                    continue
+            except ValueError:
+                pass
+        if close_orca_agent_terminal(sid):
+            update_remake_job(jid, agent_session_id=f"closed:{sid}")
+            closed_count += 1
+    return closed_count
+
+
 def dispatch_remake_agent_analysis(job_id: str) -> dict[str, Any]:
     """第 2 阶段：唤起本机 Orca 智能体（或专属 Bot）接单，自动完成读图拉片、去水印、写 plan.json 并入队渲染。"""
+    try:
+        prev = get_remake_job(job_id)
+        prev_sid = str(prev.get("agent_session_id") or "").strip()
+        if is_orca_terminal_handle(prev_sid):
+            close_orca_agent_terminal(prev_sid)
+    except Exception:
+        pass
     bot_label = f"Orca Bot「{config.REMAKE_AGENT_BOT_NAME}」" if config.REMAKE_AGENT_BOT_NAME else "本机 Orca 智能体"
     update_remake_job(
         job_id,
@@ -2109,6 +2160,10 @@ class RemakeWorkerManager:
                 except Exception:
                     pass
             fail_stale_analyzing_jobs(config.REMAKE_AGENT_TIMEOUT_SEC)
+            try:
+                cleanup_finished_agent_terminals()
+            except Exception:
+                pass
             agent_status = get_auto_agent_status()
             if (
                 agent_status["active"]

@@ -29,4 +29,5 @@
 - **避坑规则**：
   1. 自动化接单 Prompt 必须**自包含精简 Schema 与 CLI 命令**，并显式禁止翻源码、扫仓库、读整条 `reference.mp4` 及全量单帧图；
   2. 多模态输入按需极简：默认单轮并行读 `analysis_brief.md` + `plan_draft.json` + `contact_sheet.jpg` + 产品图，仅 `auto`/`product_sfx` 听 1 次音频，目标 3~4 轮完结；
-  3. 明确通过 `orca bot set` 与 `.env` 为后台自动化 Bot 锁定 `medium` 思考档位，避免继承默认 `high` 档。
+  3. 明确通过 `orca bot set` 与 `.env` 为后台自动化 Bot 锁定 `medium` 思考档位，避免继承默认 `high` 档；
+  4. **杜绝百个旧对话重启误唤醒**：`--surface chat` 会留下永久打开的 Bot 标签页（Orca 仅在凌晨 03:00 自动收起 >3 天对话，重启时可能向百个旧窗口群发 `Continue where you left off` 白烧 Token）；改用 `--surface terminal` 派单 + 任务完成后由后台守护自动 `orca terminal close --terminal <handle> --tab` 即时销毁标签页，彻底做到 0 历史窗口积压。

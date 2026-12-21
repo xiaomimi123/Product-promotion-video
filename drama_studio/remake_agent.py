@@ -274,6 +274,10 @@ _QUOTA_ERROR_PATTERNS = (
     "429",
     "insufficient_quota",
     "resource_exhausted",
+    "usage limit",
+    "limit reached",
+    "out of usage",
+    "exhausted",
     "billing",
     "credit",
     "额度",
@@ -373,13 +377,47 @@ def is_quota_error_text(text: str) -> bool:
     return _looks_like_quota_error(text)
 
 
+def is_orca_terminal_handle(session_id: str) -> bool:
+    """判断会话标识是否为 Orca 终端句柄（--surface terminal 派发，支持完单自动销毁标签页）。"""
+    return (session_id or "").strip().startswith("term_")
+
+
+def close_orca_agent_terminal(
+    handle: str,
+    *,
+    orca_bin: str | None = None,
+    timeout_sec: float = 12.0,
+) -> bool:
+    """关闭已完成的 Orca 终端会话及其整个标签页，彻底杜绝历史窗口积压与重启误唤醒。"""
+    tid = (handle or "").strip()
+    if not is_orca_terminal_handle(tid):
+        return False
+    exe = (orca_bin if orca_bin is not None else resolve_orca_bin()).strip()
+    if not exe:
+        return False
+    try:
+        proc = _run_orca_cli(
+            [exe, "terminal", "close", "--terminal", tid, "--tab", "--json"],
+            timeout_sec=timeout_sec,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    parsed = _parse_orca_json(proc.stdout or "")
+    if proc.returncode == 0 and parsed.get("ok") is not False:
+        return True
+    err_text = f"{proc.stdout or ''} {proc.stderr or ''}".lower()
+    if any(tok in err_text for tok in ("not_found", "not found", "no such", "unknown terminal", "already closed")):
+        return True
+    return False
+
+
 def inspect_orca_agent_session(
     session_id: str,
     *,
     orca_bin: str | None = None,
     timeout_sec: float = 12.0,
 ) -> dict[str, Any]:
-    """快速探测已派发 Orca 智能体会话状态，用于秒级识别无额度/提前退出而不干等 20 分钟超时。"""
+    """快速探测已派发 Orca 智能体会话状态（兼容 chat 与 terminal），用于秒级识别无额度/提前退出。"""
     sid = _normalize_orca_session_id(session_id)
     exe = (orca_bin if orca_bin is not None else resolve_orca_bin()).strip()
     if not sid or not exe:
@@ -389,6 +427,77 @@ def inspect_orca_agent_session(
             "is_finished": False,
             "is_quota_error": False,
             "summary": "",
+        }
+
+    # 终端句柄（term_...）走 `orca terminal show --terminal <handle> --json`
+    if is_orca_terminal_handle(sid):
+        try:
+            proc = _run_orca_cli(
+                [exe, "terminal", "show", "--terminal", sid, "--json"],
+                timeout_sec=timeout_sec,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return {
+                "reachable": False,
+                "state": "unknown",
+                "is_finished": False,
+                "is_quota_error": False,
+                "summary": "",
+            }
+        parsed = _parse_orca_json(proc.stdout or "")
+        if proc.returncode != 0 or parsed.get("ok") is False:
+            err_text = f"{proc.stdout or ''} {proc.stderr or ''}".lower()
+            if any(tok in err_text for tok in ("not_found", "not found", "no such", "unknown terminal")):
+                return {
+                    "reachable": True,
+                    "state": "closed",
+                    "is_finished": True,
+                    "is_quota_error": False,
+                    "summary": "终端会话已关闭",
+                }
+            return {
+                "reachable": False,
+                "state": "unknown",
+                "is_finished": False,
+                "is_quota_error": False,
+                "summary": "",
+            }
+
+        term = (parsed.get("result") or {}).get("terminal") or {}
+        connected = bool(term.get("connected", True))
+        orphaned = bool(term.get("orphaned", False))
+        preview = str(term.get("preview") or "").strip()
+        scan_text = preview
+
+        # terminal show 的 preview 仅保留末尾数行，容易被输入框底栏顶掉报错；额外读取 tail 末 15 行兜底捕获额度/启动异常
+        if connected and not orphaned and not _looks_like_quota_error(preview):
+            try:
+                rd = _run_orca_cli(
+                    [exe, "terminal", "read", "--terminal", sid, "--json"],
+                    timeout_sec=timeout_sec,
+                )
+                rd_parsed = _parse_orca_json(rd.stdout or "")
+                if rd.returncode == 0 and rd_parsed.get("ok") is not False:
+                    tail = ((rd_parsed.get("result") or {}).get("terminal") or {}).get("tail") or []
+                    if isinstance(tail, list) and tail:
+                        tail_lines = [str(line) for line in tail[-15:] if "agy '" not in str(line)]
+                        tail_joined = "\n".join(tail_lines).strip()
+                        if tail_joined:
+                            scan_text = f"{preview}\n{tail_joined}".strip()
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+
+        summary = re.sub(r"\s+", " ", scan_text).strip()[-180:] if scan_text else ""
+        is_quota = _looks_like_quota_error(scan_text)
+        fatal_start = "couldn't start" in scan_text.lower()
+        is_finished = (not connected) or orphaned or is_quota or fatal_start
+        state = "error" if (is_quota or fatal_start) else ("closed" if (not connected or orphaned) else "running")
+        return {
+            "reachable": True,
+            "state": state,
+            "is_finished": is_finished,
+            "is_quota_error": is_quota,
+            "summary": summary,
         }
 
     try:
@@ -491,6 +600,8 @@ def trigger_orca_agent_for_job(
     job = get_remake_job(job_id)
     root = remake_job_dir(job_id)
     prompt = build_remake_analysis_prompt(job, root)
+    prompt_file = root / "agent_prompt.md"
+    prompt_file.write_text(prompt, encoding="utf-8")
 
     chosen_bot = (bot_name if bot_name is not None else config.REMAKE_AGENT_BOT_NAME).strip()
     bot_target: dict[str, Any] | None = None
@@ -517,6 +628,23 @@ def trigger_orca_agent_for_job(
     chosen_model = (model if model is not None else config.REMAKE_AGENT_MODEL).strip()
     chosen_effort = (effort if effort is not None else config.REMAKE_AGENT_EFFORT).strip()
 
+    # terminal 模式下通过 PowerShell 传参给 CLI，改用无引号/无反引号的单行引导词指向 agent_prompt.md，避免转义与命令行长度截断
+    if chosen_surface == "terminal":
+        title_clean = re.sub(r'["`$\\\r\n]+', " ", (job.get("title") or "").strip() or "未命名任务").strip()
+        mode_short = "去重二创" if job.get("mode") == "remix" else "纯换品"
+        brief_path = (root / (job.get("analysis_brief_rel") or "analysis_brief.md")).resolve().as_posix()
+        draft_path = (root / "plan_draft.json").resolve().as_posix()
+        contact_path = (root / (job.get("contact_sheet_rel") or "contact_sheet.jpg")).resolve().as_posix()
+        product_path = (root / (job.get("product_image_rel") or "input/product.png")).resolve().as_posix()
+        cli_prompt = (
+            f"【复刻接单】{job_id} | {title_clean}（{mode_short}）"
+            f" 请在第1轮一次性并行 read_file 读取 "
+            f"{prompt_file.resolve().as_posix()} 、 {brief_path} 、 {draft_path} 、 {contact_path} 、 {product_path} "
+            f"（若任务指令要求听原片音频则同时读取），严格遵循任务指令自主完成写词与入队，严禁翻查项目源码或读取整条mp4，不要反问。"
+        )
+    else:
+        cli_prompt = prompt
+
     cmd: list[str] = [
         exe,
         "agent",
@@ -526,7 +654,7 @@ def trigger_orca_agent_for_job(
         "--worktree",
         chosen_worktree,
         "--prompt",
-        prompt,
+        cli_prompt,
         "--json",
     ]
     if chosen_surface in ("chat", "terminal"):

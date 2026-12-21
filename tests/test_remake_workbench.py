@@ -489,6 +489,7 @@ def test_auto_orca_agent_dispatch_and_timeout_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_run)
     monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_BOT_NAME", "")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_SURFACE", "chat")
     monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
     monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
     monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
@@ -1451,6 +1452,7 @@ def test_orca_bot_dispatch_mode_and_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
     monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_BOT_NAME", "复刻接单员")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_SURFACE", "chat")
     monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
 
     ref_mp4 = tmp_path / "ref_bot.mp4"
@@ -2264,6 +2266,197 @@ def test_remake_analysis_prompt_token_guardrails(tmp_path):
 
     p_auto = build_remake_analysis_prompt({**base_job, "audio_mode": "auto"}, root)
     assert "仅听这 1 次" in p_auto and "reference_audio.wav" in p_auto
+
+
+def test_terminal_surface_launch_inspect_and_auto_close(monkeypatch, tmp_path):
+    """验证方案 A：terminal 派单写入 agent_prompt.md、兼容 terminal show 快检，并在完单/失败后自动关闭标签页且幂等。"""
+    import subprocess
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_store import create_remake_job, get_remake_job, update_remake_job
+    from drama_studio.remake_worker import cleanup_finished_agent_terminals, dispatch_remake_agent_analysis
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_BOT_NAME", "")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_SURFACE", "terminal")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_MODEL", "gemini-4-neon")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_EFFORT", "medium")
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+
+    ref_mp4 = tmp_path / "ref.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod.png"
+    Image.new("RGB", (128, 128), (20, 120, 220)).save(prod_png)
+    job = create_remake_job(
+        reference_video_src=ref_mp4,
+        product_image_src=prod_png,
+        title="终端自动关闭测试",
+        submitter="小王",
+        mode="swap",
+    )
+    jid = job["job_id"]
+    preprocess_remake_job(jid)
+
+    calls: list[list[str]] = []
+
+    def fake_orca(cmd: list[str], timeout_sec: float):
+        calls.append(cmd)
+        if cmd[1:3] == ["agent", "launch"]:
+            assert "--surface" in cmd and cmd[cmd.index("--surface") + 1] == "terminal"
+            prompt_val = cmd[cmd.index("--prompt") + 1]
+            # terminal 引导词必须单行且不含反引号/引号，杜绝 PowerShell 转义坑
+            assert "\n" not in prompt_val
+            assert "`" not in prompt_val and '"' not in prompt_val
+            assert "agent_prompt.md" in prompt_val
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "outcome": {
+                                "kind": "terminal",
+                                "handle": "term_test_auto_close_01",
+                            }
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if cmd[1:3] == ["terminal", "show"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "terminal": {
+                                "handle": "term_test_auto_close_01",
+                                "connected": True,
+                                "orphaned": False,
+                                "preview": "Gemini Neon (Medium)\nGenerating...",
+                            }
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if cmd[1:3] == ["terminal", "read"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "terminal": {
+                                "handle": "term_test_auto_close_01",
+                                "tail": ["Gemini Neon (Medium)", "Generating..."],
+                            }
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if cmd[1:3] == ["terminal", "close"]:
+            assert "--terminal" in cmd and "term_test_auto_close_01" in cmd and "--tab" in cmd
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"close": {"closeMode": "tab"}}}),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+
+    # 1. 派单后应落盘 agent_prompt.md 并记录 term_ 句柄
+    dispatched = dispatch_remake_agent_analysis(jid)
+    assert dispatched["agent_session_id"] == "term_test_auto_close_01"
+    assert (remake_job_dir(jid) / "agent_prompt.md").exists()
+
+    # 2. analyzing 状态下 inspect 识别为运行中，且不会被误清理
+    info = remake_agent.inspect_orca_agent_session("term_test_auto_close_01")
+    assert info["reachable"] is True and info["is_finished"] is False and info["state"] == "running"
+    assert cleanup_finished_agent_terminals(min_age_sec=0) == 0
+
+    # 3. 完单进入 queued_render 后，自动关闭终端标签页并将句柄标为 closed:term_...（幂等不重复关）
+    update_remake_job(jid, status="queued_render")
+    assert cleanup_finished_agent_terminals(min_age_sec=0) == 1
+    after = get_remake_job(jid)
+    assert after["agent_session_id"] == "closed:term_test_auto_close_01"
+    assert cleanup_finished_agent_terminals(min_age_sec=0) == 0
+    close_calls = [c for c in calls if c[1:3] == ["terminal", "close"]]
+    assert len(close_calls) == 1
+
+    # 4. 模拟终端内遇到额度耗尽（仅出现在 terminal read tail 中，不在 6 行 preview 中）：快检应捕获并立刻关闭标签页
+    from drama_studio.remake_worker import check_analyzing_jobs_fast
+
+    update_remake_job(jid, status="analyzing", agent_session_id="term_quota_02")
+    quota_closed: list[str] = []
+
+    def fake_orca_quota(cmd: list[str], timeout_sec: float):
+        if cmd[1:3] == ["terminal", "show"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "terminal": {
+                                "handle": "term_quota_02",
+                                "connected": True,
+                                "orphaned": False,
+                                "preview": "────\n>\n────",
+                            }
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if cmd[1:3] == ["terminal", "read"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "terminal": {
+                                "handle": "term_quota_02",
+                                "tail": [
+                                    "Error: You have reached your usage limit for this model.",
+                                    "────",
+                                    ">",
+                                ],
+                            }
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if cmd[1:3] == ["terminal", "close"]:
+            quota_closed.append(cmd[cmd.index("--terminal") + 1])
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"close": {"closeMode": "tab"}}}),
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca_quota)
+    assert check_analyzing_jobs_fast(grace_sec=0) == 1
+    q_after = get_remake_job(jid)
+    assert q_after["status"] == "failed"
+    assert "额度不足" in q_after["error_text"]
+    assert q_after["agent_session_id"] == "closed:term_quota_02"
+    assert quota_closed == ["term_quota_02"]
+
+
 
 
 

@@ -1147,6 +1147,23 @@ def fail_stale_analyzing_jobs(timeout_sec: int) -> int:
     return len(expired_ids)
 
 
+def list_finished_jobs_with_open_terminals(limit: int = 50) -> list[dict[str, Any]]:
+    """列出已结束分析（非 analyzing）但仍挂载未关闭 Orca 终端句柄（term_*）的任务。"""
+    init_remake_db()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM remake_jobs
+            WHERE status != 'analyzing'
+              AND agent_session_id LIKE 'term_%'
+            ORDER BY updated_at ASC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
 def mark_remake_job_failed(job_id: str, reason: str) -> dict[str, Any]:
     """显式将任务标为失败（供后台智能体上报无法自动修复的素材异常）。"""
     clean_reason = (reason or "").strip() or "智能体分析失败"

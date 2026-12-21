@@ -30,7 +30,12 @@ from drama_studio.h3_client import (
     probe_h3_cluster,
 )
 from drama_studio.models import RenderSettings, Shot
-from drama_studio.remake_agent import RemakeAgentError, get_auto_agent_status
+from drama_studio.remake_agent import (
+    RemakeAgentError,
+    close_orca_agent_terminal,
+    get_auto_agent_status,
+    is_orca_terminal_handle,
+)
 from drama_studio.remake_store import (
     RemakePlan,
     authenticate_user,
@@ -868,6 +873,9 @@ def api_remake_retry_job(
     try:
         job = get_remake_job(job_id)
         _assert_job_access(job, user)
+        prev_sid = str(job.get("agent_session_id") or "").strip()
+        if is_orca_terminal_handle(prev_sid):
+            close_orca_agent_terminal(prev_sid)
         updated = retry_remake_job(job_id)
         worker_manager.trigger()
         return updated
@@ -885,6 +893,9 @@ def api_remake_delete_job(
     try:
         job = get_remake_job(job_id)
         _assert_job_access(job, user)
+        prev_sid = str(job.get("agent_session_id") or "").strip()
+        if is_orca_terminal_handle(prev_sid):
+            close_orca_agent_terminal(prev_sid)
         delete_remake_job(job_id)
         return {"ok": True, "job_id": job_id}
     except FileNotFoundError as exc:
