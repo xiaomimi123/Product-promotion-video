@@ -488,6 +488,7 @@ def test_auto_orca_agent_dispatch_and_timeout_recovery(monkeypatch, tmp_path):
 
     monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_run)
     monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "launch")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_BOT_NAME", "")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_SURFACE", "chat")
     monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
@@ -593,6 +594,7 @@ def test_auto_orca_agent_dispatch_and_timeout_recovery(monkeypatch, tmp_path):
     finally:
         worker_manager.start = orig_start  # type: ignore[method-assign]
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
         if job_id is not None:
             try:
                 delete_remake_job(job_id)
@@ -668,6 +670,7 @@ def test_remake_preview_video_transcodes_to_browser_h264(monkeypatch, tmp_path):
     finally:
         worker_manager.start = orig_start  # type: ignore[method-assign]
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
 
 
 def test_frontend_version_consistency():
@@ -816,6 +819,7 @@ def test_employee_auth_and_strict_job_isolation(monkeypatch, tmp_path):
     finally:
         worker_manager.start = orig_start  # type: ignore[method-assign]
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
 
 
 def test_dual_node_parallel_render_and_failover(monkeypatch, tmp_path):
@@ -1451,6 +1455,7 @@ def test_orca_bot_dispatch_mode_and_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
     monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
     monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "launch")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_BOT_NAME", "复刻接单员")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_SURFACE", "chat")
     monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
@@ -1840,6 +1845,7 @@ def test_source_audio_preservation_dedupe_and_agent_listening(monkeypatch, tmp_p
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
 
 
+
 def test_product_signature_sfx_library_and_beat_synced_overlay(monkeypatch, tmp_path):
     """验证产品库专属音效绑定/自动抽音/预览/删除、提单自动继承与按节拍融入 product_sfx 合成。"""
     from drama_studio import config as ds_config
@@ -1978,6 +1984,7 @@ def test_product_signature_sfx_library_and_beat_synced_overlay(monkeypatch, tmp_
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
 
 
+
 def test_remake_intake_pause_and_resume(monkeypatch, tmp_path):
     """验证管理员暂停/恢复前端接单开关：暂停时拒绝新单(503)，不影响查看任务和产品库；普通员工无权改开关(403)。"""
     from drama_studio import config as ds_config
@@ -2044,6 +2051,7 @@ def test_remake_intake_pause_and_resume(monkeypatch, tmp_path):
     finally:
         worker_manager.start = orig_start  # type: ignore[method-assign]
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
 
 
 def test_dual_gpu_prefetch_race_and_mid_pipeline_rejoin(monkeypatch, tmp_path):
@@ -2277,6 +2285,7 @@ def test_terminal_surface_launch_inspect_and_auto_close(monkeypatch, tmp_path):
     from drama_studio.remake_worker import cleanup_finished_agent_terminals, dispatch_remake_agent_analysis
 
     monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "launch")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_BOT_NAME", "")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_SURFACE", "terminal")
     monkeypatch.setattr(ds_config, "REMAKE_AGENT_MODEL", "gemini-4-neon")
@@ -2455,6 +2464,1111 @@ def test_terminal_surface_launch_inspect_and_auto_close(monkeypatch, tmp_path):
     assert "额度不足" in q_after["error_text"]
     assert q_after["agent_session_id"] == "closed:term_quota_02"
     assert quota_closed == ["term_quota_02"]
+
+
+def test_managed_worker_dispatch_coordinator_reuse_and_auto_release(monkeypatch, tmp_path):
+    """验证默认方案 A（受管 Worker）：协调器复用与自愈、spec-file 派单、完单优雅 release 与超时 worker-stop 兜底。"""
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_store import create_remake_job, get_remake_job, remake_job_dir, update_remake_job
+    from drama_studio.remake_worker import cleanup_finished_agent_terminals, dispatch_remake_agent_analysis
+
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE", raising=False)
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "worker")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_COORDINATOR_HANDLE", "")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_RUN_ID", "")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_MODEL", "gemini-helium")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_EFFORT", "medium")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_COOLDOWN_SEC", 0.0)
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_BOT_NAME", "复刻接单员")
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+    remake_agent.reset_worker_start_cooldown()
+
+    status = remake_agent.get_auto_agent_status()
+    assert status["dispatch_mode"] == "worker"
+    assert status["surface"] == "worker"
+
+    ref_mp4 = tmp_path / "ref_w.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_w.png"
+    Image.new("RGB", (128, 128), (60, 130, 210)).save(prod_png)
+    j1 = create_remake_job(ref_mp4, prod_png, title="受管Worker单1", submitter="小王", mode="swap")["job_id"]
+    j2 = create_remake_job(ref_mp4, prod_png, title="受管Worker单2", submitter="小王", mode="swap")["job_id"]
+    j3 = create_remake_job(ref_mp4, prod_png, title="受管Worker单3", submitter="小王", mode="swap")["job_id"]
+    for jid in (j1, j2, j3):
+        preprocess_remake_job(jid)
+
+    state = {
+        "coord_seq": 0,
+        "run_seq": 0,
+        "dispatch_seq": 0,
+        "alive_terms": [],
+        "fail_first_start_stale": False,
+        "release_settled": {"ctx_w_01": True, "ctx_w_02": False},
+    }
+    calls: list[list[str]] = []
+
+    def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+        calls.append(list(cmd))
+        sub = cmd[1:3]
+        if sub == ["terminal", "list"]:
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"terminals": list(state["alive_terms"])}}),
+                stderr="",
+            )
+        if sub == ["terminal", "create"]:
+            state["coord_seq"] += 1
+            h = f"term_coord_{state['coord_seq']:02d}"
+            state["alive_terms"].append(
+                {
+                    "handle": h,
+                    "title": remake_agent.COORDINATOR_TERMINAL_TITLE,
+                    "connected": True,
+                    "orphaned": False,
+                }
+            )
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"terminal": {"handle": h}}}),
+                stderr="",
+            )
+        if sub == ["orchestration", "run-create"]:
+            state["run_seq"] += 1
+            rid = f"run_remake_{state['run_seq']:02d}"
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"runId": rid}}),
+                stderr="",
+            )
+        if sub == ["orchestration", "worker-start"]:
+            assert "--spec-file" in cmd
+            assert "--keep-open" not in cmd
+            assert "--model" in cmd and cmd[cmd.index("--model") + 1] == "gemini-helium"
+            assert "--effort" in cmd and cmd[cmd.index("--effort") + 1] == "medium"
+            if state["fail_first_start_stale"]:
+                state["fail_first_start_stale"] = False
+                return sp.CompletedProcess(
+                    cmd,
+                    1,
+                    stdout=json.dumps(
+                        {
+                            "ok": False,
+                            "error": {"code": "no_active_sender_terminal", "message": "stale handle"},
+                        }
+                    ),
+                    stderr="",
+                )
+            state["dispatch_seq"] += 1
+            did = f"ctx_w_{state['dispatch_seq']:02d}"
+            tid = f"task_w_{state['dispatch_seq']:02d}"
+            rid = cmd[cmd.index("--run") + 1] if "--run" in cmd else "run_auto"
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "dispatchId": did,
+                            "taskId": tid,
+                            "runId": rid,
+                            "state": "ready",
+                            "mode": "structured",
+                            "terminal": f"structworker_{state['dispatch_seq']:02d}",
+                            "workspace": "wt::tk-remake",
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if sub == ["orchestration", "worker-release"]:
+            did = cmd[cmd.index("--dispatch") + 1]
+            if state["release_settled"].get(did, True):
+                return sp.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps(
+                        {"ok": True, "result": {"dispatchId": did, "state": "released", "processAction": "closed_agent_terminal"}}
+                    ),
+                    stderr="",
+                )
+            return sp.CompletedProcess(
+                cmd,
+                1,
+                stdout=json.dumps({"ok": False, "error": {"code": "dispatch_not_settled", "message": "still active"}}),
+                stderr="",
+            )
+        if sub == ["orchestration", "worker-stop"]:
+            did = cmd[cmd.index("--dispatch") + 1]
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {"ok": True, "result": {"dispatchId": did, "state": "stopped", "processAction": "closed_agent_terminal"}}
+                ),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+
+    # 1. 第 1 单：无存活协调器时自动创建 1 个协调器终端 + Run，并以 spec-file 启动受管 Worker
+    d1 = dispatch_remake_agent_analysis(j1)
+    assert d1["status"] == "analyzing"
+    assert d1["agent_session_id"] == "ctx_w_01"
+    assert "受管 Worker" in d1["progress_text"]
+    prompt_1 = (remake_job_dir(j1) / "agent_prompt.md").read_text(encoding="utf-8")
+    assert "worker_done" in prompt_1
+    dispatch_1 = json.loads((remake_job_dir(j1) / "agent_dispatch.json").read_text(encoding="utf-8"))
+    assert dispatch_1["dispatch_mode"] == "worker"
+    assert dispatch_1["dispatch_id"] == "ctx_w_01"
+    assert dispatch_1["task_id"] == "task_w_01"
+    assert dispatch_1["run_id"] == "run_remake_01"
+    assert dispatch_1["coordinator_handle"] == "term_coord_01"
+    assert dispatch_1["terminal"] == "structworker_01"
+    assert dispatch_1["worker_model"] == "gemini-helium"
+    assert dispatch_1["worker_effort"] == "medium"
+    assert state["coord_seq"] == 1
+
+    # 2. 第 2 单：复用已存活协调器终端与 Run，绝不重复创建终端
+    d2 = dispatch_remake_agent_analysis(j2)
+    assert d2["agent_session_id"] == "ctx_w_02"
+    assert state["coord_seq"] == 1
+    assert state["run_seq"] == 1
+
+    # 3. 第 3 单：模拟协调器刚被外部关闭，worker-start 自动重建协调器并重试成功
+    state["fail_first_start_stale"] = True
+    d3 = dispatch_remake_agent_analysis(j3)
+    assert d3["agent_session_id"] == "ctx_w_03"
+    assert state["coord_seq"] == 2
+    assert state["run_seq"] == 2
+
+    # 4. 完单回收：j1 已 settled -> worker-release 秒关并标 closed:ctx_w_01（幂等）
+    update_remake_job(j1, status="queued_render")
+    assert cleanup_finished_agent_terminals(worker_force_stop_sec=20.0) == 1
+    assert get_remake_job(j1)["agent_session_id"] == "closed:ctx_w_01"
+    assert cleanup_finished_agent_terminals(worker_force_stop_sec=20.0) == 0
+
+    # 5. 完单但忘记发 worker_done：j2 宽限期内只试 worker-release 不强杀，满宽限期自动 worker-stop 兜底关窗
+    update_remake_job(j2, status="queued_render")
+    assert cleanup_finished_agent_terminals(worker_force_stop_sec=60.0) == 0
+    assert get_remake_job(j2)["agent_session_id"] == "ctx_w_02"
+    assert cleanup_finished_agent_terminals(worker_force_stop_sec=0.0) == 1
+    assert get_remake_job(j2)["agent_session_id"] == "closed:ctx_w_02"
+    stop_calls = [c for c in calls if c[1:3] == ["orchestration", "worker-stop"]]
+    assert len(stop_calls) == 1 and "ctx_w_02" in stop_calls[0]
+
+
+def test_managed_worker_fast_check_quota_timeout_and_external_release(monkeypatch, tmp_path):
+    """验证受管 Worker 快检（运行中/额度耗尽/异常退出）、超时秒关以及外部 CLI 释放不自杀保护。"""
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_store import (
+        _connect,
+        create_remake_job,
+        fail_stale_analyzing_jobs,
+        get_remake_job,
+        remake_job_dir,
+        update_remake_job,
+    )
+    from drama_studio.remake_worker import check_analyzing_jobs_fast, cleanup_finished_agent_terminals
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+
+    ref_mp4 = tmp_path / "ref_w2.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_w2.png"
+    Image.new("RGB", (64, 64), (100, 180, 90)).save(prod_png)
+
+    j_live = create_remake_job(ref_mp4, prod_png, title="运行中Worker", submitter="测试", mode="swap")["job_id"]
+    j_quota = create_remake_job(ref_mp4, prod_png, title="额度耗尽Worker", submitter="测试", mode="swap")["job_id"]
+    j_timeout = create_remake_job(ref_mp4, prod_png, title="超时Worker", submitter="测试", mode="swap")["job_id"]
+    j_ext = create_remake_job(ref_mp4, prod_png, title="外部提交Worker", submitter="测试", mode="swap")["job_id"]
+
+    update_remake_job(j_live, status="analyzing", agent_session_id="ctx_live_01")
+    update_remake_job(j_quota, status="analyzing", agent_session_id="ctx_quota_02")
+    update_remake_job(j_timeout, status="analyzing", agent_session_id="ctx_timeout_03")
+    update_remake_job(j_ext, status="queued_render", agent_session_id="ctx_ext_04")
+    (remake_job_dir(j_ext) / "agent_dispatch.json").write_text(
+        json.dumps({"dispatch_id": "ctx_ext_04", "terminal": "structworker_ext_04"}),
+        encoding="utf-8",
+    )
+
+    stopped_or_released: list[tuple[str, str]] = []
+
+    def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+        sub = cmd[1:3]
+        did = cmd[cmd.index("--dispatch") + 1]
+        if sub == ["orchestration", "worker-show"]:
+            if did == "ctx_live_01":
+                payload = {
+                    "ok": True,
+                    "result": {
+                        "dispatchId": did,
+                        "state": "ready",
+                        "stage": "input_accepted",
+                        "liveness": "live",
+                        "activity": "working",
+                        "terminalState": "active",
+                    },
+                }
+            elif did == "ctx_quota_02":
+                payload = {
+                    "ok": True,
+                    "result": {
+                        "dispatchId": did,
+                        "state": "ready",
+                        "stage": "input_accepted",
+                        "liveness": "live",
+                        "activity": "idle",
+                        "terminalState": "active",
+                    },
+                }
+            else:
+                payload = {"ok": True, "result": {"dispatchId": did, "state": "ready", "terminalState": "active"}}
+            return sp.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+        if sub == ["orchestration", "worker-read"]:
+            payload = {
+                "ok": True,
+                "result": {
+                    "dispatchId": did,
+                    "source": "transcript",
+                    "transcript": {
+                        "messages": [
+                            {
+                                "role": "assistant",
+                                "blocks": [{"type": "text", "text": "HTTP 429 quota exceeded: usage limit reached"}],
+                            }
+                        ]
+                    },
+                },
+            }
+            return sp.CompletedProcess(cmd, 0, stdout=json.dumps(payload), stderr="")
+        if sub == ["orchestration", "worker-release"]:
+            stopped_or_released.append(("release", did))
+            return sp.CompletedProcess(
+                cmd,
+                1,
+                stdout=json.dumps({"ok": False, "error": {"code": "dispatch_not_settled", "message": "not settled"}}),
+                stderr="",
+            )
+        if sub == ["orchestration", "worker-stop"]:
+            stopped_or_released.append(("stop", did))
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"dispatchId": did, "state": "stopped"}}),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+
+    # 1. 快检：ctx_live_01 保持 analyzing；ctx_quota_02 命中 transcript 额度错误立刻失败并 worker-stop 关窗
+    assert check_analyzing_jobs_fast(grace_sec=0.0, terminal_hits={}) == 1
+    assert get_remake_job(j_live)["status"] == "analyzing"
+    q_row = get_remake_job(j_quota)
+    assert q_row["status"] == "failed"
+    assert "额度不足" in q_row["error_text"]
+    assert q_row["agent_session_id"] == "closed:ctx_quota_02"
+    assert ("stop", "ctx_quota_02") in stopped_or_released
+
+    # 2. 超时失败：fail_stale_analyzing_jobs 后 cleanup_finished_agent_terminals 立刻强关（不等宽限期）
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE remake_jobs SET updated_at = '2020-01-01T00:00:00+00:00' WHERE job_id = ?",
+            (j_timeout,),
+        )
+        conn.commit()
+    assert fail_stale_analyzing_jobs(60) == 1
+    assert cleanup_finished_agent_terminals(worker_force_stop_sec=999.0) == 1
+    assert get_remake_job(j_timeout)["agent_session_id"] == "closed:ctx_timeout_03"
+    assert ("stop", "ctx_timeout_03") in stopped_or_released
+
+    # 3. 外部 CLI 释放护栏：Worker 本人进程执行时不自杀，外部进程执行时立刻释放关窗
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "structworker_ext_04")
+    assert remake_agent.release_worker_for_job_if_external(j_ext) is False
+    assert get_remake_job(j_ext)["agent_session_id"] == "ctx_ext_04"
+
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE", raising=False)
+    assert remake_agent.release_worker_for_job_if_external(j_ext) is True
+    assert get_remake_job(j_ext)["agent_session_id"] == "closed:ctx_ext_04"
+    assert ("stop", "ctx_ext_04") in stopped_or_released
+
+
+def test_managed_worker_model_and_effort_config_variants(monkeypatch, tmp_path):
+    """验证 REMAKE_AGENT_WORKER_MODEL / EFFORT 默认值、自定义值及留空回退行为。"""
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_store import create_remake_job, remake_job_dir
+
+    # 默认配置检查（未在环境变量覆盖时应为 gemini-helium + medium）
+    assert ds_config.REMAKE_AGENT_WORKER_MODEL == "gemini-helium"
+    assert ds_config.REMAKE_AGENT_WORKER_EFFORT == "medium"
+
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE", raising=False)
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "worker")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_COORDINATOR_HANDLE", "term_coord_fixed")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_RUN_ID", "run_fixed")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_COOLDOWN_SEC", 0.0)
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+    remake_agent.reset_worker_start_cooldown()
+
+    ref_mp4 = tmp_path / "ref_m.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_m.png"
+    Image.new("RGB", (64, 64), (80, 120, 200)).save(prod_png)
+
+    captured_cmds: list[list[str]] = []
+    seq = {"n": 0}
+
+    def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+        captured_cmds.append(list(cmd))
+        seq["n"] += 1
+        return sp.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps(
+                {
+                    "ok": True,
+                    "result": {
+                        "dispatchId": f"ctx_m_{seq['n']:02d}",
+                        "taskId": f"task_m_{seq['n']:02d}",
+                        "runId": "run_fixed",
+                        "state": "ready",
+                        "mode": "structured",
+                        "terminal": f"structworker_m_{seq['n']:02d}",
+                        "workspace": "wt::tk-remake",
+                    },
+                }
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+
+    def _run_case(cfg_model: str, cfg_effort: str, title: str):
+        monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_MODEL", cfg_model)
+        monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_EFFORT", cfg_effort)
+        jid = create_remake_job(ref_mp4, prod_png, title=title, submitter="测试", mode="swap")["job_id"]
+        preprocess_remake_job(jid)
+        captured_cmds.clear()
+        rec = remake_agent.trigger_orca_agent_for_job(jid)
+        disk = json.loads((remake_job_dir(jid) / "agent_dispatch.json").read_text(encoding="utf-8"))
+        assert len(captured_cmds) == 1
+        return captured_cmds[0], rec, disk
+
+    # 1. 默认：gemini-helium + medium
+    cmd1, rec1, disk1 = _run_case("gemini-helium", "medium", "默认模型档位")
+    assert "--model" in cmd1 and cmd1[cmd1.index("--model") + 1] == "gemini-helium"
+    assert "--effort" in cmd1 and cmd1[cmd1.index("--effort") + 1] == "medium"
+    assert rec1["worker_model"] == "gemini-helium" and rec1["worker_effort"] == "medium"
+    assert disk1["worker_model"] == "gemini-helium" and disk1["worker_effort"] == "medium"
+
+    # 2. 自定义模型 + 档位
+    cmd2, rec2, disk2 = _run_case("claude-sonnet-5-5", "low", "自定义模型档位")
+    assert "--model" in cmd2 and cmd2[cmd2.index("--model") + 1] == "claude-sonnet-5-5"
+    assert "--effort" in cmd2 and cmd2[cmd2.index("--effort") + 1] == "low"
+    assert rec2["worker_model"] == "claude-sonnet-5-5" and rec2["worker_effort"] == "low"
+    assert disk2["worker_model"] == "claude-sonnet-5-5" and disk2["worker_effort"] == "low"
+
+    # 3. 仅指定模型、档位留空 -> 仅传 --model，不传 --effort
+    cmd3, rec3, disk3 = _run_case("gemini-4-carbon", "", "仅自定义模型")
+    assert "--model" in cmd3 and cmd3[cmd3.index("--model") + 1] == "gemini-4-carbon"
+    assert "--effort" not in cmd3
+    assert rec3["worker_model"] == "gemini-4-carbon" and rec3["worker_effort"] == ""
+    assert disk3["worker_model"] == "gemini-4-carbon" and disk3["worker_effort"] == ""
+
+    # 4. 模型留空（即使档位非空或同为空）-> 回退 Orca 默认，不传 --model 与 --effort
+    cmd4, rec4, disk4 = _run_case("", "medium", "留空回退默认")
+    assert "--model" not in cmd4 and "--effort" not in cmd4
+    assert rec4["worker_model"] == "" and rec4["worker_effort"] == ""
+    assert disk4["worker_model"] == "" and disk4["worker_effort"] == ""
+
+    cmd5, rec5, disk5 = _run_case("", "", "全留空回退默认")
+    assert "--model" not in cmd5 and "--effort" not in cmd5
+    assert rec5["worker_model"] == "" and rec5["worker_effort"] == ""
+    assert disk5["worker_model"] == "" and disk5["worker_effort"] == ""
+
+
+def test_remake_video_duration_limit(monkeypatch, tmp_path):
+    """验证上传参考视频 30 秒上限拦截：超长视频在创建任务与兼容预览接口均返回 400，30 秒内正常放行。"""
+    from drama_studio import config as ds_config
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_MAX_VIDEO_DURATION_SEC", 30.0)
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+
+    short_mp4 = tmp_path / "short_4s.mp4"
+    _make_demo_clip(short_mp4, "#1e3a8a", 360, 640, 4.0, 12)
+    long_mp4 = tmp_path / "long_34s.mp4"
+    _make_demo_clip(long_mp4, "#b45309", 360, 640, 34.0, 12)
+    prod_png = tmp_path / "prod.png"
+    Image.new("RGB", (128, 128), (40, 120, 220)).save(prod_png)
+
+    try:
+        with TestClient(app) as client:
+            _register_and_login(client, "dur_tester", "pass1234", "时长测试员")
+
+            r_info = client.get("/api/remake/info")
+            assert r_info.status_code == 200
+            assert r_info.json()["max_video_duration_sec"] == 30
+
+            # 1. 34 秒视频在 /api/remake/jobs 应被 400 拦截
+            with long_mp4.open("rb") as vf, prod_png.open("rb") as pf:
+                r_long = client.post(
+                    "/api/remake/jobs",
+                    files={
+                        "reference_video": ("long_34s.mp4", vf, "video/mp4"),
+                        "product_image": ("prod.png", pf, "image/png"),
+                    },
+                    data={"mode": "swap"},
+                )
+            assert r_long.status_code == 400
+            assert "30 秒" in r_long.json()["detail"]
+
+            # 2. 34 秒视频在 /api/remake/preview-video 也应被 400 拦截
+            with long_mp4.open("rb") as vf:
+                r_prev = client.post(
+                    "/api/remake/preview-video",
+                    files={"file": ("long_34s.mp4", vf, "video/mp4")},
+                )
+            assert r_prev.status_code == 400
+            assert "30 秒" in r_prev.json()["detail"]
+
+            # 3. 4 秒视频正常放行
+            with short_mp4.open("rb") as vf, prod_png.open("rb") as pf:
+                r_ok = client.post(
+                    "/api/remake/jobs",
+                    files={
+                        "reference_video": ("short_4s.mp4", vf, "video/mp4"),
+                        "product_image": ("prod.png", pf, "image/png"),
+                    },
+                    data={"mode": "swap"},
+                )
+            assert r_ok.status_code == 200, r_ok.text
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
+
+def test_product_size_spec_and_rgba_normalization(monkeypatch, tmp_path):
+    """验证产品库尺寸锚点全链路透传（产品库 -> 建单 -> brief -> Prompt）及 RGBA 透明底自动标准化为浅灰 RGB 居中图。"""
+    from drama_studio import config as ds_config
+    from drama_studio.remake_agent import build_remake_analysis_prompt
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+
+    ref_mp4 = tmp_path / "ref_size.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    # 构造一张带透明底的 RGBA 产品图
+    rgba_png = tmp_path / "saucer_rgba.png"
+    im = Image.new("RGBA", (400, 400), (0, 0, 0, 0))
+    for x in range(80, 320):
+        for y in range(80, 320):
+            im.putpixel((x, y), (220, 40, 40, 255))
+    im.save(rgba_png)
+
+    size_text = "直径约 15cm（拍扁约 22cm），成年人单手可握"
+    try:
+        with TestClient(app) as client:
+            _register_and_login(client, "size_admin", "pass1234", "尺寸管理员")
+
+            # 1. 添加产品到产品库并写入 size_spec
+            with rgba_png.open("rb") as pf:
+                r_add = client.post(
+                    "/api/remake/products",
+                    files={"file": ("saucer_rgba.png", pf, "image/png")},
+                    data={"name": "红色单品飞碟球", "category": "宠物玩具", "size_spec": size_text},
+                )
+            assert r_add.status_code == 200, r_add.text
+            prod = r_add.json()
+            assert prod["size_spec"] == size_text
+            pid = prod["product_id"]
+
+            # 2. 更新产品尺寸
+            new_size = "直径约 16cm（拍扁约 23cm），成年人单手刚好按住"
+            r_patch = client.patch(
+                f"/api/remake/products/{pid}",
+                json={"size_spec": new_size},
+            )
+            assert r_patch.status_code == 200
+            assert r_patch.json()["size_spec"] == new_size
+
+            # 3. 选该产品建单 -> 自动继承 size_spec，且 assets/product_clean.png 转为 1024x1024 RGB 浅灰底居中图
+            with ref_mp4.open("rb") as vf:
+                r_job = client.post(
+                    "/api/remake/jobs",
+                    files={"reference_video": ("ref_size.mp4", vf, "video/mp4")},
+                    data={"product_id": pid, "mode": "remix"},
+                )
+            assert r_job.status_code == 200, r_job.text
+            job = r_job.json()
+            assert job["product_size_spec"] == new_size
+
+            jid = job["job_id"]
+            pre = preprocess_remake_job(jid)
+            root = remake_job_dir(jid)
+
+            clean_img_path = root / "assets" / "product_clean.png"
+            assert clean_img_path.exists()
+            with Image.open(clean_img_path) as clean_im:
+                assert clean_im.mode == "RGB"
+                assert clean_im.size == (1024, 1024)
+                # 边角像素应为统一浅灰棚拍底 (244, 244, 244)，中心为红色产品
+                assert clean_im.getpixel((10, 10)) == (244, 244, 244)
+                assert clean_im.getpixel((512, 512))[0] > 180
+
+            brief = (root / "analysis_brief.md").read_text(encoding="utf-8")
+            assert new_size in brief
+
+            prompt = build_remake_analysis_prompt(pre, root)
+            assert new_size in prompt
+            assert "strictly match the exact physical scale" in prompt
+            assert "替换宠物/主角体型必须与原片同量级" in prompt
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
+
+def test_feedback_qa_lifecycle_and_role_isolation(monkeypatch, tmp_path):
+    """验证问题反馈全链路：员工隔离提交 -> 自动生成成片对比拼图取证包 -> 专属质检受管 Worker 派单 -> 回写诊断报告 -> 自动关窗 -> 角色视图分层与统计。"""
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent, remake_qa
+    from drama_studio.remake_store import (
+        get_remake_feedback,
+        save_feedback_diagnosis,
+        update_remake_job,
+    )
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_QA_AGENT_ENABLED", True)
+    monkeypatch.setattr(ds_config, "REMAKE_QA_WORKER_MODEL", "gemini-helium")
+    monkeypatch.setattr(ds_config, "REMAKE_QA_WORKER_EFFORT", "medium")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_COORDINATOR_HANDLE", "term_qa_coord")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_RUN_ID", "run_qa_fixed")
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+    monkeypatch.setattr(remake_qa, "resolve_orca_bin", lambda: "orca.exe")
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+
+    ref_mp4 = tmp_path / "ref_fb.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_fb.png"
+    Image.new("RGB", (128, 128), (220, 60, 60)).save(prod_png)
+    gen_shot = tmp_path / "gen_s01.mp4"
+    _make_demo_clip(gen_shot, "#15803d", 360, 640, 2.0, 12)
+
+    orca_calls: list[list[str]] = []
+
+    def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+        orca_calls.append(list(cmd))
+        if cmd[1:3] == ["orchestration", "worker-start"]:
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "dispatchId": "ctx_qa_test_01",
+                            "taskId": "task_qa_01",
+                            "runId": "run_qa_fixed",
+                            "state": "ready",
+                            "mode": "structured",
+                            "terminal": "structworker_qa_01",
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if cmd[1:3] == ["orchestration", "worker-release"]:
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"outcome": "released"}}),
+                stderr="",
+            )
+        return sp.CompletedProcess(cmd, 0, stdout=json.dumps({"ok": True, "result": {}}), stderr="")
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+    monkeypatch.setattr(remake_qa, "_run_orca_cli", fake_orca)
+
+    try:
+        with TestClient(app) as admin_client, TestClient(app) as emp_client, TestClient(app) as emp2_client:
+            # 1. 注册管理员与两名普通员工
+            _register_and_login(admin_client, "qa_admin", "pass1234", "管理员")
+            _register_and_login(emp_client, "qa_emp1", "pass1234", "员工甲")
+            _register_and_login(emp2_client, "qa_emp2", "pass1234", "员工乙")
+
+            # 2. 员工甲提交一个作品并模拟已完成（附 generated_shots/S01.mp4）
+            with ref_mp4.open("rb") as vf, prod_png.open("rb") as pf:
+                r_job = emp_client.post(
+                    "/api/remake/jobs",
+                    files={
+                        "reference_video": ("ref_fb.mp4", vf, "video/mp4"),
+                        "product_image": ("prod_fb.png", pf, "image/png"),
+                    },
+                    data={"mode": "remix", "note": "换成公园草坪、再换成大海、再换迷你博美、画面加中文字幕"},
+                )
+            assert r_job.status_code == 200
+            jid = r_job.json()["job_id"]
+            preprocess_remake_job(jid)
+            root = remake_job_dir(jid)
+            (root / "generated_shots" / "S01.mp4").write_bytes(gen_shot.read_bytes())
+            update_remake_job(jid, status="done", output_clean_rel="generated_shots/S01.mp4")
+
+            # 3. 员工乙无权反馈员工甲的作品（403）
+            r_forbid = emp2_client.post(
+                "/api/remake/feedbacks",
+                json={"job_id": jid, "issue_tags": ["产品忽大忽小 / 比例失真"], "user_description": "越权测试"},
+            )
+            assert r_forbid.status_code == 403
+
+            # 4. 员工甲正常提交反馈
+            r_fb = emp_client.post(
+                "/api/remake/feedbacks",
+                json={
+                    "job_id": jid,
+                    "issue_tags": ["产品忽大忽小 / 比例失真", "宠物/背景不统一或未按备注换"],
+                    "affected_shots": "S01",
+                    "user_description": "球一会儿变大一会儿变小，背景也没统一",
+                },
+            )
+            assert r_fb.status_code == 200, r_fb.text
+            fid = r_fb.json()["feedback_id"]
+            assert r_fb.json()["status"] == "queued_qa"
+
+            # 5. 后台派发成片质检员 -> 自动生成 output_contact_sheet.jpg + qa_brief.md + qa_prompt.md + worker-start
+            dispatched = remake_qa.dispatch_next_queued_feedback()
+            assert dispatched is not None
+            assert dispatched["status"] == "investigating"
+            assert dispatched["qa_session_id"] == "ctx_qa_test_01"
+            assert (root / "feedback" / fid / "output_contact_sheet.jpg").exists()
+            assert (root / "feedback" / fid / "qa_brief.md").exists()
+            prompt_txt = (root / "feedback" / fid / "qa_prompt.md").read_text(encoding="utf-8")
+            assert "user_note_overload" in prompt_txt and "remake-feedback-report" in prompt_txt
+            start_cmds = [c for c in orca_calls if c[1:3] == ["orchestration", "worker-start"]]
+            assert len(start_cmds) == 1
+            assert "gemini-helium" in start_cmds[0] and "medium" in start_cmds[0]
+
+            # 6. 质检员回写诊断报告 -> 自动标记 resolved，后台自动 release 关窗
+            saved = save_feedback_diagnosis(
+                fid,
+                category="user_note_overload",
+                is_user_prompt_issue=True,
+                summary="提单备注同时写了公园和大海两个冲突背景，且要求跨体型换迷你博美，导致模型比例与场景漂移。",
+                evidence="note 共 26 字含冲突场景与画中加字禁区；plan.json S01 已按备注尝试融合导致画面失衡。",
+                advice="下次备注只保留 1 个核心背景（如仅写「公园草坪」），宠物与原片体型保持一致，不要要求画中加中文字幕。",
+                confidence="high",
+            )
+            assert saved["status"] == "resolved"
+            assert saved["is_user_prompt_issue"] is True
+            assert saved["needs_code_fix"] is False
+
+            closed_n = remake_qa.cleanup_finished_qa_sessions(min_age_sec=0)
+            assert closed_n == 1
+            assert get_remake_feedback(fid)["qa_session_id"] == "closed:ctx_qa_test_01"
+
+            # 7. 验证角色视图分层（选项 2A）：普通员工不暴露原始 evidence_detail / qa_session_id；管理员完整可见 + 统计准确
+            r_emp_list = emp_client.get("/api/remake/feedbacks")
+            assert r_emp_list.status_code == 200
+            emp_items = r_emp_list.json()["items"]
+            assert len(emp_items) == 1
+            assert emp_items[0]["diagnosis_summary"]
+            assert emp_items[0]["actionable_advice"]
+            assert emp_items[0]["evidence_detail"] == ""
+            assert emp_items[0]["qa_session_id"] == ""
+
+            r_emp2_list = emp2_client.get("/api/remake/feedbacks")
+            assert r_emp2_list.status_code == 200 and len(r_emp2_list.json()["items"]) == 0
+
+            r_adm_list = admin_client.get("/api/remake/feedbacks?category=user_note_overload")
+            assert r_adm_list.status_code == 200
+            adm_data = r_adm_list.json()
+            assert len(adm_data["items"]) == 1
+            assert "plan.json S01" in adm_data["items"][0]["evidence_detail"]
+            assert adm_data["stats"]["by_category"]["user_note_overload"] == 1
+            assert adm_data["stats"]["user_prompt_issue_count"] == 1
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
+
+
+
+def test_managed_worker_start_self_heal_release_and_retry_success(monkeypatch, tmp_path):
+    """验证 worker-start 报 lost track of its models / start_failed 并带残余 dispatchId 时，自动释放红点窗并退避重试成功。"""
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_store import create_remake_job
+
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE", raising=False)
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "worker")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_COORDINATOR_HANDLE", "term_coord_heal")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_RUN_ID", "run_heal")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_RETRIES", 2)
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_RETRY_DELAY_SEC", 4.0)
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_COOLDOWN_SEC", 0.0)
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+    remake_agent.reset_worker_start_cooldown()
+
+    ref_mp4 = tmp_path / "ref_heal.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_heal.png"
+    Image.new("RGB", (64, 64), (70, 140, 210)).save(prod_png)
+    jid = create_remake_job(ref_mp4, prod_png, title="自愈重试单", submitter="测试", mode="swap")["job_id"]
+    preprocess_remake_job(jid)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(remake_agent.time, "sleep", lambda sec: sleeps.append(float(sec)))
+
+    attempts = {"start": 0}
+    released: list[tuple[str, str]] = []
+
+    def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+        sub = cmd[1:3]
+        if sub == ["orchestration", "worker-start"]:
+            attempts["start"] += 1
+            if attempts["start"] == 1:
+                # 第 1 次：JSON residualResources + lost track of its models
+                return sp.CompletedProcess(
+                    cmd,
+                    1,
+                    stdout=json.dumps(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "start_failed",
+                                "message": "Antigravity lost track of its models. Send your message again to restart it.",
+                                "residualResources": {"dispatchId": "ctx_residual_01"},
+                            },
+                        }
+                    ),
+                    stderr="",
+                )
+            if attempts["start"] == 2:
+                # 第 2 次：纯文本中带 dispatchId=ctx_residual_02 + Antigravity couldn't start
+                return sp.CompletedProcess(
+                    cmd,
+                    1,
+                    stdout="",
+                    stderr="start_failed: Antigravity couldn't start. Send your message to try again. dispatchId=ctx_residual_02",
+                )
+            # 第 3 次：成功
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "dispatchId": "ctx_ok_03",
+                            "taskId": "task_ok_03",
+                            "runId": "run_heal",
+                            "state": "ready",
+                            "mode": "structured",
+                            "terminal": "structworker_ok_03",
+                            "workspace": "wt::tk-remake",
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if sub == ["orchestration", "worker-release"]:
+            did = cmd[cmd.index("--dispatch") + 1]
+            released.append(("release", did))
+            if did == "ctx_residual_02":
+                # 模拟第 2 个残余窗 release 报未 settled，验证自动兜底 worker-stop
+                return sp.CompletedProcess(
+                    cmd,
+                    1,
+                    stdout=json.dumps({"ok": False, "error": {"code": "dispatch_not_settled", "message": "busy"}}),
+                    stderr="",
+                )
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"dispatchId": did, "state": "released"}}),
+                stderr="",
+            )
+        if sub == ["orchestration", "worker-stop"]:
+            did = cmd[cmd.index("--dispatch") + 1]
+            released.append(("stop", did))
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"dispatchId": did, "state": "stopped"}}),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+
+    rec = remake_agent.trigger_orca_agent_for_job(jid)
+    assert rec["dispatch_id"] == "ctx_ok_03"
+    assert attempts["start"] == 3
+    assert sleeps == [4.0, 8.0]
+    assert released == [
+        ("release", "ctx_residual_01"),
+        ("release", "ctx_residual_02"),
+        ("stop", "ctx_residual_02"),
+    ]
+
+
+def test_managed_worker_start_retries_exhausted_releases_all_residuals(monkeypatch, tmp_path):
+    """验证瞬态启动失败重试耗尽时每次残余 dispatchId 均被释放且报错清晰，且明确额度错误不盲目重试。"""
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_store import create_remake_job
+
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE", raising=False)
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "worker")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_COORDINATOR_HANDLE", "term_coord_exhaust")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_RUN_ID", "run_exhaust")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_RETRIES", 2)
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_RETRY_DELAY_SEC", 4.0)
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_COOLDOWN_SEC", 0.0)
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+    remake_agent.reset_worker_start_cooldown()
+
+    ref_mp4 = tmp_path / "ref_ex.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_ex.png"
+    Image.new("RGB", (64, 64), (160, 80, 90)).save(prod_png)
+    jid = create_remake_job(ref_mp4, prod_png, title="重试耗尽单", submitter="测试", mode="swap")["job_id"]
+    preprocess_remake_job(jid)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(remake_agent.time, "sleep", lambda sec: sleeps.append(float(sec)))
+
+    state = {"n": 0, "quota_mode": False}
+    released: list[str] = []
+
+    def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+        sub = cmd[1:3]
+        if sub == ["orchestration", "worker-start"]:
+            state["n"] += 1
+            did = f"ctx_fail_{state['n']:02d}"
+            if state["quota_mode"]:
+                return sp.CompletedProcess(
+                    cmd,
+                    1,
+                    stdout=json.dumps(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "start_failed",
+                                "message": f"HTTP 429 quota exceeded dispatchId={did}",
+                            },
+                        }
+                    ),
+                    stderr="",
+                )
+            return sp.CompletedProcess(
+                cmd,
+                1,
+                stdout=json.dumps(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "dispatch_input",
+                            "message": f"Antigravity lost track of its models (dispatchId={did})",
+                        },
+                    }
+                ),
+                stderr="",
+            )
+        if sub == ["orchestration", "worker-release"]:
+            did = cmd[cmd.index("--dispatch") + 1]
+            released.append(did)
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"ok": True, "result": {"dispatchId": did, "state": "released"}}),
+                stderr="",
+            )
+        raise AssertionError(f"unexpected cmd: {cmd}")
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+
+    # 1. 瞬态失败连败 3 次：每次残余窗口全部释放，退避 4s / 8s，报错包含重试次数与释放计数
+    with pytest.raises(remake_agent.RemakeAgentError) as exc_info:
+        remake_agent.trigger_orca_agent_for_job(jid)
+    msg = str(exc_info.value)
+    assert "已重试 2 次，共 3 次尝试" in msg
+    assert "已释放 3 个残余窗口" in msg
+    assert "lost track of its models" in msg
+    assert state["n"] == 3
+    assert sleeps == [4.0, 8.0]
+    assert released == ["ctx_fail_01", "ctx_fail_02", "ctx_fail_03"]
+
+    # 2. 明确 quota 429 错误：仍释放残余窗，但不做无意义短退避重试
+    state["n"] = 0
+    state["quota_mode"] = True
+    sleeps.clear()
+    released.clear()
+    with pytest.raises(remake_agent.RemakeAgentError) as q_exc:
+        remake_agent.trigger_orca_agent_for_job(jid)
+    assert "429" in str(q_exc.value)
+    assert state["n"] == 1
+    assert sleeps == []
+    assert released == ["ctx_fail_01"]
+
+
+def test_managed_worker_cooldown_and_max_concurrent_limit(monkeypatch, tmp_path):
+    """验证受管 Worker 启动错峰冷却（默认 4s）与第 2 阶段并发上限（默认 1，可调大至 2）生效。"""
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_store import create_remake_job, get_remake_job
+    from drama_studio.remake_worker import dispatch_next_waiting_analysis_job
+
+    # 校验默认配置符合预期
+    assert ds_config.REMAKE_AGENT_WORKER_MAX_CONCURRENT == 1
+    assert ds_config.REMAKE_AGENT_WORKER_START_COOLDOWN_SEC == 4.0
+    assert ds_config.REMAKE_AGENT_WORKER_START_RETRIES == 2
+    assert ds_config.REMAKE_AGENT_WORKER_RETRY_DELAY_SEC == 4.0
+
+    monkeypatch.delenv("ORCA_TERMINAL_HANDLE", raising=False)
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AUTO_AGENT_ENABLED", True)
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_DISPATCH_MODE", "worker")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_COORDINATOR_HANDLE", "term_coord_conc")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_RUN_ID", "run_conc")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_COOLDOWN_SEC", 4.0)
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_MAX_CONCURRENT", 1)
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+    remake_agent.reset_worker_start_cooldown()
+
+    ref_mp4 = tmp_path / "ref_conc.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_conc.png"
+    Image.new("RGB", (64, 64), (40, 180, 120)).save(prod_png)
+
+    j1 = create_remake_job(ref_mp4, prod_png, title="并发单1", submitter="测试", mode="swap")["job_id"]
+    j2 = create_remake_job(ref_mp4, prod_png, title="并发单2", submitter="测试", mode="swap")["job_id"]
+    j3 = create_remake_job(ref_mp4, prod_png, title="并发单3", submitter="测试", mode="swap")["job_id"]
+    for jid in (j1, j2, j3):
+        preprocess_remake_job(jid)
+
+    clock = {"t": 100.0}
+    sleeps: list[float] = []
+
+    def fake_monotonic() -> float:
+        return clock["t"]
+
+    def fake_sleep(sec: float) -> None:
+        sleeps.append(round(float(sec), 3))
+        clock["t"] += float(sec)
+
+    monkeypatch.setattr(remake_agent.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(remake_agent.time, "sleep", fake_sleep)
+
+    seq = {"n": 0}
+    start_times: list[float] = []
+
+    def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+        assert cmd[1:3] == ["orchestration", "worker-start"]
+        seq["n"] += 1
+        start_times.append(clock["t"])
+        return sp.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps(
+                {
+                    "ok": True,
+                    "result": {
+                        "dispatchId": f"ctx_conc_{seq['n']:02d}",
+                        "taskId": f"task_conc_{seq['n']:02d}",
+                        "runId": "run_conc",
+                        "state": "ready",
+                        "mode": "structured",
+                        "terminal": f"structworker_conc_{seq['n']:02d}",
+                        "workspace": "wt::tk-remake",
+                    },
+                }
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+
+    # 1. 默认上限为 1：第 1 单成功派发，第 2 次调度被并发上限拦住
+    r1 = dispatch_next_waiting_analysis_job()
+    assert r1 is not None and r1["job_id"] == j1 and r1["status"] == "analyzing"
+    assert dispatch_next_waiting_analysis_job() is None
+    assert get_remake_job(j2)["status"] == "waiting_analysis"
+    assert sleeps == []
+
+    # 2. 将并发上限调至 2，且时间仅过了 1.2s：第 2 单放行并补足剩余 2.8s 冷却，第 3 单仍被上限 2 拦住
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_MAX_CONCURRENT", 2)
+    clock["t"] += 1.2
+    r2 = dispatch_next_waiting_analysis_job()
+    assert r2 is not None and r2["job_id"] == j2 and r2["status"] == "analyzing"
+    assert sleeps == [2.8]
+    assert round(start_times[1] - start_times[0], 3) == 4.0
+
+    # 已达并发上限 2，第 3 单继续排队
+    assert dispatch_next_waiting_analysis_job() is None
+    assert get_remake_job(j3)["status"] == "waiting_analysis"
+
+
 
 
 

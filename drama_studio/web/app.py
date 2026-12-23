@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from drama_studio import config as ds_config
 from drama_studio.analyzer import ingest_reference_video
 from drama_studio.config import BGM_DIR, PORT, SFX_DIR, ensure_base_dirs
 from drama_studio.demo import create_demo_project
@@ -32,28 +33,39 @@ from drama_studio.h3_client import (
 from drama_studio.models import RenderSettings, Shot
 from drama_studio.remake_agent import (
     RemakeAgentError,
-    close_orca_agent_terminal,
+    close_orca_agent_session,
     get_auto_agent_status,
-    is_orca_terminal_handle,
+    is_closable_orca_session,
+)
+from drama_studio.remake_qa import (
+    dispatch_qa_for_feedback,
+    get_qa_agent_status,
 )
 from drama_studio.remake_store import (
+    FEEDBACK_CATEGORY_LABELS,
     RemakePlan,
     authenticate_user,
     clear_product_sfx,
     count_users,
     create_product,
+    create_remake_feedback,
     create_remake_job,
     create_session,
     delete_product,
+    delete_remake_feedback,
     delete_remake_job,
     delete_session,
     enrich_jobs_queue_eta,
+    get_feedback_stats,
     get_lan_ip,
+    get_product,
+    get_remake_feedback,
     get_remake_job,
     get_user_by_session,
     init_remake_db,
     list_product_presets,
     list_products,
+    list_remake_feedbacks,
     list_remake_jobs,
     list_users,
     register_user,
@@ -61,6 +73,7 @@ from drama_studio.remake_store import (
     resolve_product_image,
     resolve_product_preset,
     resolve_product_sfx,
+    retry_remake_feedback,
     retry_remake_job,
     save_remake_plan,
     set_product_sfx,
@@ -79,6 +92,7 @@ from drama_studio.storage import (
     list_library_audio,
     list_projects,
     load_project,
+    probe_media,
     project_dir,
     save_project,
     upsert_asset,
@@ -466,6 +480,7 @@ def api_admin_update_user(
 class UpdateProductReq(BaseModel):
     name: str | None = None
     category: str | None = None
+    size_spec: str | None = None
 
 
 class IntakeStateReq(BaseModel):
@@ -505,12 +520,14 @@ def api_remake_info(request: Request) -> dict[str, Any]:
     return {
         "lan_url": f"http://{lan_ip}:{port}" if user is not None else "",
         "frontend_version": ver_info.get("version", "0.0.0"),
+        "max_video_duration_sec": int(max(0, round(ds_config.REMAKE_MAX_VIDEO_DURATION_SEC))),
         "intake": _load_intake_state(),
         "authenticated": user is not None,
         "has_users": count_users() > 0,
         "user": user,
         "h3_configured": h3.is_configured(),
         "auto_agent": safe_agent,
+        "qa_agent": get_qa_agent_status() if user is not None else {"enabled": False, "active": False},
         "products": list_products() if user is not None else [],
         "product_presets": list_product_presets() if user is not None else [],
     }
@@ -526,6 +543,7 @@ async def api_create_product(
     file: UploadFile = File(...),
     name: str = Form(...),
     category: str = Form(""),
+    size_spec: str = Form(""),
     sfx_file: UploadFile | None = File(None),
     sfx_label: str = Form(""),
     _user: dict[str, Any] = Depends(_require_user),
@@ -543,6 +561,7 @@ async def api_create_product(
             category=category,
             sfx_src=tmp_sfx,
             sfx_label=sfx_label,
+            size_spec=size_spec,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -601,7 +620,12 @@ def api_update_product(
     _user: dict[str, Any] = Depends(_require_user),
 ) -> dict[str, Any]:
     try:
-        return update_product(product_id, name=req.name, category=req.category)
+        return update_product(
+            product_id,
+            name=req.name,
+            category=req.category,
+            size_spec=req.size_spec,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -672,6 +696,28 @@ def api_remake_get_job(
     return job
 
 
+def _validate_reference_video_duration(video_path: Path) -> float:
+    """校验上传参考视频的真实时长（ffprobe），超过配置上限（默认 30 秒，含 0.5 秒容器封装容差）时直接拦截。"""
+    limit_sec = float(ds_config.REMAKE_MAX_VIDEO_DURATION_SEC)
+    if limit_sec <= 0:
+        return 0.0
+    try:
+        meta = probe_media(video_path)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="无法识别上传的视频文件，请确认文件未损坏且为常见视频格式（MP4 / MOV）。",
+        ) from exc
+    dur = float(meta.get("duration_sec") or 0.0)
+    if dur > limit_sec + 0.5:
+        limit_label = int(limit_sec) if limit_sec.is_integer() else round(limit_sec, 1)
+        raise HTTPException(
+            status_code=400,
+            detail=f"参考视频时长为 {dur:.1f} 秒，超过 {limit_label} 秒限制，请先裁剪至 {limit_label} 秒以内再上传。",
+        )
+    return dur
+
+
 @app.post("/api/remake/preview-video")
 async def api_remake_preview_video(
     file: UploadFile = File(...),
@@ -689,6 +735,7 @@ async def api_remake_preview_video(
         import os
 
         os.close(fd)
+        await asyncio.to_thread(_validate_reference_video_duration, tmp_in)
 
         def _transcode() -> bytes:
             cmd = [
@@ -729,6 +776,8 @@ async def api_remake_preview_video(
 
         data = await asyncio.to_thread(_transcode)
         return Response(content=data, media_type="video/mp4")
+    except HTTPException:
+        raise
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(status_code=504, detail="视频预览转码超时，可直接提交制作。") from exc
     except Exception as exc:
@@ -749,6 +798,7 @@ async def api_remake_create_job(
     submitter: str = Form(""),
     mode: str = Form("swap"),
     note: str = Form(""),
+    product_size_spec: str = Form(""),
     audio_mode: str = Form("auto"),
     audio_dedupe: bool = Form(True),
     save_to_library: bool = Form(False),
@@ -768,16 +818,23 @@ async def api_remake_create_job(
     tmp_sfx: Path | None = None
     try:
         tmp_video = await _save_upload_to_temp(reference_video)
+        await asyncio.to_thread(_validate_reference_video_duration, tmp_video)
         prod_path: Path | None = None
         bound_sfx_path: Path | None = None
+        bound_size_spec = ""
         if product_image is not None and product_image.filename:
             tmp_prod = await _save_upload_to_temp(product_image)
             prod_path = tmp_prod
         elif product_id.strip():
-            prod_path = resolve_product_image(product_id.strip())
+            pid = product_id.strip()
+            prod_path = resolve_product_image(pid)
             if prod_path is None:
                 raise HTTPException(status_code=400, detail="选中的产品库图片不存在。")
-            bound_sfx_path = resolve_product_sfx(product_id.strip())
+            bound_sfx_path = resolve_product_sfx(pid)
+            try:
+                bound_size_spec = str(get_product(pid).get("size_spec") or "").strip()
+            except FileNotFoundError:
+                bound_size_spec = ""
         elif product_preset.strip():
             prod_path = resolve_product_preset(product_preset.strip())
             if prod_path is None:
@@ -788,6 +845,7 @@ async def api_remake_create_job(
         if product_sfx is not None and product_sfx.filename:
             tmp_sfx = await _save_upload_to_temp(product_sfx)
         effective_sfx_src = tmp_sfx if tmp_sfx is not None else bound_sfx_path
+        effective_size_spec = product_size_spec.strip() or bound_size_spec
 
         effective_submitter = user["display_name"] or user["username"] or submitter or "同事"
         clean_audio_mode = (
@@ -806,6 +864,7 @@ async def api_remake_create_job(
                 audio_mode=clean_audio_mode,  # type: ignore[arg-type]
                 audio_dedupe=bool(audio_dedupe),
                 product_sfx_src=effective_sfx_src,
+                product_size_spec=effective_size_spec,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -814,6 +873,7 @@ async def api_remake_create_job(
                 image_src=tmp_prod,
                 name=Path(product_image.filename or "新产品").stem,
                 sfx_src=tmp_sfx,
+                size_spec=effective_size_spec,
             )
         worker_manager.trigger()
         return job
@@ -874,8 +934,8 @@ def api_remake_retry_job(
         job = get_remake_job(job_id)
         _assert_job_access(job, user)
         prev_sid = str(job.get("agent_session_id") or "").strip()
-        if is_orca_terminal_handle(prev_sid):
-            close_orca_agent_terminal(prev_sid)
+        if is_closable_orca_session(prev_sid):
+            close_orca_agent_session(prev_sid, force_stop=True)
         updated = retry_remake_job(job_id)
         worker_manager.trigger()
         return updated
@@ -894,10 +954,128 @@ def api_remake_delete_job(
         job = get_remake_job(job_id)
         _assert_job_access(job, user)
         prev_sid = str(job.get("agent_session_id") or "").strip()
-        if is_orca_terminal_handle(prev_sid):
-            close_orca_agent_terminal(prev_sid)
+        if is_closable_orca_session(prev_sid):
+            close_orca_agent_session(prev_sid, force_stop=True)
         delete_remake_job(job_id)
         return {"ok": True, "job_id": job_id}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class CreateFeedbackReq(BaseModel):
+    job_id: str
+    issue_tags: list[str] = []
+    user_description: str = ""
+    affected_shots: str = ""
+
+
+def _serialize_feedback_for_user(fb: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+    """按角色视图序列化反馈记录：管理员看全量归因证据与系统修复标，普通员工看温和建设性的原因解读与使用建议。"""
+    out = dict(fb)
+    if user.get("role") != "admin":
+        out["evidence_detail"] = ""
+        out["qa_session_id"] = ""
+        out["needs_code_fix"] = False
+    return out
+
+
+def _assert_feedback_access(fb: dict[str, Any], user: dict[str, Any]) -> None:
+    if user.get("role") == "admin":
+        return
+    if fb.get("owner_user_id") != user.get("user_id"):
+        raise HTTPException(status_code=403, detail="无权访问其他员工提交的问题反馈。")
+
+
+@app.get("/api/remake/feedbacks")
+def api_remake_list_feedbacks(
+    status: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    owner_user_id: str | None = Query(default=None),
+    needs_code_fix: bool | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    is_adm = user.get("role") == "admin"
+    effective_owner = None if is_adm else user["user_id"]
+    if is_adm and owner_user_id:
+        effective_owner = owner_user_id
+    items = list_remake_feedbacks(
+        owner_user_id=effective_owner,
+        status=status or None,
+        category=(category or None) if is_adm else None,
+        needs_code_fix=needs_code_fix if is_adm else None,
+        limit=limit,
+    )
+    stats = get_feedback_stats(owner_user_id=None if is_adm else user["user_id"])
+    return {
+        "items": [_serialize_feedback_for_user(it, user) for it in items],
+        "stats": stats,
+        "category_labels": FEEDBACK_CATEGORY_LABELS,
+    }
+
+
+@app.post("/api/remake/feedbacks")
+def api_remake_create_feedback(
+    req: CreateFeedbackReq,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    try:
+        job = get_remake_job(req.job_id)
+        _assert_job_access(job, user)
+        if job.get("status") != "done":
+            raise HTTPException(status_code=400, detail="仅支持对已生成的成片作品提交问题反馈。")
+        submitter = user.get("display_name") or user.get("username") or "同事"
+        created = create_remake_feedback(
+            req.job_id,
+            owner_user_id=user["user_id"],
+            submitter=submitter,
+            issue_tags=req.issue_tags,
+            user_description=req.user_description,
+            affected_shots=req.affected_shots,
+        )
+        worker_manager.trigger()
+        return _serialize_feedback_for_user(created, user)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/remake/feedbacks/{feedback_id}/retry")
+def api_remake_retry_feedback(
+    feedback_id: str,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    try:
+        fb = get_remake_feedback(feedback_id)
+        _assert_feedback_access(fb, user)
+        prev_sid = str(fb.get("qa_session_id") or "").strip()
+        if is_closable_orca_session(prev_sid):
+            close_orca_agent_session(prev_sid, force_stop=True)
+        updated = retry_remake_feedback(feedback_id)
+        worker_manager.trigger()
+        return _serialize_feedback_for_user(updated, user)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/remake/feedbacks/{feedback_id}")
+def api_remake_delete_feedback(
+    feedback_id: str,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    try:
+        fb = get_remake_feedback(feedback_id)
+        _assert_feedback_access(fb, user)
+        prev_sid = str(fb.get("qa_session_id") or "").strip()
+        if is_closable_orca_session(prev_sid):
+            close_orca_agent_session(prev_sid, force_stop=True)
+        delete_remake_feedback(feedback_id)
+        return {"ok": True, "feedback_id": feedback_id}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

@@ -29,20 +29,30 @@ from drama_studio.h3_client import (
 )
 from drama_studio.models import ReferenceShot
 from drama_studio.remake_agent import (
+    close_orca_agent_session,
     close_orca_agent_terminal,
     get_auto_agent_status,
     inspect_orca_agent_session,
+    is_closable_orca_session,
     is_orca_terminal_handle,
+    is_orca_worker_dispatch_id,
     is_quota_error_text,
     trigger_orca_agent_for_job,
+)
+from drama_studio.remake_qa import (
+    check_investigating_feedbacks_fast,
+    cleanup_finished_qa_sessions,
+    dispatch_next_queued_feedback,
 )
 from drama_studio.remake_store import (
     RemakePlan,
     RemakeShotPlan,
     SubtitleOverlayPlan,
     claim_next_job,
+    count_jobs_in_status,
     ensure_remake_job_dirs,
     fail_stale_analyzing_jobs,
+    fail_stale_investigating_feedbacks,
     get_remake_job,
     has_job_in_status,
     list_finished_jobs_with_open_terminals,
@@ -274,6 +284,7 @@ def _write_analysis_brief(
         f"- **音频策略**：{audio_mode_label}",
         f"- **原声防判重微调**：{'开启（保原声同时做无感知声学去重）' if audio_dedupe else '关闭（完全原始波形）'}",
         f"- **绑定产品专属音效干声**：`{root / product_sfx_rel}`（已就绪，可用于 `audio_source: \"product_sfx\"` 零中文穿帮融入）" if has_product_sfx else "- **绑定产品专属音效干声**：无",
+        f"- **产品真实尺寸锚点**：{str(job.get('product_size_spec') or '').strip() or '未填（请严格按原片中物体与人手/宠物的真实比例锁死尺寸，严禁跨镜忽大忽小）'}",
         f"- **同事备注**：{job['note'] or '（无额外备注）'}",
         f"- **参考视频（仅底片元数据，严禁 read_file 读取整条 mp4）**：`{root / job['reference_video_rel']}` ({meta['width']}x{meta['height']} @ {meta['fps']:.1f}fps, {meta['duration_sec']:.2f}s)",
         f"- **参考原声音频（必听）**：`{root / ref_audio_rel}`（{audio_summary_text}）" if ref_audio_rel else f"- **参考原声音频**：无音轨（{audio_summary_text}）",
@@ -1776,11 +1787,11 @@ def _mark_job_quota_failed(
     try:
         cur_job = get_remake_job(job_id)
         cur_sid = str(cur_job.get("agent_session_id") or "").strip()
-        if is_orca_terminal_handle(cur_sid):
-            if close_orca_agent_terminal(cur_sid):
+        if is_closable_orca_session(cur_sid):
+            if close_orca_agent_session(cur_sid, force_stop=True):
                 next_sid = f"closed:{cur_sid}"
             else:
-                # 若本次关闭偶发失败，保留原句柄留给 cleanup_finished_agent_terminals 重试关闭，绝不泄漏标签页
+                # 若本次关闭偶发失败，保留原句柄留给 cleanup_finished_agent_terminals 重试关闭，绝不泄漏窗口
                 next_sid = cur_sid
     except Exception:
         pass
@@ -1949,6 +1960,8 @@ def check_analyzing_jobs_fast(
                 f"已提前释放队列（可点重试）{detail_tail}"
             )
             mark_remake_job_failed(jid, reason)
+            if is_closable_orca_session(sid) and close_orca_agent_session(sid, force_stop=True):
+                update_remake_job(jid, agent_session_id=f"closed:{sid}")
         if terminal_hits is not None:
             terminal_hits.pop(jid, None)
         failed_count += 1
@@ -1956,45 +1969,116 @@ def check_analyzing_jobs_fast(
     return failed_count
 
 
-def cleanup_finished_agent_terminals(*, min_age_sec: float = 3.0) -> int:
-    """自动关闭已结束分析任务的 Orca 终端及其标签页，彻底消除历史窗口积压与重启误唤醒。"""
+def cleanup_finished_agent_terminals(
+    *,
+    min_age_sec: float = 3.0,
+    worker_force_stop_sec: float | None = None,
+) -> int:
+    """自动释放/关闭已结束分析任务的 Orca 受管 Worker（ctx_*）或终端标签页（term_*），消除窗口积压。"""
     from datetime import datetime, timezone
 
     candidates = list_finished_jobs_with_open_terminals(limit=50)
     if not candidates:
         return 0
     now_dt = datetime.now(timezone.utc)
+    stop_grace = float(
+        config.REMAKE_AGENT_WORKER_STOP_GRACE_SEC if worker_force_stop_sec is None else worker_force_stop_sec
+    )
     closed_count = 0
     for job in candidates:
         jid = job["job_id"]
         sid = str(job.get("agent_session_id") or "").strip()
-        if not is_orca_terminal_handle(sid):
+        if not is_closable_orca_session(sid):
             continue
-        if min_age_sec > 0:
-            try:
-                upd = datetime.fromisoformat(str(job["updated_at"]))
-                if upd.tzinfo is None:
-                    upd = upd.replace(tzinfo=timezone.utc)
-                if (now_dt - upd).total_seconds() < min_age_sec:
-                    continue
-            except ValueError:
-                pass
+
+        age_sec: float | None = None
+        try:
+            upd = datetime.fromisoformat(str(job["updated_at"]))
+            if upd.tzinfo is None:
+                upd = upd.replace(tzinfo=timezone.utc)
+            age_sec = (now_dt - upd).total_seconds()
+        except ValueError:
+            age_sec = None
+
+        if is_orca_worker_dispatch_id(sid):
+            fail_text = f"{job.get('error_text') or ''} {job.get('progress_text') or ''}".lower()
+            is_hard_fail = job.get("status") == "failed" and any(
+                kw in fail_text for kw in ("超时", "超过", "额度", "已退出", "timeout", "quota")
+            )
+            # 刚提交完 plan.json/remake-fail 时先尝试优雅 worker-release（若已发 worker_done 则秒关）；
+            # 超时/硬失败或超过宽限期仍未 settled 时调用 worker-stop 兜底强关，绝不残留窗口
+            allow_force_stop = is_hard_fail or (age_sec is None) or (age_sec >= stop_grace)
+            if close_orca_agent_session(sid, force_stop=allow_force_stop):
+                update_remake_job(jid, agent_session_id=f"closed:{sid}")
+                closed_count += 1
+            continue
+
+        if min_age_sec > 0 and age_sec is not None and age_sec < min_age_sec:
+            continue
         if close_orca_agent_terminal(sid):
             update_remake_job(jid, agent_session_id=f"closed:{sid}")
             closed_count += 1
     return closed_count
 
 
+def _resolve_agent_max_concurrent(agent_status: dict[str, Any] | None = None) -> int:
+    """解析第 2 阶段智能体分析的最大并发数（worker 模式读取 REMAKE_AGENT_WORKER_MAX_CONCURRENT，默认 1）。"""
+    status = agent_status if agent_status is not None else get_auto_agent_status()
+    if status.get("dispatch_mode") == "worker":
+        return max(1, int(config.REMAKE_AGENT_WORKER_MAX_CONCURRENT))
+    return 1
+
+
+def dispatch_next_waiting_analysis_job() -> dict[str, Any] | None:
+    """按并发上限与额度冷却条件认领并派发下一条待分析任务（供后台调度循环与单测直接复用）。"""
+    agent_status = get_auto_agent_status()
+    if not agent_status.get("active"):
+        return None
+    max_concurrent = _resolve_agent_max_concurrent(agent_status)
+    if count_jobs_in_status("analyzing") >= max_concurrent:
+        return None
+    if get_quota_cooldown_remaining_sec() > 0:
+        return None
+
+    ana_job = claim_next_job(
+        "waiting_analysis",
+        "analyzing",
+        "正在唤起本机 Orca 智能体拉片写词...",
+    )
+    if ana_job is None:
+        return None
+    jid = ana_job["job_id"]
+    try:
+        return dispatch_remake_agent_analysis(jid)
+    except Exception as exc:
+        if is_quota_error_text(str(exc)):
+            return _mark_job_quota_failed(jid, detail=str(exc))
+        return update_remake_job(
+            jid,
+            status="failed",
+            progress_text="唤起 Orca 智能体失败（可点重试）",
+            error_text=str(exc),
+        )
+
+
 def dispatch_remake_agent_analysis(job_id: str) -> dict[str, Any]:
-    """第 2 阶段：唤起本机 Orca 智能体（或专属 Bot）接单，自动完成读图拉片、去水印、写 plan.json 并入队渲染。"""
+    """第 2 阶段：唤起本机 Orca 受管 Worker（默认，完单自动关窗）或旧版智能体接单，自动完成拉片写词并入队渲染。"""
     try:
         prev = get_remake_job(job_id)
         prev_sid = str(prev.get("agent_session_id") or "").strip()
-        if is_orca_terminal_handle(prev_sid):
-            close_orca_agent_terminal(prev_sid)
+        if is_closable_orca_session(prev_sid):
+            close_orca_agent_session(prev_sid, force_stop=True)
     except Exception:
         pass
-    bot_label = f"Orca Bot「{config.REMAKE_AGENT_BOT_NAME}」" if config.REMAKE_AGENT_BOT_NAME else "本机 Orca 智能体"
+    is_worker_mode = (config.REMAKE_AGENT_DISPATCH_MODE or "worker").strip().lower() not in (
+        "launch",
+        "legacy",
+        "agent_launch",
+    )
+    if is_worker_mode:
+        bot_label = "Orca 受管 Worker"
+    else:
+        bot_label = f"Orca Bot「{config.REMAKE_AGENT_BOT_NAME}」" if config.REMAKE_AGENT_BOT_NAME else "本机 Orca 智能体"
     update_remake_job(
         job_id,
         status="analyzing",
@@ -2004,12 +2088,16 @@ def dispatch_remake_agent_analysis(job_id: str) -> dict[str, Any]:
     receipt = trigger_orca_agent_for_job(job_id)
     session_id = str(receipt.get("session_id") or "")
     actual_bot = str(receipt.get("bot_name") or "").strip()
-    active_label = f"Orca Bot「{actual_bot}」" if actual_bot else "Orca 智能体"
+    if receipt.get("dispatch_mode") == "worker":
+        progress_msg = "Orca 受管 Worker 正在看图拉片写词，完成后将自动关闭窗口并排队渲染..."
+    else:
+        active_label = f"Orca Bot「{actual_bot}」" if actual_bot else "Orca 智能体"
+        progress_msg = f"{active_label}正在看图拉片写词，完成后将自动排队渲染..."
     return update_remake_job(
         job_id,
         status="analyzing",
         agent_session_id=session_id,
-        progress_text=f"{active_label}正在看图拉片写词，完成后将自动排队渲染...",
+        progress_text=progress_msg,
         error_text="",
     )
 
@@ -2080,6 +2168,7 @@ class RemakeWorkerManager:
         self._lock_fh: IO[bytes] | None = None
         self._last_agent_probe_ts: float = 0.0
         self._agent_terminal_hits: dict[str, int] = {}
+        self._qa_terminal_hits: dict[str, int] = {}
 
     def start(self) -> None:
         prep_alive = self._prep_thread is not None and self._prep_thread.is_alive()
@@ -2155,42 +2244,34 @@ class RemakeWorkerManager:
                 except Exception:
                     pass
                 try:
+                    check_investigating_feedbacks_fast(terminal_hits=self._qa_terminal_hits)
+                except Exception:
+                    pass
+                try:
                     if requeue_due_quota_failed_jobs() > 0:
                         did_work = True
                 except Exception:
                     pass
             fail_stale_analyzing_jobs(config.REMAKE_AGENT_TIMEOUT_SEC)
+            fail_stale_investigating_feedbacks(config.REMAKE_QA_TIMEOUT_SEC)
             try:
                 cleanup_finished_agent_terminals()
             except Exception:
                 pass
-            agent_status = get_auto_agent_status()
-            if (
-                agent_status["active"]
-                and not has_job_in_status("analyzing")
-                and get_quota_cooldown_remaining_sec() <= 0
-            ):
-                ana_job = claim_next_job(
-                    "waiting_analysis",
-                    "analyzing",
-                    "正在唤起本机 Orca 智能体拉片写词...",
-                )
-                if ana_job is not None:
+            try:
+                cleanup_finished_qa_sessions()
+            except Exception:
+                pass
+            if dispatch_next_waiting_analysis_job() is not None:
+                did_work = True
+                continue
+            # 3. 低优先级成片质检员：仅在没有高优切镜与接单派发时顺手派发 1 条反馈排查，绝不抢占生产链路
+            try:
+                if dispatch_next_queued_feedback() is not None:
                     did_work = True
-                    jid = ana_job["job_id"]
-                    try:
-                        dispatch_remake_agent_analysis(jid)
-                    except Exception as exc:
-                        if is_quota_error_text(str(exc)):
-                            _mark_job_quota_failed(jid, detail=str(exc))
-                        else:
-                            update_remake_job(
-                                jid,
-                                status="failed",
-                                progress_text="唤起 Orca 智能体失败（可点重试）",
-                                error_text=str(exc),
-                            )
                     continue
+            except Exception:
+                pass
 
             if not did_work:
                 self._prep_wake.wait(timeout=self.poll_interval_sec)

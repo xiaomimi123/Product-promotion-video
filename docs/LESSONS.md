@@ -30,4 +30,11 @@
   1. 自动化接单 Prompt 必须**自包含精简 Schema 与 CLI 命令**，并显式禁止翻源码、扫仓库、读整条 `reference.mp4` 及全量单帧图；
   2. 多模态输入按需极简：默认单轮并行读 `analysis_brief.md` + `plan_draft.json` + `contact_sheet.jpg` + 产品图，仅 `auto`/`product_sfx` 听 1 次音频，目标 3~4 轮完结；
   3. 明确通过 `orca bot set` 与 `.env` 为后台自动化 Bot 锁定 `medium` 思考档位，避免继承默认 `high` 档；
-  4. **杜绝百个旧对话重启误唤醒**：`--surface chat` 会留下永久打开的 Bot 标签页（Orca 仅在凌晨 03:00 自动收起 >3 天对话，重启时可能向百个旧窗口群发 `Continue where you left off` 白烧 Token）；改用 `--surface terminal` 派单 + 任务完成后由后台守护自动 `orca terminal close --terminal <handle> --tab` 即时销毁标签页，彻底做到 0 历史窗口积压。
+  4. **杜绝百个旧对话重启误唤醒**：`--surface chat` 会留下永久打开的 Bot 标签页（Orca 仅在凌晨 03:00 自动收起 >3 天对话，重启时可能向百个旧窗口群发 `Continue where you left off` 白烧 Token）；若本机 `agy` CLI 受网络/资格检查限制导致 `--surface terminal` 不稳，优先改用 **Orca 受管 Worker（`orca orchestration worker-start --spec-file`）**，既以稳定 Structured Chat 运行又可通过 `worker_done` + `worker-release` / `worker-stop` 完单自动关窗。
+
+### 2026-12-21 独立后台 Python 进程调用 `orca orchestration worker-start` 的身份与关窗避坑
+- **现象**：由 Windows 计划任务守护脚本（`workbench_watchdog.ps1`）启动的 8767 复刻工作台进程不含 `ORCA_TERMINAL_HANDLE`，直接执行 `orca orchestration worker-start` 或 `run-create` 会报 `no_active_sender_terminal`；传 `--from bot:<名称>` 报 `stable_pane_required`，传 `--from orca_session_id:<id>` 报 `session_caller_chat_not_declarable`；同时 `worker-release` 仅对已 `settled` 的 Worker 生效，若 Worker 忘记发 `worker_done` 会拒绝释放。
+- **根因**：Orca 编排器要求 `run-create` / `worker-start` 的调用方拥有稳定的终端 pane 身份（`term_*`），而 `worker-show` / `worker-read` / `worker-release` / `worker-stop` 则无需调用方终端句柄即可执行。
+- **避坑规则**：
+  1. **单一持久协调器终端复用**：独立后台进程通过 `ensure_orca_coordinator()` 维护全机唯一标题为 `remake-workbench-coordinator` 的复用 `term_*` 终端与 `Run`（落盘 `.orca_coordinator.json`，失效时自动重建重试 1 次），绝不为每单新建协调器标签页。
+  2. **双保险关窗**：派单不传 `--keep-open` 并在 `--spec-file` 中要求 Worker 完单立即发 `worker_done`（触发 Orca 原生 `autoReleaseAt`）；后台守护轮询到任务离开 `analyzing` 后先调 `worker-release` 秒关已 settled 窗口，超时/无额度/超宽限期仍未 settled 则调 `worker-stop` 强制兜底关窗；CLI `remake-submit-plan` / `remake-fail` 仅在非 Worker 本人进程调用时主动释放，防止 Worker 自杀。

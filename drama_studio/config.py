@@ -102,14 +102,44 @@ REMAKE_AUTO_AGENT_ENABLED = os.getenv("REMAKE_AUTO_AGENT_ENABLED", "false").stri
     "on",
 )
 REMAKE_AGENT_ORCA_BIN = os.getenv("REMAKE_AGENT_ORCA_BIN", "").strip()
+# 派单通道：worker（默认推荐：orca orchestration worker-start 受管 Worker，完单/失败后自动释放关窗）| launch（旧版 orca agent launch）
+REMAKE_AGENT_DISPATCH_MODE = (os.getenv("REMAKE_AGENT_DISPATCH_MODE", "worker").strip().lower() or "worker")
 REMAKE_AGENT_ID = os.getenv("REMAKE_AGENT_ID", "antigravity").strip() or "antigravity"
+REMAKE_AGENT_WORKER_MODEL = os.getenv("REMAKE_AGENT_WORKER_MODEL", "gemini-helium").strip()
+REMAKE_AGENT_WORKER_EFFORT = os.getenv("REMAKE_AGENT_WORKER_EFFORT", "medium").strip()
 REMAKE_AGENT_MODEL = os.getenv("REMAKE_AGENT_MODEL", "").strip()
 REMAKE_AGENT_EFFORT = os.getenv("REMAKE_AGENT_EFFORT", "").strip()
-REMAKE_AGENT_SURFACE = os.getenv("REMAKE_AGENT_SURFACE", "terminal").strip()
+REMAKE_AGENT_SURFACE = os.getenv("REMAKE_AGENT_SURFACE", "chat").strip()
 REMAKE_AGENT_WORKTREE = os.getenv("REMAKE_AGENT_WORKTREE", "").strip()
 REMAKE_AGENT_BOT_NAME = os.getenv("REMAKE_AGENT_BOT_NAME", "").strip()
+REMAKE_AGENT_COORDINATOR_HANDLE = os.getenv("REMAKE_AGENT_COORDINATOR_HANDLE", "").strip()
+REMAKE_AGENT_RUN_ID = os.getenv("REMAKE_AGENT_RUN_ID", "").strip()
+REMAKE_AGENT_WORKER_STOP_GRACE_SEC = int(os.getenv("REMAKE_AGENT_WORKER_STOP_GRACE_SEC", "20"))
+REMAKE_AGENT_WORKER_MAX_CONCURRENT = max(1, int(os.getenv("REMAKE_AGENT_WORKER_MAX_CONCURRENT", "1")))
+REMAKE_AGENT_WORKER_START_COOLDOWN_SEC = max(0.0, float(os.getenv("REMAKE_AGENT_WORKER_START_COOLDOWN_SEC", "4.0")))
+REMAKE_AGENT_WORKER_START_RETRIES = max(0, int(os.getenv("REMAKE_AGENT_WORKER_START_RETRIES", "2")))
+REMAKE_AGENT_WORKER_RETRY_DELAY_SEC = max(0.0, float(os.getenv("REMAKE_AGENT_WORKER_RETRY_DELAY_SEC", "4.0")))
 REMAKE_AGENT_TIMEOUT_SEC = int(os.getenv("REMAKE_AGENT_TIMEOUT_SEC", "1200"))
 REMAKE_AGENT_QUOTA_RETRY_SEC = int(os.getenv("REMAKE_AGENT_QUOTA_RETRY_SEC", "1800"))
+REMAKE_MAX_VIDEO_DURATION_SEC = float(os.getenv("REMAKE_MAX_VIDEO_DURATION_SEC", "30"))
+
+# 局域网复刻工作台 · 成片问题反馈专属质检 Worker（成片质检员）配置
+_qa_enabled_raw = os.getenv("REMAKE_QA_AGENT_ENABLED", "").strip().lower()
+REMAKE_QA_AGENT_ENABLED = (
+    REMAKE_AUTO_AGENT_ENABLED
+    if not _qa_enabled_raw
+    else _qa_enabled_raw in ("1", "true", "yes", "on")
+)
+REMAKE_QA_BOT_NAME = os.getenv("REMAKE_QA_BOT_NAME", "成片质检员").strip() or "成片质检员"
+REMAKE_QA_WORKER_MODEL = os.getenv(
+    "REMAKE_QA_WORKER_MODEL",
+    REMAKE_AGENT_WORKER_MODEL or "gemini-helium",
+).strip()
+REMAKE_QA_WORKER_EFFORT = os.getenv(
+    "REMAKE_QA_WORKER_EFFORT",
+    REMAKE_AGENT_WORKER_EFFORT or "medium",
+).strip()
+REMAKE_QA_TIMEOUT_SEC = int(os.getenv("REMAKE_QA_TIMEOUT_SEC", "600"))
 
 DEFAULT_CHINESE_FONT = "Hiragino Sans GB"
 

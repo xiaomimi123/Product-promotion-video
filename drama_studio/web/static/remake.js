@@ -1,8 +1,9 @@
-const FRONTEND_VERSION = "1.12.0";
+const FRONTEND_VERSION = "1.15.0";
 
 const state = {
   view: "create", // create | tasks | products | users
   lanUrl: "",
+  maxVideoDurationSec: 30,
   versionInfo: null,
   intake: { paused: false, reason: "" },
   user: null,
@@ -14,6 +15,7 @@ const state = {
 
   // 新建复刻表单状态
   videoFile: null,
+  videoDurationSec: 0,
   videoPreviewUrl: "",
   videoPreviewToken: 0,
   videoFallbackTried: false,
@@ -47,6 +49,15 @@ const state = {
   modalSfxUrl: "",
   modalSfxRemoved: false,
   modalHasExistingSfx: false,
+
+  // 问题反馈与 AI 质检状态
+  feedbacks: [],
+  feedbackStats: null,
+  feedbackSelectedJobId: "",
+  feedbackPreviewTrack: "sub",
+  feedbackSelectedTags: new Set(),
+  feedbackFilterCat: "",
+  feedbackFilterCodeFixOnly: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -140,6 +151,14 @@ function clearWorkspaceMedia() {
   state.doneOwnerFilter = "";
   state.taskTab = "running";
   state.taskTabUserPicked = false;
+  state.feedbacks = [];
+  state.feedbackStats = null;
+  state.feedbackSelectedJobId = "";
+  state.feedbackSelectedTags = new Set();
+  state.feedbackFilterCat = "";
+  state.feedbackFilterCodeFixOnly = false;
+  const fbList = $("feedbackList");
+  if (fbList) fbList.innerHTML = "";
   closeJobDetailModal();
   clearVideoFile();
   clearTempProduct();
@@ -164,9 +183,14 @@ function switchView(view) {
   $("viewCreate").classList.toggle("hidden", view !== "create");
   $("viewTasks").classList.toggle("hidden", view !== "tasks");
   $("viewProducts").classList.toggle("hidden", view !== "products");
+  $("viewFeedback")?.classList.toggle("hidden", view !== "feedback");
   $("viewUsers")?.classList.toggle("hidden", view !== "users");
   if ((view === "create" || view === "products") && state.user) {
     loadProducts();
+  }
+  if (view === "feedback" && state.user) {
+    renderFeedbackJobOptions();
+    loadFeedbacks();
   }
   if (view === "users" && isAdmin()) {
     loadUsers();
@@ -192,6 +216,14 @@ function syncUserDisplay() {
   $("btnToggleIntake")?.classList.toggle("hidden", !admin);
   $("doneScopeControl")?.classList.toggle("hidden", !admin);
   $("selDoneOwner")?.classList.toggle("hidden", !admin);
+  $("feedbackStatsBar")?.classList.toggle("hidden", !admin);
+  $("feedbackAdminToolbar")?.classList.toggle("hidden", !admin);
+  const fbSub = $("feedbackViewSubtitle");
+  if (fbSub) {
+    fbSub.textContent = admin
+      ? "管理员视角：查看全员反馈与 6 大归因统计，核查具体 plan.json 证据并定位需系统/AI修复的问题。"
+      : "选择你生成的成片提交异常现象，专属「成片质检员」将自动排查原因并给出下次填写建议。";
+  }
   syncIntakeUI();
   const sub = $("tasksViewSubtitle");
   if (sub) {
@@ -234,7 +266,7 @@ function renderCreateProducts() {
   for (const p of filtered) {
     const selected = !state.tempProductFile && state.selectedProductId === p.product_id;
     cards.push(`
-      <button type="button" class="prod-pick ${selected ? "selected" : ""}" data-pid="${escapeHtml(p.product_id)}" title="${escapeHtml(p.name)}${p.category ? ` (${escapeHtml(p.category)})` : ""}${p.has_sfx ? " · 已绑定专属音效" : ""}">
+      <button type="button" class="prod-pick ${selected ? "selected" : ""}" data-pid="${escapeHtml(p.product_id)}" title="${escapeHtml(p.name)}${p.category ? ` (${escapeHtml(p.category)})` : ""}${p.size_spec ? ` · 尺寸：${escapeHtml(p.size_spec)}` : " · 待补尺寸"}${p.has_sfx ? " · 已绑定专属音效" : ""}">
         <img class="prod-pick-img" src="/api/remake/products/${encodeURIComponent(p.product_id)}/image" alt="${escapeHtml(p.name)}" loading="lazy" />
         ${p.has_sfx ? `<span class="prod-pick-sfx-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">🔊</span>` : ""}
         <div class="prod-pick-name">${escapeHtml(p.name)}</div>
@@ -252,7 +284,8 @@ function renderCreateProducts() {
 
   grid.innerHTML = cards.join("");
 
-  $("saveTempProdRow")?.classList.toggle("hidden", !state.tempProductFile);
+  $("tempProductSpecBox")?.classList.toggle("hidden", !state.tempProductFile);
+  syncCreateProductSizeBar();
 
   $("btnPickTempProd")?.addEventListener("click", () => $("inpTempProduct").click());
   $("btnRemoveTempProd")?.addEventListener("click", (e) => {
@@ -270,6 +303,29 @@ function renderCreateProducts() {
     });
   });
   syncCreateProductSfxBar();
+}
+
+function syncCreateProductSizeBar() {
+  const bar = $("createProductSizeBar");
+  const txt = $("createProductSizeText");
+  const btnEdit = $("btnEditSelectedProdSize");
+  if (!bar || !txt) return;
+  const prod = getSelectedLibraryProduct();
+  if (!prod) {
+    bar.classList.add("hidden");
+    return;
+  }
+  const sz = (prod.size_spec || "").trim();
+  bar.classList.remove("hidden");
+  if (sz) {
+    bar.classList.remove("missing");
+    txt.textContent = `📐 已关联产品真实尺寸：${sz}（AI 写每镜提示词时将自动锁死比例）`;
+    btnEdit?.classList.add("hidden");
+  } else {
+    bar.classList.add("missing");
+    txt.textContent = "⚠️ 该产品尚未填写「真实尺寸」，建议先补充尺寸再提交（可避免成片忽大忽小）";
+    btnEdit?.classList.remove("hidden");
+  }
 }
 
 function clearTempProductSfx() {
@@ -376,6 +432,35 @@ function setVideoPreviewNotice(title, detail = "") {
   box.classList.remove("hidden");
 }
 
+function setVideoLimitError(msg = "") {
+  const box = $("videoDurationError");
+  if (!box) return;
+  if (!msg) {
+    box.classList.add("hidden");
+    box.textContent = "";
+    return;
+  }
+  box.textContent = msg;
+  box.classList.remove("hidden");
+}
+
+function isVideoDurationExceeded(durationSec) {
+  const limit = Number(state.maxVideoDurationSec) || 0;
+  if (limit <= 0) return false;
+  const dur = Number(durationSec);
+  return Number.isFinite(dur) && dur > limit + 0.5;
+}
+
+function rejectOversizedVideo(durationSec, customMsg = "") {
+  const limit = Number(state.maxVideoDurationSec) || 30;
+  const msg =
+    customMsg ||
+    `参考视频时长为 ${Number(durationSec).toFixed(1)} 秒，超过 ${limit} 秒限制，请先裁剪至 ${limit} 秒以内再上传。`;
+  clearVideoFile();
+  setVideoLimitError(msg);
+  showToast(msg);
+}
+
 async function requestCompatibleVideoPreview(file, token) {
   if (token !== state.videoPreviewToken || state.videoFallbackTried) return;
   state.videoFallbackTried = true;
@@ -387,6 +472,12 @@ async function requestCompatibleVideoPreview(file, token) {
     const fd = new FormData();
     fd.append("file", file, file.name || "video.mp4");
     const resp = await fetch("/api/remake/preview-video", { method: "POST", body: fd });
+    if (resp.status === 400) {
+      const errData = await resp.json().catch(() => ({}));
+      if (token !== state.videoPreviewToken) return;
+      rejectOversizedVideo(0, errData.detail || `参考视频时长超过 ${state.maxVideoDurationSec || 30} 秒限制，请先裁剪后再上传。`);
+      return;
+    }
     if (!resp.ok) {
       throw new Error(`HTTP ${resp.status}`);
     }
@@ -419,6 +510,7 @@ function setVideoFile(file) {
     showToast("请上传视频文件（支持 MP4 / MOV / MKV 等格式）");
     return;
   }
+  setVideoLimitError("");
   if (state.videoPreviewUrl) {
     URL.revokeObjectURL(state.videoPreviewUrl);
     state.videoPreviewUrl = "";
@@ -427,6 +519,7 @@ function setVideoFile(file) {
   const token = state.videoPreviewToken;
   state.videoFallbackTried = false;
   state.videoFile = file;
+  state.videoDurationSec = 0;
   state.videoPreviewUrl = createLocalVideoUrl(file);
 
   $("videoFileName").textContent = `${file.name} (${formatBytes(file.size)})`;
@@ -437,6 +530,15 @@ function setVideoFile(file) {
   const preview = $("videoLocalPreview");
   preview.onloadedmetadata = () => {
     if (token !== state.videoPreviewToken) return;
+    const dur = Number(preview.duration);
+    if (Number.isFinite(dur) && dur > 0) {
+      if (isVideoDurationExceeded(dur)) {
+        rejectOversizedVideo(dur);
+        return;
+      }
+      state.videoDurationSec = dur;
+      $("videoFileName").textContent = `${file.name} (${formatBytes(file.size)} · ${dur.toFixed(1)} 秒)`;
+    }
     // Windows 浏览器遇到 H.265/HEVC 常出现“有音轨但无画面”（videoWidth === 0）
     if (preview.videoWidth === 0 || preview.videoHeight === 0) {
       requestCompatibleVideoPreview(file, token);
@@ -474,6 +576,7 @@ function clearVideoFile() {
     state.videoPreviewUrl = "";
   }
   state.videoFile = null;
+  state.videoDurationSec = 0;
   $("inpVideo").value = "";
   const preview = $("videoLocalPreview");
   preview.onloadedmetadata = null;
@@ -483,6 +586,7 @@ function clearVideoFile() {
   preview.removeAttribute("src");
   preview.load();
   setVideoPreviewNotice("");
+  setVideoLimitError("");
   $("videoSelected").classList.add("hidden");
   $("videoPlaceholder").classList.remove("hidden");
 }
@@ -505,7 +609,8 @@ function clearTempProduct() {
   state.tempProductFile = null;
   state.tempProductUrl = "";
   $("inpTempProduct").value = "";
-  $("saveTempProdRow")?.classList.add("hidden");
+  if ($("inpTempProdSize")) $("inpTempProdSize").value = "";
+  $("tempProductSpecBox")?.classList.add("hidden");
 }
 
 function buildAutoJobTitle() {
@@ -871,6 +976,7 @@ function renderDoneBodyHtml(j, vm) {
         <div class="done-meta">${escapeHtml(j.submitter)} · ${formatTime(j.created_at)}</div>
       </div>
       <div class="done-card-actions">
+        <button type="button" class="text-action btn-feedback-job" data-jid="${escapeHtml(j.job_id)}" title="反馈该成片的生成问题，交由成片质检员排查">反馈</button>
         <button type="button" class="text-action btn-view-detail" data-jid="${escapeHtml(j.job_id)}" title="查看提交的参考视频、产品图与备注">素材</button>
         <button type="button" class="text-action danger btn-del-job" data-jid="${escapeHtml(j.job_id)}">删除</button>
       </div>
@@ -1273,8 +1379,260 @@ function renderTasksAndDone() {
 
   // 下区：成片库（增量更新，避免破坏正在播放的视频）
   renderDoneGrid(allDone);
+  renderFeedbackJobOptions();
   // 若正在查看某个任务的素材详情弹窗，仅同步状态文字，不打断视频播放
   syncOpenJobDetailModal();
+}
+
+/* ==================== 板块 3.5：问题反馈与 AI 质检 ==================== */
+function getMyDoneJobsForFeedback() {
+  const myUid = state.user?.user_id || "";
+  const allDone = state.jobs.filter((j) => j.status === "done");
+  if (!isAdmin()) return allDone;
+  // 管理员优先把自己的作品排前面，也可反馈任意员工作品
+  return [...allDone].sort((a, b) => {
+    const aMine = a.owner_user_id === myUid ? 0 : 1;
+    const bMine = b.owner_user_id === myUid ? 0 : 1;
+    if (aMine !== bMine) return aMine - bMine;
+    return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+  });
+}
+
+function renderFeedbackJobOptions() {
+  const sel = $("selFeedbackJob");
+  if (!sel) return;
+  const doneJobs = getMyDoneJobsForFeedback();
+  const sig = doneJobs.map((j) => `${j.job_id}:${j.title}`).join("|");
+  if (sel.dataset.optSig !== sig) {
+    sel.dataset.optSig = sig;
+    const opts = [
+      `<option value="">${doneJobs.length ? "请选择一条已生成的成片..." : "暂无已完成的成片可反馈"}</option>`,
+      ...doneJobs.map(
+        (j) =>
+          `<option value="${escapeHtml(j.job_id)}">${escapeHtml(j.title || j.job_id)}（${escapeHtml(j.submitter || "同事")} · ${formatTime(j.created_at)}）</option>`
+      ),
+    ];
+    sel.innerHTML = opts.join("");
+  }
+  if (state.feedbackSelectedJobId && doneJobs.some((j) => j.job_id === state.feedbackSelectedJobId)) {
+    sel.value = state.feedbackSelectedJobId;
+  } else if (state.feedbackSelectedJobId) {
+    state.feedbackSelectedJobId = "";
+    sel.value = "";
+  }
+  renderFeedbackJobPreview();
+}
+
+function renderFeedbackJobPreview() {
+  const box = $("feedbackJobPreview");
+  if (!box) return;
+  const jid = state.feedbackSelectedJobId;
+  const job = state.jobs.find((x) => x.job_id === jid);
+  if (!job) {
+    box.dataset.previewKey = "";
+    box.innerHTML = `<div class="feedback-preview-empty">在左侧选择一条已生成的成片后，这里将自动展示视频回放与当时提交的备注/产品信息。</div>`;
+    return;
+  }
+  let track = state.feedbackPreviewTrack || (job.output_subtitled_rel ? "sub" : "clean");
+  if (track === "sub" && !job.output_subtitled_rel) track = "clean";
+  if (track === "ref" && !job.reference_video_rel) track = "clean";
+  const rel =
+    track === "ref"
+      ? job.reference_video_rel
+      : track === "sub" && job.output_subtitled_rel
+        ? job.output_subtitled_rel
+        : job.output_clean_rel;
+  const previewKey = `${job.job_id}|${track}|${rel}|${job.updated_at || ""}`;
+  if (box.dataset.previewKey === previewKey) return;
+  box.dataset.previewKey = previewKey;
+
+  const videoUrl = rel ? `/remake-files/${job.job_id}/${rel}` : "";
+  const prodUrl = job.product_image_rel ? `/remake-files/${job.job_id}/${job.product_image_rel}` : "";
+  const modeText = job.mode === "remix" ? "去重二创" : "纯换品";
+  const noteText = (job.note || "").trim();
+  const sizeText = (job.product_size_spec || "").trim();
+
+  box.innerHTML = `
+    <div class="feedback-preview-video-box">
+      <video ${videoUrl ? `src="${escapeHtml(videoUrl)}"` : ""} controls playsinline preload="metadata"></video>
+      <div class="track-switch">
+        ${job.output_subtitled_rel ? `<button type="button" class="track-btn fb-prev-track ${track === "sub" ? "active" : ""}" data-fb-track="sub">成片</button>` : ""}
+        ${job.output_clean_rel ? `<button type="button" class="track-btn fb-prev-track ${track === "clean" ? "active" : ""}" data-fb-track="clean">纯净</button>` : ""}
+        ${job.reference_video_rel ? `<button type="button" class="track-btn fb-prev-track ${track === "ref" ? "active" : ""}" data-fb-track="ref">原片</button>` : ""}
+      </div>
+    </div>
+    <div class="feedback-preview-meta">
+      <div class="feedback-preview-meta-row">
+        ${prodUrl ? `<img class="feedback-preview-thumb" src="${escapeHtml(prodUrl)}" alt="产品图" />` : ""}
+        <div style="min-width:0;">
+          <div style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(job.title || job.job_id)}</div>
+          <div class="muted-small">${modeText} · 共 ${job.shots_total || 0} 镜 · ${formatTime(job.created_at)}</div>
+        </div>
+      </div>
+      ${sizeText ? `<div class="feedback-preview-note"><strong>产品尺寸：</strong>${escapeHtml(sizeText)}</div>` : ""}
+      <div class="feedback-preview-note"><strong>当时填写备注（${noteText.length}字）：</strong>${escapeHtml(noteText || "（留空）")}</div>
+    </div>
+  `;
+}
+
+function openFeedbackForJob(jobId) {
+  state.feedbackSelectedJobId = jobId || "";
+  state.feedbackPreviewTrack = "sub";
+  switchView("feedback");
+  renderFeedbackJobOptions();
+  $("feedbackForm")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderFeedbackStats() {
+  const bar = $("feedbackStatsBar");
+  if (!bar) return;
+  if (!isAdmin() || !state.feedbackStats) {
+    bar.classList.add("hidden");
+    return;
+  }
+  const st = state.feedbackStats;
+  const byCat = st.by_category || {};
+  const pills = [
+    { key: "", label: "全部反馈", num: st.total || 0, cls: "" },
+    { key: "user_note_overload", label: "用户备注过多/越界", num: byCat.user_note_overload || 0, cls: "warn" },
+    { key: "bad_product_asset", label: "产品图/尺寸不规范", num: byCat.bad_product_asset || 0, cls: "warn" },
+    { key: "bad_reference_video", label: "原片选片不适配", num: byCat.bad_reference_video || 0, cls: "" },
+    { key: "agent_plan_bug", label: "接单AI失误", num: byCat.agent_plan_bug || 0, cls: "danger" },
+    { key: "model_physics_limit", label: "H3模型波动", num: byCat.model_physics_limit || 0, cls: "" },
+    { key: "pipeline_bug", label: "工程合成缺陷", num: byCat.pipeline_bug || 0, cls: "danger" },
+  ];
+  bar.classList.remove("hidden");
+  bar.innerHTML = pills
+    .map(
+      (p) => `
+      <button type="button" class="fb-stat-pill ${p.cls} ${state.feedbackFilterCat === p.key && !state.feedbackFilterCodeFixOnly ? "active" : ""}" data-fb-cat="${escapeHtml(p.key)}">
+        <span>${escapeHtml(p.label)}</span>
+        <span class="fb-stat-num">${p.num}</span>
+      </button>
+    `
+    )
+    .join("");
+}
+
+function renderFeedbackList() {
+  const list = $("feedbackList");
+  const empty = $("feedbackEmpty");
+  const countTag = $("feedbackCountTag");
+  const navCnt = $("navFeedbackCount");
+  if (!list || !empty) return;
+
+  renderFeedbackStats();
+  if (navCnt) {
+    navCnt.textContent = String(state.feedbacks.length);
+  }
+  if (countTag) {
+    countTag.textContent = String(state.feedbacks.length);
+  }
+
+  if (!state.feedbacks.length) {
+    list.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  const statusMap = {
+    queued_qa: { text: "排队等质检员", cls: "waiting" },
+    investigating: { text: "成片质检员排查中", cls: "running" },
+    resolved: { text: "已出诊断报告", cls: "done" },
+    failed: { text: "排查异常", cls: "failed" },
+  };
+
+  list.innerHTML = state.feedbacks
+    .map((fb) => {
+      const st = statusMap[fb.status] || { text: fb.status, cls: "running" };
+      const tagsHtml = (fb.issue_tags || [])
+        .map((t) => `<span class="fb-issue-pill">${escapeHtml(t)}</span>`)
+        .join("");
+      const canRetry = fb.status === "failed" || fb.status === "resolved";
+      const canDel = fb.status !== "investigating";
+      const cat = fb.root_cause_category || "";
+      const catLabel = fb.root_cause_label || "质检结论";
+      const catCls =
+        cat === "user_note_overload" || fb.is_user_prompt_issue
+          ? "user-prompt"
+          : fb.needs_code_fix || cat === "agent_plan_bug" || cat === "pipeline_bug"
+            ? "code-fix"
+            : "";
+      const outSheetUrl = fb.output_sheet_rel ? `/remake-files/${fb.job_id}/${fb.output_sheet_rel}` : "";
+
+      return `
+        <article class="fb-card status-${escapeHtml(fb.status)}" data-fid="${escapeHtml(fb.feedback_id)}">
+          <div class="fb-card-top">
+            <div style="min-width:0;">
+              <div class="fb-card-title">${escapeHtml(fb.job_title || fb.job_id)}</div>
+              <div class="fb-card-sub">
+                ${escapeHtml(fb.submitter || "同事")} · 反馈于 ${formatTime(fb.created_at)}
+                ${fb.affected_shots ? ` · 问题位置：${escapeHtml(fb.affected_shots)}` : ""}
+              </div>
+            </div>
+            <div class="fb-card-actions">
+              <span class="status-pill ${st.cls === "done" ? "" : st.cls}" ${st.cls === "done" ? 'style="background:#dcfce7;color:#15803d;"' : ""}>
+                ${st.cls === "running" ? '<span class="pulse-dot"></span>' : ""}
+                ${escapeHtml(st.text)}
+              </span>
+              <button type="button" class="text-action btn-view-detail" data-jid="${escapeHtml(fb.job_id)}">看原素材</button>
+              ${canRetry ? `<button type="button" class="text-action btn-retry-fb" data-fid="${escapeHtml(fb.feedback_id)}">重新排查</button>` : ""}
+              ${canDel ? `<button type="button" class="text-action danger btn-del-fb" data-fid="${escapeHtml(fb.feedback_id)}">删除</button>` : ""}
+            </div>
+          </div>
+
+          ${tagsHtml ? `<div class="fb-issue-row">${tagsHtml}</div>` : ""}
+          ${fb.user_description ? `<div class="fb-user-desc">${escapeHtml(fb.user_description)}</div>` : ""}
+
+          ${
+            fb.status === "resolved"
+              ? `
+            <div class="fb-diag-box">
+              <div class="fb-diag-head">
+                <span class="fb-cat-badge ${catCls}">诊断归因：${escapeHtml(catLabel)}</span>
+                ${fb.is_user_prompt_issue ? `<span class="fb-cat-badge user-prompt">与提单备注写法相关</span>` : ""}
+                ${isAdmin() && fb.needs_code_fix ? `<span class="fb-cat-badge code-fix">待系统/AI升级修复</span>` : ""}
+                ${isAdmin() && outSheetUrl ? `<a class="link-btn" href="${escapeHtml(outSheetUrl)}" target="_blank" rel="noopener">查看成片取证拼图 ↗</a>` : ""}
+              </div>
+              <div class="fb-diag-summary"><strong>原因解读：</strong>${escapeHtml(fb.diagnosis_summary || "已完成排查")}</div>
+              ${fb.actionable_advice ? `<div class="fb-diag-advice"><strong>下次改进建议：</strong>${escapeHtml(fb.actionable_advice)}</div>` : ""}
+              ${isAdmin() && fb.evidence_detail ? `<div class="fb-diag-evidence"><strong>管理员核查证据（plan.json / 分镜对照）：</strong>\n${escapeHtml(fb.evidence_detail)}</div>` : ""}
+            </div>
+          `
+              : fb.status === "failed"
+                ? `<div class="row-err">${escapeHtml(fb.error_text || "质检排查失败，请点击重新排查")}</div>`
+                : `<div class="live-status-banner ${fb.status === "queued_qa" ? "waiting" : ""}">
+                    <div class="live-status-left">
+                      ${fb.status === "investigating" ? `<span class="live-spinner"></span>` : `<span class="pulse-dot amber"></span>`}
+                      <span class="live-status-text">${escapeHtml(fb.progress_text || "正在排队等待成片质检员排查...")}</span>
+                    </div>
+                  </div>`
+          }
+        </article>
+      `;
+    })
+    .join("");
+}
+
+async function loadFeedbacks() {
+  if (!state.user) return;
+  try {
+    const params = new URLSearchParams();
+    if (isAdmin() && state.feedbackFilterCat) {
+      params.set("category", state.feedbackFilterCat);
+    }
+    if (isAdmin() && state.feedbackFilterCodeFixOnly) {
+      params.set("needs_code_fix", "true");
+    }
+    const qs = params.toString();
+    const res = await fetchJson(`/api/remake/feedbacks${qs ? `?${qs}` : ""}`);
+    state.feedbacks = Array.isArray(res.items) ? res.items : [];
+    state.feedbackStats = res.stats || null;
+    renderFeedbackList();
+  } catch {
+    // ignore transient poll error
+  }
 }
 
 function renderDetailStatusHtml(job) {
@@ -1453,6 +1811,9 @@ function renderProductLibrary() {
         </div>
         <div class="lib-body">
           <div class="lib-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
+          <div class="lib-size-line ${p.size_spec ? "" : "missing"}" title="${escapeHtml(p.size_spec || "尚未填写尺寸，请点击编辑补充")}">
+            ${p.size_spec ? `📐 ${escapeHtml(p.size_spec)}` : "⚠️ 待补充产品真实尺寸"}
+          </div>
           <div class="lib-footer">
             <span>
               ${p.category ? `<span class="cat-tag">${escapeHtml(p.category)}</span>` : ""}
@@ -1555,14 +1916,19 @@ function openProductModal(product = null) {
   $("modalImgPlaceholder").classList.remove("hidden");
 
   if (product) {
-    $("productModalTitle").textContent = "编辑产品与专属音效";
+    $("productModalTitle").textContent = "编辑产品、尺寸与专属音效";
     $("modalImageField").classList.add("hidden");
+    $("modalSingleSkuRow")?.classList.add("hidden");
     $("inpModalProdName").value = product.name || "";
+    $("inpModalProdSize").value = product.size_spec || "";
     $("inpModalProdCat").value = product.category || "";
   } else {
-    $("productModalTitle").textContent = "添加产品到产品库";
+    $("productModalTitle").textContent = "添加单品到产品库";
     $("modalImageField").classList.remove("hidden");
+    $("modalSingleSkuRow")?.classList.remove("hidden");
+    if ($("chkModalSingleSku")) $("chkModalSingleSku").checked = false;
     $("inpModalProdName").value = "";
+    $("inpModalProdSize").value = "";
     $("inpModalProdCat").value = "";
   }
   syncModalSfxUi(product);
@@ -1779,6 +2145,9 @@ async function loadInfo() {
   try {
     const info = await fetchJson("/api/remake/info");
     state.lanUrl = info.lan_url || window.location.origin;
+    if (typeof info.max_video_duration_sec === "number" && info.max_video_duration_sec >= 0) {
+      state.maxVideoDurationSec = info.max_video_duration_sec;
+    }
     $("lanUrlText").textContent = state.lanUrl.replace(/^https?:\/\//, "");
     state.hasUsers = Boolean(info.has_users);
     if (info.authenticated && info.user) {
@@ -1800,6 +2169,7 @@ async function enterAuthenticatedWorkspace(user) {
   await loadInfo();
   probeH3(false);
   await loadJobs();
+  loadFeedbacks();
   if (isAdmin()) {
     loadUsers();
   }
@@ -2332,8 +2702,18 @@ function bindEvents() {
       showToast("请先上传参考视频");
       return;
     }
+    if (isVideoDurationExceeded(state.videoDurationSec)) {
+      rejectOversizedVideo(state.videoDurationSec);
+      return;
+    }
     if (!state.tempProductFile && !state.selectedProductId) {
       showToast("请选择一个产品，或临时上传产品图");
+      return;
+    }
+    const tempSizeSpec = state.tempProductFile ? ($("inpTempProdSize")?.value.trim() || "") : "";
+    if (state.tempProductFile && !tempSizeSpec) {
+      showToast("请填写临时产品的真实尺寸说明（如：直径约 15cm，成年人单手可握），防止成片产品忽大忽小");
+      $("inpTempProdSize")?.focus();
       return;
     }
 
@@ -2357,6 +2737,9 @@ function bindEvents() {
       fd.append("reference_video", state.videoFile);
       if (state.tempProductFile) {
         fd.append("product_image", state.tempProductFile);
+        if (tempSizeSpec) {
+          fd.append("product_size_spec", tempSizeSpec);
+        }
         if (saveTempToLib) {
           fd.append("save_to_library", "true");
         }
@@ -2489,6 +2872,12 @@ function bindEvents() {
       return;
     }
 
+    const feedbackBtn = e.target.closest(".btn-feedback-job");
+    if (feedbackBtn) {
+      openFeedbackForJob(feedbackBtn.dataset.jid);
+      return;
+    }
+
     const detailBtn = e.target.closest(".btn-view-detail");
     if (detailBtn) {
       openJobDetailModal(detailBtn.dataset.jid);
@@ -2553,16 +2942,143 @@ function bindEvents() {
     true
   );
 
+  // 问题反馈板块交互
+  $("selFeedbackJob")?.addEventListener("change", (e) => {
+    state.feedbackSelectedJobId = e.target.value || "";
+    state.feedbackPreviewTrack = "sub";
+    renderFeedbackJobPreview();
+  });
+  $("feedbackJobPreview")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".fb-prev-track");
+    if (!btn) return;
+    state.feedbackPreviewTrack = btn.dataset.fbTrack || "sub";
+    renderFeedbackJobPreview();
+  });
+  $("feedbackTagChips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".fb-tag-btn");
+    if (!btn) return;
+    const tag = btn.dataset.tag || "";
+    if (!tag) return;
+    if (state.feedbackSelectedTags.has(tag)) {
+      state.feedbackSelectedTags.delete(tag);
+      btn.classList.remove("active");
+    } else {
+      state.feedbackSelectedTags.add(tag);
+      btn.classList.add("active");
+    }
+  });
+  $("feedbackForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const jid = $("selFeedbackJob")?.value || state.feedbackSelectedJobId;
+    if (!jid) {
+      showToast("请先选择一条要反馈的成片作品");
+      return;
+    }
+    const tags = Array.from(state.feedbackSelectedTags);
+    const desc = $("inpFeedbackDesc")?.value.trim() || "";
+    const shots = $("inpFeedbackShots")?.value.trim() || "";
+    if (!tags.length && !desc) {
+      showToast("请至少勾选一个问题类型，或填写具体现象说明");
+      return;
+    }
+    const btn = $("btnSubmitFeedback");
+    btn.disabled = true;
+    btn.textContent = "提交中...";
+    try {
+      await fetchJson("/api/remake/feedbacks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          job_id: jid,
+          issue_tags: tags,
+          user_description: desc,
+          affected_shots: shots,
+        }),
+      });
+      state.feedbackSelectedTags.clear();
+      document.querySelectorAll(".fb-tag-btn.active").forEach((b) => b.classList.remove("active"));
+      if ($("inpFeedbackDesc")) $("inpFeedbackDesc").value = "";
+      if ($("inpFeedbackShots")) $("inpFeedbackShots").value = "";
+      showToast("已提交给「成片质检员」，正在自动排查...");
+      await loadFeedbacks();
+    } catch (err) {
+      showToast(`提交失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "提交给质检员排查";
+    }
+  });
+  $("feedbackStatsBar")?.addEventListener("click", (e) => {
+    const pill = e.target.closest(".fb-stat-pill");
+    if (!pill) return;
+    state.feedbackFilterCat = pill.dataset.fbCat || "";
+    state.feedbackFilterCodeFixOnly = false;
+    if ($("selFeedbackCat")) $("selFeedbackCat").value = state.feedbackFilterCat;
+    if ($("chkFeedbackCodeFixOnly")) $("chkFeedbackCodeFixOnly").checked = false;
+    loadFeedbacks();
+  });
+  $("selFeedbackCat")?.addEventListener("change", (e) => {
+    state.feedbackFilterCat = e.target.value || "";
+    loadFeedbacks();
+  });
+  $("chkFeedbackCodeFixOnly")?.addEventListener("change", (e) => {
+    state.feedbackFilterCodeFixOnly = Boolean(e.target.checked);
+    loadFeedbacks();
+  });
+  $("feedbackList")?.addEventListener("click", async (e) => {
+    const detailBtn = e.target.closest(".btn-view-detail");
+    if (detailBtn) {
+      openJobDetailModal(detailBtn.dataset.jid);
+      return;
+    }
+    const retryBtn = e.target.closest(".btn-retry-fb");
+    if (retryBtn) {
+      try {
+        await fetchJson(`/api/remake/feedbacks/${encodeURIComponent(retryBtn.dataset.fid)}/retry`, { method: "POST" });
+        showToast("已重新派发给「成片质检员」排查");
+        await loadFeedbacks();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const delBtn = e.target.closest(".btn-del-fb");
+    if (delBtn) {
+      if (!window.confirm("确定删除这条问题反馈记录？")) return;
+      try {
+        await fetchJson(`/api/remake/feedbacks/${encodeURIComponent(delBtn.dataset.fid)}`, { method: "DELETE" });
+        showToast("已删除反馈记录");
+        await loadFeedbacks();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+  });
+
   // 页面切回前台时立即同步最新任务状态与公共产品库
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.user) {
       loadJobs();
       loadProducts();
+      loadFeedbacks();
     }
   });
 
   // 产品库弹窗
   $("btnAddProduct").addEventListener("click", () => openProductModal(null));
+  $("btnEditSelectedProdSize")?.addEventListener("click", () => {
+    const prod = getSelectedLibraryProduct();
+    if (prod) openProductModal(prod);
+  });
+  document.querySelectorAll(".size-chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const inp = $("inpModalProdSize");
+      if (inp) {
+        inp.value = btn.dataset.sizeTpl || "";
+        inp.focus();
+      }
+    });
+  });
   $("btnCloseProdModal").addEventListener("click", closeProductModal);
   $("btnCancelProdModal").addEventListener("click", closeProductModal);
   $("productModal").addEventListener("click", (e) => {
@@ -2606,10 +3122,16 @@ function bindEvents() {
   $("productModalForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("inpModalProdName").value.trim();
+    const sizeSpec = $("inpModalProdSize")?.value.trim() || "";
     const category = $("inpModalProdCat").value.trim();
     const sfxLabel = $("inpModalSfxLabel")?.value.trim() || "";
     if (!name) {
       showToast("请填写产品名称");
+      return;
+    }
+    if (!sizeSpec) {
+      showToast("请填写产品真实尺寸/比例说明（如：直径约 15cm，成年人单手可握）");
+      $("inpModalProdSize")?.focus();
       return;
     }
 
@@ -2620,7 +3142,7 @@ function bindEvents() {
         await fetchJson(`/api/remake/products/${encodeURIComponent(state.editingProductId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, category }),
+          body: JSON.stringify({ name, category, size_spec: sizeSpec }),
         });
         if (state.modalSfxFile) {
           const sfd = new FormData();
@@ -2635,16 +3157,22 @@ function bindEvents() {
             method: "DELETE",
           });
         }
-        showToast("产品信息与专属音效已更新");
+        showToast("产品信息、尺寸与音效已更新");
       } else {
         if (!state.modalImageFile) {
-          showToast("请先上传产品图片");
+          showToast("请先上传单品产品图片");
+          saveBtn.disabled = false;
+          return;
+        }
+        if ($("chkModalSingleSku") && !$("chkModalSingleSku").checked) {
+          showToast("请先勾选确认上传的是「单品单色纯图」（非 4 色合集/多图拼接）");
           saveBtn.disabled = false;
           return;
         }
         const fd = new FormData();
         fd.append("file", state.modalImageFile);
         fd.append("name", name);
+        fd.append("size_spec", sizeSpec);
         fd.append("category", category);
         if (state.modalSfxFile) {
           fd.append("sfx_file", state.modalSfxFile);
@@ -2697,6 +3225,9 @@ async function init() {
   setInterval(() => {
     if (!document.hidden && state.user) {
       loadJobs();
+      if (state.view === "feedback" || state.feedbacks.some((f) => f.status === "queued_qa" || f.status === "investigating")) {
+        loadFeedbacks();
+      }
     }
   }, 4000);
   // 每 15 秒静默同步一次前端接单开关状态

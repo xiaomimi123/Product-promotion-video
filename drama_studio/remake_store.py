@@ -38,6 +38,33 @@ RemakeJobStatus = Literal[
     "failed",
 ]
 
+FeedbackStatus = Literal[
+    "queued_qa",
+    "investigating",
+    "resolved",
+    "failed",
+]
+
+FeedbackCategory = Literal[
+    "user_note_overload",
+    "bad_product_asset",
+    "bad_reference_video",
+    "agent_plan_bug",
+    "model_physics_limit",
+    "pipeline_bug",
+    "unknown",
+]
+
+FEEDBACK_CATEGORY_LABELS: dict[str, str] = {
+    "user_note_overload": "用户备注过多/越界/冲突",
+    "bad_product_asset": "产品图或尺寸不规范",
+    "bad_reference_video": "参考原片选片不适配",
+    "agent_plan_bug": "接单 AI 写词/路由失误",
+    "model_physics_limit": "H3 模型物理局限/抽卡波动",
+    "pipeline_bug": "切镜/合成工程缺陷",
+    "unknown": "其他/待复核",
+}
+
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 AUDIO_OR_VIDEO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".ogg", ".flac", ".mp4", ".mov", ".m4v", ".webm"}
 
@@ -199,6 +226,7 @@ def init_remake_db() -> None:
                 audio_dedupe INTEGER NOT NULL DEFAULT 1,
                 reference_audio_rel TEXT NOT NULL DEFAULT '',
                 product_sfx_rel TEXT NOT NULL DEFAULT '',
+                product_size_spec TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -219,6 +247,8 @@ def init_remake_db() -> None:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN reference_audio_rel TEXT NOT NULL DEFAULT ''")
         if "product_sfx_rel" not in cols:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_sfx_rel TEXT NOT NULL DEFAULT ''")
+        if "product_size_spec" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_size_spec TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_jobs_owner ON remake_jobs(owner_user_id)")
         conn.execute(
             """
@@ -255,6 +285,7 @@ def init_remake_db() -> None:
                 sfx_filename TEXT NOT NULL DEFAULT '',
                 sfx_label TEXT NOT NULL DEFAULT '',
                 sfx_duration_sec REAL NOT NULL DEFAULT 0.0,
+                size_spec TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -267,6 +298,8 @@ def init_remake_db() -> None:
             conn.execute("ALTER TABLE remake_products ADD COLUMN sfx_label TEXT NOT NULL DEFAULT ''")
         if "sfx_duration_sec" not in prod_cols:
             conn.execute("ALTER TABLE remake_products ADD COLUMN sfx_duration_sec REAL NOT NULL DEFAULT 0.0")
+        if "size_spec" not in prod_cols:
+            conn.execute("ALTER TABLE remake_products ADD COLUMN size_spec TEXT NOT NULL DEFAULT ''")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS remake_meta (
@@ -275,6 +308,38 @@ def init_remake_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS remake_feedbacks (
+                feedback_id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                job_title TEXT NOT NULL DEFAULT '',
+                owner_user_id TEXT NOT NULL DEFAULT '',
+                submitter TEXT NOT NULL DEFAULT '同事',
+                issue_tags_json TEXT NOT NULL DEFAULT '[]',
+                user_description TEXT NOT NULL DEFAULT '',
+                affected_shots TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'queued_qa',
+                progress_text TEXT NOT NULL DEFAULT '已提交，等待成片质检员排查...',
+                error_text TEXT NOT NULL DEFAULT '',
+                qa_session_id TEXT NOT NULL DEFAULT '',
+                output_sheet_rel TEXT NOT NULL DEFAULT '',
+                qa_brief_rel TEXT NOT NULL DEFAULT '',
+                root_cause_category TEXT NOT NULL DEFAULT '',
+                root_cause_confidence TEXT NOT NULL DEFAULT '',
+                is_user_prompt_issue INTEGER NOT NULL DEFAULT 0,
+                needs_code_fix INTEGER NOT NULL DEFAULT 0,
+                diagnosis_summary TEXT NOT NULL DEFAULT '',
+                evidence_detail TEXT NOT NULL DEFAULT '',
+                actionable_advice TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_feedbacks_owner ON remake_feedbacks(owner_user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_feedbacks_job ON remake_feedbacks(job_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_feedbacks_status ON remake_feedbacks(status)")
         conn.commit()
     _seed_initial_products_once()
 
@@ -650,6 +715,50 @@ def normalize_audio_to_wav(src: Path, dst: Path, max_sec: float = 45.0) -> float
     return dur
 
 
+def normalize_product_reference_image(src: Path, dst: Path) -> Path:
+    """标准化产品参考图：自动修正 EXIF 旋转，并将透明底 RGBA 转为浅灰棚拍底（居中 72% 留白）防止模型误判尺寸。"""
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(src) as raw:
+            im = ImageOps.exif_transpose(raw)
+            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            if has_alpha:
+                rgba = im.convert("RGBA")
+                alpha = rgba.getchannel("A")
+                bbox = alpha.getbbox()
+                if bbox:
+                    rgba = rgba.crop(bbox)
+                canvas_size = 1024
+                max_side = int(canvas_size * 0.72)
+                w, h = rgba.size
+                if w > 0 and h > 0:
+                    scale = min(max_side / float(w), max_side / float(h))
+                    nw = max(1, int(round(w * scale)))
+                    nh = max(1, int(round(h * scale)))
+                    rgba = rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+                bg = Image.new("RGBA", (canvas_size, canvas_size), (244, 244, 244, 255))
+                ox = (canvas_size - rgba.width) // 2
+                oy = (canvas_size - rgba.height) // 2
+                bg.alpha_composite(rgba, (ox, oy))
+                out_rgb = bg.convert("RGB")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                out_rgb.save(dst, format="PNG")
+                return dst
+
+            rgb = im.convert("RGB")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.suffix.lower() in (".jpg", ".jpeg"):
+                rgb.save(dst, format="JPEG", quality=95)
+            else:
+                rgb.save(dst, format="PNG")
+            return dst
+    except Exception:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        return dst
+
+
 def _product_row_to_public(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     sfx_fn = str(d.get("sfx_filename") or "").strip()
@@ -658,6 +767,7 @@ def _product_row_to_public(row: sqlite3.Row) -> dict[str, Any]:
     d["sfx_label"] = str(d.get("sfx_label") or "").strip() if has_sfx else ""
     d["sfx_duration_sec"] = round(float(d.get("sfx_duration_sec") or 0.0), 2) if has_sfx else 0.0
     d["has_sfx"] = has_sfx
+    d["size_spec"] = str(d.get("size_spec") or "").strip()
     return d
 
 
@@ -764,12 +874,14 @@ def create_product(
     category: str = "",
     sfx_src: Path | None = None,
     sfx_label: str = "",
+    size_spec: str = "",
 ) -> dict[str, Any]:
-    """新增一个产品到公司共享产品库（可选同时绑定产品专属音效）。"""
+    """新增一个产品到公司共享产品库（支持记录真实尺寸比例与可选专属音效）。"""
     init_remake_db()
     clean_name = (name or "").strip()[:40]
     if not clean_name:
         raise ValueError("请填写产品名称。")
+    clean_size = (size_spec or "").strip()[:80]
     ext = image_src.suffix.lower()
     if ext not in IMAGE_EXTS:
         ext = ".png"
@@ -790,10 +902,10 @@ def create_product(
         conn.execute(
             """
             INSERT INTO remake_products (
-                product_id, name, category, filename, sfx_filename, sfx_label, sfx_duration_sec, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                product_id, name, category, filename, sfx_filename, sfx_label, sfx_duration_sec, size_spec, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (pid, clean_name, (category or "").strip()[:24], dest_name, sfx_name, clean_sfx_label, sfx_dur, now, now),
+            (pid, clean_name, (category or "").strip()[:24], dest_name, sfx_name, clean_sfx_label, sfx_dur, clean_size, now, now),
         )
         conn.commit()
     return get_product(pid)
@@ -803,17 +915,19 @@ def update_product(
     product_id: str,
     name: str | None = None,
     category: str | None = None,
+    size_spec: str | None = None,
 ) -> dict[str, Any]:
-    """修改产品库中的名称或分类。"""
+    """修改产品库中的名称、分类或真实尺寸说明。"""
     item = get_product(product_id)
     new_name = item["name"] if name is None else name.strip()[:40]
     if not new_name:
         raise ValueError("产品名称不能为空。")
     new_cat = item["category"] if category is None else category.strip()[:24]
+    new_size = item.get("size_spec", "") if size_spec is None else size_spec.strip()[:80]
     with _connect() as conn:
         conn.execute(
-            "UPDATE remake_products SET name = ?, category = ?, updated_at = ? WHERE product_id = ?",
-            (new_name, new_cat, utc_now_iso(), product_id),
+            "UPDATE remake_products SET name = ?, category = ?, size_spec = ?, updated_at = ? WHERE product_id = ?",
+            (new_name, new_cat, new_size, utc_now_iso(), product_id),
         )
         conn.commit()
     return get_product(product_id)
@@ -857,6 +971,7 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d["audio_dedupe"] = bool(d.get("audio_dedupe", 1))
     d["reference_audio_rel"] = d.get("reference_audio_rel") or ""
     d["product_sfx_rel"] = d.get("product_sfx_rel") or ""
+    d["product_size_spec"] = str(d.get("product_size_spec") or "").strip()
     raw_states = d.pop("shot_states_json", "{}") or "{}"
     try:
         parsed_states = json.loads(raw_states)
@@ -928,8 +1043,9 @@ def create_remake_job(
     audio_mode: RemakeAudioMode = "auto",
     audio_dedupe: bool = True,
     product_sfx_src: Path | None = None,
+    product_size_spec: str = "",
 ) -> dict[str, Any]:
-    """创建一条新的复刻任务，复制输入素材（含可选产品专属音效）并写入 SQLite 队列。"""
+    """创建一条新的复刻任务，复制输入素材（自动标准化透明底产品图，含可选专属音效与尺寸锚点）并写入 SQLite 队列。"""
     init_remake_db()
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     job_id = f"rm_{ts}_{uuid.uuid4().hex[:6]}"
@@ -942,9 +1058,10 @@ def create_remake_job(
     prod_ext = product_image_src.suffix.lower() or ".png"
     prod_dest = root / "input" / f"product{prod_ext}"
     shutil.copy2(product_image_src, prod_dest)
-    # 同步留一份默认位置到 assets/product_clean.<ext>，方便无文字原图直接复用
-    clean_dest = root / "assets" / f"product_clean{prod_ext}"
-    shutil.copy2(product_image_src, clean_dest)
+    # 同步输出标准化 RGB 参考图到 assets/product_clean.<ext>（RGBA 透明底自动铺浅灰棚拍底并居中留白）
+    clean_ext = ".png" if prod_ext in (".png", ".webp") else prod_ext
+    clean_dest = root / "assets" / f"product_clean{clean_ext}"
+    normalize_product_reference_image(product_image_src, clean_dest)
 
     product_sfx_rel = ""
     if product_sfx_src is not None and product_sfx_src.exists():
@@ -968,6 +1085,7 @@ def create_remake_job(
         audio_mode if audio_mode in ("auto", "preserve_source", "product_sfx", "ai_generated") else "auto"
     )
     clean_audio_dedupe = 1 if audio_dedupe else 0
+    clean_size_spec = (product_size_spec or "").strip()[:80]
     now = utc_now_iso()
 
     with _connect() as conn:
@@ -976,8 +1094,8 @@ def create_remake_job(
             INSERT INTO remake_jobs (
                 job_id, title, submitter, mode, note, status, progress_text,
                 reference_video_rel, product_image_rel, owner_user_id,
-                audio_mode, audio_dedupe, product_sfx_rel, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                audio_mode, audio_dedupe, product_sfx_rel, product_size_spec, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -993,6 +1111,7 @@ def create_remake_job(
                 clean_audio_mode,
                 clean_audio_dedupe,
                 product_sfx_rel,
+                clean_size_spec,
                 now,
                 now,
             ),
@@ -1106,6 +1225,17 @@ def has_job_in_status(status: RemakeJobStatus) -> bool:
     return row is not None
 
 
+def count_jobs_in_status(status: RemakeJobStatus) -> int:
+    """统计处于指定状态的任务数量。"""
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM remake_jobs WHERE status = ?",
+            (status,),
+        ).fetchone()
+    return int(row["cnt"]) if row is not None else 0
+
+
 def fail_stale_analyzing_jobs(timeout_sec: int) -> int:
     """将长时间未提交 plan.json 的 analyzing 任务标为失败，避免阻塞后续排队。"""
     if timeout_sec <= 0:
@@ -1148,14 +1278,14 @@ def fail_stale_analyzing_jobs(timeout_sec: int) -> int:
 
 
 def list_finished_jobs_with_open_terminals(limit: int = 50) -> list[dict[str, Any]]:
-    """列出已结束分析（非 analyzing）但仍挂载未关闭 Orca 终端句柄（term_*）的任务。"""
+    """列出已结束分析（非 analyzing）但仍挂载未关闭 Orca 受管 Worker（ctx_*）或终端句柄（term_*）的任务。"""
     init_remake_db()
     with _connect() as conn:
         rows = conn.execute(
             """
             SELECT * FROM remake_jobs
             WHERE status != 'analyzing'
-              AND agent_session_id LIKE 'term_%'
+              AND (agent_session_id LIKE 'ctx_%' OR agent_session_id LIKE 'term_%')
             ORDER BY updated_at ASC
             LIMIT ?
             """,
@@ -1378,3 +1508,353 @@ def enrich_jobs_queue_eta(jobs: list[dict[str, Any]], gpu_count: int = 1) -> lis
             j["queue_total_active"] = total_active
             j["eta_minutes"] = 0
     return jobs
+
+
+# =====================================================================
+# 成片问题反馈与专属质检诊断记录（remake_feedbacks）
+# =====================================================================
+
+
+def _feedback_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    raw_tags = d.pop("issue_tags_json", "[]") or "[]"
+    try:
+        parsed_tags = json.loads(raw_tags)
+        d["issue_tags"] = [str(x) for x in parsed_tags] if isinstance(parsed_tags, list) else []
+    except json.JSONDecodeError:
+        d["issue_tags"] = []
+    d["is_user_prompt_issue"] = bool(d.get("is_user_prompt_issue", 0))
+    d["needs_code_fix"] = bool(d.get("needs_code_fix", 0))
+    cat = str(d.get("root_cause_category") or "").strip()
+    d["root_cause_category"] = cat
+    d["root_cause_label"] = FEEDBACK_CATEGORY_LABELS.get(cat, "") if cat else ""
+    return d
+
+
+def create_remake_feedback(
+    job_id: str,
+    *,
+    owner_user_id: str,
+    submitter: str,
+    issue_tags: list[str],
+    user_description: str = "",
+    affected_shots: str = "",
+) -> dict[str, Any]:
+    """创建一条成片问题反馈工单并推入专属质检队列。"""
+    init_remake_db()
+    job = get_remake_job(job_id)
+    clean_tags = [str(t).strip()[:32] for t in (issue_tags or []) if str(t).strip()][:8]
+    clean_desc = (user_description or "").strip()[:800]
+    clean_shots = (affected_shots or "").strip()[:80]
+    if not clean_tags and not clean_desc:
+        raise ValueError("请至少勾选一个问题类型，或填写具体问题描述。")
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    feedback_id = f"fb_{ts}_{uuid.uuid4().hex[:6]}"
+    now = utc_now_iso()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO remake_feedbacks (
+                feedback_id, job_id, job_title, owner_user_id, submitter,
+                issue_tags_json, user_description, affected_shots,
+                status, progress_text, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                feedback_id,
+                job["job_id"],
+                str(job.get("title") or job["job_id"])[:80],
+                (owner_user_id or "").strip(),
+                (submitter or "同事").strip()[:24],
+                json.dumps(clean_tags, ensure_ascii=False),
+                clean_desc,
+                clean_shots,
+                "queued_qa",
+                "已提交，正在排队等待「成片质检员」排查...",
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    return get_remake_feedback(feedback_id)
+
+
+def get_remake_feedback(feedback_id: str) -> dict[str, Any]:
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM remake_feedbacks WHERE feedback_id = ?",
+            (feedback_id,),
+        ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"找不到问题反馈记录: {feedback_id}")
+    return _feedback_row_to_dict(row)
+
+
+def list_remake_feedbacks(
+    *,
+    owner_user_id: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
+    job_id: str | None = None,
+    needs_code_fix: bool | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    init_remake_db()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if owner_user_id is not None:
+        clauses.append("owner_user_id = ?")
+        params.append(owner_user_id)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if category:
+        clauses.append("root_cause_category = ?")
+        params.append(category)
+    if job_id:
+        clauses.append("job_id = ?")
+        params.append(job_id)
+    if needs_code_fix is not None:
+        clauses.append("needs_code_fix = ?")
+        params.append(1 if needs_code_fix else 0)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(max(1, min(500, int(limit))))
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM remake_feedbacks {where} ORDER BY created_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+    return [_feedback_row_to_dict(r) for r in rows]
+
+
+_ALLOWED_FEEDBACK_FIELDS = {
+    "status",
+    "progress_text",
+    "error_text",
+    "qa_session_id",
+    "output_sheet_rel",
+    "qa_brief_rel",
+    "root_cause_category",
+    "root_cause_confidence",
+    "is_user_prompt_issue",
+    "needs_code_fix",
+    "diagnosis_summary",
+    "evidence_detail",
+    "actionable_advice",
+}
+
+
+def update_remake_feedback(feedback_id: str, **fields: Any) -> dict[str, Any]:
+    init_remake_db()
+    updates = {k: v for k, v in fields.items() if k in _ALLOWED_FEEDBACK_FIELDS}
+    if "is_user_prompt_issue" in updates:
+        updates["is_user_prompt_issue"] = 1 if updates["is_user_prompt_issue"] else 0
+    if "needs_code_fix" in updates:
+        updates["needs_code_fix"] = 1 if updates["needs_code_fix"] else 0
+    updates["updated_at"] = utc_now_iso()
+    assign = ", ".join(f"{k} = ?" for k in updates)
+    vals = list(updates.values()) + [feedback_id]
+    with _connect() as conn:
+        cur = conn.execute(f"UPDATE remake_feedbacks SET {assign} WHERE feedback_id = ?", vals)
+        conn.commit()
+        if cur.rowcount == 0:
+            raise FileNotFoundError(f"找不到问题反馈记录: {feedback_id}")
+    return get_remake_feedback(feedback_id)
+
+
+def count_feedbacks_in_status(status: str) -> int:
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM remake_feedbacks WHERE status = ?",
+            (status,),
+        ).fetchone()
+    return int(row["cnt"] if row else 0)
+
+
+def claim_next_feedback(
+    from_status: FeedbackStatus,
+    to_status: FeedbackStatus,
+    progress_text: str,
+) -> dict[str, Any] | None:
+    """原子认领最早一条待质检反馈单（FIFO）。"""
+    init_remake_db()
+    now = utc_now_iso()
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT feedback_id FROM remake_feedbacks WHERE status = ? ORDER BY created_at ASC LIMIT 1",
+            (from_status,),
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        fid = str(row["feedback_id"])
+        conn.execute(
+            "UPDATE remake_feedbacks SET status = ?, progress_text = ?, error_text = '', updated_at = ? WHERE feedback_id = ? AND status = ?",
+            (to_status, progress_text, now, fid, from_status),
+        )
+        conn.commit()
+    return get_remake_feedback(fid)
+
+
+def save_feedback_diagnosis(
+    feedback_id: str,
+    *,
+    category: str,
+    is_user_prompt_issue: bool,
+    summary: str,
+    evidence: str = "",
+    advice: str = "",
+    confidence: str = "high",
+    needs_code_fix: bool | None = None,
+) -> dict[str, Any]:
+    """写入质检 Bot 的结构化诊断结论并将反馈单推进至 resolved。"""
+    clean_cat = (category or "").strip()
+    if clean_cat not in FEEDBACK_CATEGORY_LABELS:
+        clean_cat = "unknown"
+    clean_summary = (summary or "").strip()[:600]
+    if not clean_summary:
+        raise ValueError("诊断结论摘要 summary 不能为空。")
+    clean_conf = (confidence or "high").strip().lower()
+    if clean_conf not in ("high", "medium", "low"):
+        clean_conf = "medium"
+    auto_code_fix = clean_cat in ("agent_plan_bug", "pipeline_bug")
+    effective_code_fix = auto_code_fix if needs_code_fix is None else bool(needs_code_fix)
+    return update_remake_feedback(
+        feedback_id,
+        status="resolved",
+        progress_text="质检排查完成，已生成诊断报告",
+        error_text="",
+        root_cause_category=clean_cat,
+        root_cause_confidence=clean_conf,
+        is_user_prompt_issue=bool(is_user_prompt_issue),
+        needs_code_fix=effective_code_fix,
+        diagnosis_summary=clean_summary,
+        evidence_detail=(evidence or "").strip()[:2000],
+        actionable_advice=(advice or "").strip()[:1000],
+    )
+
+
+def mark_feedback_failed(feedback_id: str, reason: str) -> dict[str, Any]:
+    clean_reason = (reason or "").strip()[:500] or "质检排查失败"
+    return update_remake_feedback(
+        feedback_id,
+        status="failed",
+        progress_text="质检排查异常（可点击重试）",
+        error_text=clean_reason,
+    )
+
+
+def retry_remake_feedback(feedback_id: str) -> dict[str, Any]:
+    fb = get_remake_feedback(feedback_id)
+    if fb["status"] == "investigating":
+        raise ValueError("该反馈正在排查中，无需重试。")
+    return update_remake_feedback(
+        feedback_id,
+        status="queued_qa",
+        progress_text="已重新加入质检队列，等待「成片质检员」排查...",
+        error_text="",
+        qa_session_id="",
+    )
+
+
+def delete_remake_feedback(feedback_id: str) -> None:
+    fb = get_remake_feedback(feedback_id)
+    if fb["status"] == "investigating":
+        raise ValueError("该反馈正在质检排查中，暂不可删除。")
+    with _connect() as conn:
+        conn.execute("DELETE FROM remake_feedbacks WHERE feedback_id = ?", (feedback_id,))
+        conn.commit()
+    try:
+        fb_dir = remake_job_dir(fb["job_id"]) / "feedback" / feedback_id
+        if fb_dir.exists():
+            shutil.rmtree(fb_dir, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def list_finished_feedbacks_with_open_sessions(limit: int = 50) -> list[dict[str, Any]]:
+    init_remake_db()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM remake_feedbacks
+            WHERE status != 'investigating'
+              AND (qa_session_id LIKE 'ctx_%' OR qa_session_id LIKE 'term_%')
+            ORDER BY updated_at ASC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [_feedback_row_to_dict(r) for r in rows]
+
+
+def fail_stale_investigating_feedbacks(timeout_sec: int) -> int:
+    if timeout_sec <= 0:
+        return 0
+    init_remake_db()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    expired: list[str] = []
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT feedback_id, updated_at FROM remake_feedbacks WHERE status = 'investigating'"
+        ).fetchall()
+        for r in rows:
+            try:
+                upd = datetime.fromisoformat(str(r["updated_at"]))
+                if upd.tzinfo is None:
+                    upd = upd.replace(tzinfo=timezone.utc)
+                if (now_dt - upd).total_seconds() >= timeout_sec:
+                    expired.append(str(r["feedback_id"]))
+            except ValueError:
+                continue
+        for fid in expired:
+            conn.execute(
+                """
+                UPDATE remake_feedbacks
+                SET status = 'failed',
+                    progress_text = '质检排查超时（可点重试）',
+                    error_text = ?,
+                    updated_at = ?
+                WHERE feedback_id = ? AND status = 'investigating'
+                """,
+                (
+                    f"成片质检员超过 {timeout_sec}s 未回写诊断报告，已自动释放队列。",
+                    now_iso,
+                    fid,
+                ),
+            )
+        conn.commit()
+    return len(expired)
+
+
+def get_feedback_stats(*, owner_user_id: str | None = None) -> dict[str, Any]:
+    """统计反馈工单数量与 6 大归因分类分布（供管理员复盘及后续自动修复 Bot 巡检）。"""
+    items = list_remake_feedbacks(owner_user_id=owner_user_id, limit=500)
+    by_status: dict[str, int] = {"queued_qa": 0, "investigating": 0, "resolved": 0, "failed": 0}
+    by_category: dict[str, int] = {k: 0 for k in FEEDBACK_CATEGORY_LABELS}
+    user_prompt_count = 0
+    code_fix_count = 0
+    for it in items:
+        st = it.get("status", "")
+        if st in by_status:
+            by_status[st] += 1
+        cat = it.get("root_cause_category", "")
+        if cat in by_category:
+            by_category[cat] += 1
+        if it.get("is_user_prompt_issue"):
+            user_prompt_count += 1
+        if it.get("needs_code_fix"):
+            code_fix_count += 1
+    return {
+        "total": len(items),
+        "by_status": by_status,
+        "by_category": by_category,
+        "category_labels": FEEDBACK_CATEGORY_LABELS,
+        "user_prompt_issue_count": user_prompt_count,
+        "needs_code_fix_count": code_fix_count,
+    }

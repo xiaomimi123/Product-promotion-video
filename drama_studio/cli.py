@@ -11,13 +11,24 @@ from drama_studio import config
 from drama_studio.analyzer import ingest_reference_video
 from drama_studio.demo import create_demo_project
 from drama_studio.h3_client import H3ConfigError, MiniMaxH3Client, probe_h3_cluster
+from drama_studio.remake_agent import release_worker_for_job_if_external
+from drama_studio.remake_qa import (
+    dispatch_qa_for_feedback,
+    release_qa_worker_if_external,
+)
 from drama_studio.remake_store import (
+    FEEDBACK_CATEGORY_LABELS,
     RemakePlan,
+    get_feedback_stats,
     get_lan_ip,
+    get_remake_feedback,
     get_remake_job,
+    list_remake_feedbacks,
     list_remake_jobs,
+    mark_feedback_failed,
     mark_remake_job_failed,
     remake_job_dir,
+    save_feedback_diagnosis,
     save_remake_plan,
 )
 from drama_studio.remake_worker import (
@@ -289,6 +300,7 @@ def cmd_remake_submit_plan(
     raw = json.loads(target.read_text(encoding="utf-8"))
     plan = RemakePlan.model_validate(raw)
     updated = save_remake_plan(job_id, plan, queue_render=True)
+    release_worker_for_job_if_external(job_id)
     console.print(
         f"[green]方案校验通过并已进入副机渲染队列！[/green]\n"
         f"  任务: {updated['job_id']} ({updated['title']})\n"
@@ -322,6 +334,7 @@ def cmd_remake_fail(
 ) -> None:
     """将复刻任务显式标记为失败并回显错误原因到前端工作台。"""
     updated = mark_remake_job_failed(job_id, reason)
+    release_worker_for_job_if_external(job_id)
     console.print(f"[yellow]已标记任务失败:[/yellow] {updated['job_id']} -> {updated['error_text']}")
 
 
@@ -361,6 +374,120 @@ def cmd_remake_run(
         f"[green]成片已上架前端工作台！[/green]\n"
         f"  纯净母版: {remake_job_dir(job_id) / res['output_clean_rel']}\n"
         f"  贴字终稿: {(remake_job_dir(job_id) / res['output_subtitled_rel']) if res['output_subtitled_rel'] else '未启用字幕'}"
+    )
+
+
+@app.command("remake-feedback-list")
+def cmd_remake_feedback_list(
+    status: str | None = typer.Option(None, "--status", "-s", help="按状态筛选：queued_qa / investigating / resolved / failed"),
+    needs_code_fix: bool = typer.Option(False, "--needs-code-fix", help="仅列出需要工程/接单提示词修复的系统侧问题单"),
+) -> None:
+    """查看成片问题反馈工单与 6 大归因统计（亦供后续自动修复 Bot 巡检）。"""
+    items = list_remake_feedbacks(
+        status=status,
+        needs_code_fix=True if needs_code_fix else None,
+        limit=100,
+    )
+    stats = get_feedback_stats()
+    console.print(
+        f"[cyan]反馈总计 {stats['total']} 单[/cyan] | "
+        f"待排查 {stats['by_status']['queued_qa']} | 排查中 {stats['by_status']['investigating']} | "
+        f"已出报告 {stats['by_status']['resolved']} | 用户备注问题 {stats['user_prompt_issue_count']} | "
+        f"需系统/AI修复 {stats['needs_code_fix_count']}"
+    )
+    if not items:
+        console.print("[yellow]暂无符合条件的问题反馈。[/yellow]")
+        return
+    table = Table(title="成片问题反馈列表")
+    table.add_column("反馈ID", style="cyan")
+    table.add_column("关联任务")
+    table.add_column("反馈人")
+    table.add_column("状态", style="magenta")
+    table.add_column("归因分类")
+    table.add_column("结论摘要")
+    for it in items:
+        cat_txt = it.get("root_cause_label") or it.get("root_cause_category") or "-"
+        if it.get("needs_code_fix"):
+            cat_txt = f"{cat_txt} [待修复]"
+        table.add_row(
+            it["feedback_id"],
+            f"{it['job_id']} ({it['job_title'][:14]})",
+            it["submitter"],
+            it["status"],
+            cat_txt,
+            (it.get("diagnosis_summary") or it.get("user_description") or "")[:40],
+        )
+    console.print(table)
+
+
+@app.command("remake-feedback-report")
+def cmd_remake_feedback_report(
+    feedback_id: str = typer.Argument(..., help="反馈工单 ID，如 fb_20261223_..."),
+    file: Path | None = typer.Option(None, "--file", "-f", help="诊断 JSON 文件路径（推荐，避免 PowerShell 转义）"),
+    category: str = typer.Option("unknown", "--category", "-c", help="归因分类枚举"),
+    summary: str = typer.Option("", "--summary", help="直白中文核心结论"),
+    evidence: str = typer.Option("", "--evidence", help="具体排查证据（哪镜/哪句备注/哪个字段）"),
+    advice: str = typer.Option("", "--advice", help="下次改进建议"),
+    confidence: str = typer.Option("high", "--confidence", help="置信度 high|medium|low"),
+    user_prompt_issue: bool = typer.Option(False, "--user-prompt-issue/--no-user-prompt-issue", help="是否由用户备注过多/越界导致"),
+    needs_code_fix: bool | None = typer.Option(None, "--needs-code-fix/--no-needs-code-fix", help="是否属于需系统/接单Prompt修复的缺陷"),
+) -> None:
+    """回写成片质检员的结构化诊断报告并推进反馈单为 resolved。"""
+    import json
+
+    if file is not None:
+        if not file.exists():
+            console.print(f"[red]找不到诊断 JSON 文件:[/red] {file}")
+            raise typer.Exit(code=1)
+        raw = json.loads(file.read_text(encoding="utf-8"))
+        category = str(raw.get("category") or category)
+        summary = str(raw.get("summary") or summary)
+        evidence = str(raw.get("evidence") or evidence)
+        advice = str(raw.get("advice") or advice)
+        confidence = str(raw.get("confidence") or confidence)
+        user_prompt_issue = bool(raw.get("is_user_prompt_issue", user_prompt_issue))
+        if "needs_code_fix" in raw and raw["needs_code_fix"] is not None:
+            needs_code_fix = bool(raw["needs_code_fix"])
+
+    updated = save_feedback_diagnosis(
+        feedback_id,
+        category=category,
+        is_user_prompt_issue=user_prompt_issue,
+        summary=summary,
+        evidence=evidence,
+        advice=advice,
+        confidence=confidence,
+        needs_code_fix=needs_code_fix,
+    )
+    release_qa_worker_if_external(feedback_id)
+    console.print(
+        f"[green]质检诊断报告已回写成功！[/green]\n"
+        f"  反馈单: {updated['feedback_id']} | 关联任务: {updated['job_id']}\n"
+        f"  归因分类: {updated['root_cause_label']} ({updated['root_cause_category']})\n"
+        f"  用户填词问题: {updated['is_user_prompt_issue']} | 需系统修复: {updated['needs_code_fix']}"
+    )
+
+
+@app.command("remake-feedback-fail")
+def cmd_remake_feedback_fail(
+    feedback_id: str = typer.Argument(..., help="反馈工单 ID"),
+    reason: str = typer.Option(..., "--reason", "-r", help="失败原因"),
+) -> None:
+    """显式标记质检反馈排查失败并释放窗口。"""
+    updated = mark_feedback_failed(feedback_id, reason)
+    release_qa_worker_if_external(feedback_id)
+    console.print(f"[yellow]已标记反馈排查失败:[/yellow] {updated['feedback_id']} -> {updated['error_text']}")
+
+
+@app.command("remake-feedback-qa")
+def cmd_remake_feedback_qa(
+    feedback_id: str = typer.Argument(..., help="反馈工单 ID"),
+) -> None:
+    """手动触发「成片质检员」排查单条问题反馈。"""
+    updated = dispatch_qa_for_feedback(feedback_id)
+    console.print(
+        f"[green]已唤起成片质检员！[/green]\n"
+        f"  反馈单: {updated['feedback_id']} | 会话: {updated.get('qa_session_id') or '(已投递)'}"
     )
 
 

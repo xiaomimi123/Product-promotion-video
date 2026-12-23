@@ -126,3 +126,13 @@
    - 更新 `drama_studio/web/static/index.html` 中 `styles.css?v=<X.Y.Z>`、`app.js?v=<X.Y.Z>` 及默认显示文本；
    - 更新 `drama_studio/web/static/remake.js` 与 `drama_studio/web/static/app.js` 顶部的 `const FRONTEND_VERSION = "<X.Y.Z>";`。
 3. **同步仓库变更记录**：将本次升级要点追加到根目录 `CHANGELOG.md`，并运行 `uv run pytest -q` 验证版本号一致性测试通过。
+
+---
+
+## 九、成片质检员（QA Bot）问题反馈排查规范
+
+当用户要求复盘 8767 工作台「问题反馈」工单、排查单条成片缺陷原因或筛选待系统修复的缺陷清单时，遵循 `.agents/skills/remake-qa-inspector/SKILL.md`：
+1. **单票排查省流铁律**：严禁读取整条 `.mp4` 视频或扫描项目源码，单轮并行只读 `qa_brief.md`、`plan.json`、产品图、`contact_sheet.jpg` 与成片对比拼图 `output_contact_sheet.jpg`（2～3 轮完结）；
+2. **6 大标准归因**：必须归入 `user_note_overload` / `bad_product_asset` / `bad_reference_video` / `agent_plan_bug` / `model_physics_limit` / `pipeline_bug` / `unknown`，明确标记 `is_user_prompt_issue` 与 `needs_code_fix`（`agent_plan_bug` 与 `pipeline_bug` 默认 `true`，供后续自动修复 Bot 巡检）；
+3. **CLI 协议**：使用 `uv run drama-studio remake-feedback-list [--needs-code-fix]` 查询统计，使用 `uv run drama-studio remake-feedback-report <feedback_id> --file <diagnosis.json>` 回写报告。
+

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
-  <link rel="stylesheet" href="/static/remake.css?v=1.12.0" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.15.0" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -66,7 +66,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.12.0</span>
+        <span id="authVersionLabel">版本 v1.15.0</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -114,6 +114,14 @@
             </svg>
             <span>产品库</span>
             <span id="navProdCount" class="nav-count">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="feedback">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+            </svg>
+            <span>问题反馈</span>
+            <span id="navFeedbackCount" class="nav-count">0</span>
           </button>
 
           <button type="button" id="navUsersBtn" class="nav-item hidden" data-view="users">
@@ -186,7 +194,7 @@
             <line x1="12" y1="16" x2="12" y2="12"></line>
             <line x1="12" y1="8" x2="12.01" y2="8"></line>
           </svg>
-          <span id="frontendVersionText">版本 v1.12.0</span>
+          <span id="frontendVersionText">版本 v1.15.0</span>
           <span id="versionUpdateTag" class="version-pill">更新日志</span>
         </button>
       </div>
@@ -244,7 +252,7 @@
                   <line x1="12" y1="3" x2="12" y2="15"></line>
                 </svg>
                 <div class="drop-title">拖拽或点击上传 MP4 / MOV 视频</div>
-                <div class="drop-sub">支持竖屏爆款视频，提交前可直接预览确认</div>
+                <div class="drop-sub">支持竖屏爆款视频（时长不超过 30 秒），提交前可直接预览确认</div>
               </div>
               <div id="videoSelected" class="video-preview hidden">
                 <video id="videoLocalPreview" muted playsinline controls preload="auto"></video>
@@ -253,6 +261,7 @@
                 <div id="videoFileName" class="video-caption"></div>
               </div>
             </div>
+            <div id="videoDurationError" class="video-limit-error hidden" role="alert"></div>
           </div>
 
           <!-- Step 2 -->
@@ -269,10 +278,26 @@
             </div>
             <input id="inpTempProduct" type="file" accept="image/*" hidden />
             <div id="createProductGrid" class="create-prod-grid"></div>
-            <label id="saveTempProdRow" class="inline-check hidden">
-              <input id="chkSaveTempProd" type="checkbox" checked />
-              <span>将这张临时产品图顺便保存到公司产品库（方便下次直接点选）</span>
-            </label>
+            <div id="createProductSizeBar" class="product-size-bar hidden">
+              <span id="createProductSizeText"></span>
+              <button type="button" id="btnEditSelectedProdSize" class="link-btn hidden">去补充尺寸 →</button>
+            </div>
+            <div id="tempProductSpecBox" class="temp-prod-spec-box hidden">
+              <div class="temp-prod-spec-hint">
+                <strong>单品纯图提醒：</strong>请上传<strong>单个单色产品</strong>清晰图，勿传 4 色合集图或细节拼接图（易导致视频里产品忽大忽小）。
+              </div>
+              <input
+                id="inpTempProdSize"
+                class="text-input"
+                type="text"
+                maxlength="80"
+                placeholder="产品真实尺寸（必填）：如 直径约 15cm（拍扁约 22cm），成年人单手可握"
+              />
+              <label id="saveTempProdRow" class="inline-check">
+                <input id="chkSaveTempProd" type="checkbox" checked />
+                <span>将这张临时单品图及尺寸顺便保存到公司产品库（方便下次直接点选）</span>
+              </label>
+            </div>
           </div>
 
           <!-- Step 3 -->
@@ -444,9 +469,14 @@
         <div class="view-header-row">
           <div>
             <h1>公司产品库</h1>
-            <p>集中管理常用产品图与中文名称，所有同事新建复刻任务时可直接点选。</p>
+            <p>集中管理常用产品图、真实尺寸与专属音效，所有同事新建复刻任务时可直接点选。</p>
           </div>
           <button type="button" id="btnAddProduct" class="btn-primary">+ 添加产品</button>
+        </div>
+
+        <div class="product-spec-banner">
+          <strong>产品入库铁律（防视频中产品忽大忽小）：</strong>
+          <span>① <strong>只传单品单色纯图</strong>（1 张图只放 1 个产品，严禁把 4 色合集图、带局部放大圈的详情图直接入库）；② <strong>必须填写产品真实尺寸</strong>（厘米数 + 与人手比例），AI 写每镜提示词时会自动锁死比例。</span>
         </div>
 
         <div id="libraryToolbar" class="library-toolbar hidden">
@@ -457,6 +487,95 @@
         <div id="libraryGrid" class="library-grid"></div>
         <div id="libraryEmpty" class="empty-card hidden">
           产品库还是空的，点击右上角「+ 添加产品」上传第一张公司产品图。
+        </div>
+      </section>
+
+      <!-- 板块 3.5：成片问题反馈与 AI 质检排查 -->
+      <section id="viewFeedback" class="view-pane view-wide hidden">
+        <div class="view-header-row">
+          <div>
+            <h1>问题反馈与 AI 质检</h1>
+            <p id="feedbackViewSubtitle">选择自己生成的成片提交异常现象，专属「成片质检员」将自动对照原片、成片、产品图与提单备注排查根因。</p>
+          </div>
+        </div>
+
+        <!-- 管理员归因统计看板（仅管理员可见） -->
+        <div id="feedbackStatsBar" class="feedback-stats-bar hidden"></div>
+
+        <!-- 提交反馈卡片 -->
+        <form id="feedbackForm" class="card feedback-form-card">
+          <div class="feedback-form-head">
+            <div class="section-title">提交成片问题反馈</div>
+            <span class="muted-small">提交后后台自动生成对比取证包并唤起专属质检员，不占用显卡渲染</span>
+          </div>
+
+          <div class="feedback-form-grid">
+            <div class="feedback-form-left">
+              <div class="modal-field">
+                <label for="selFeedbackJob">1. 选择要反馈的成片作品</label>
+                <select id="selFeedbackJob" class="text-input">
+                  <option value="">请选择一条已生成的成片...</option>
+                </select>
+              </div>
+
+              <div class="modal-field">
+                <label>2. 勾选遇到的问题（可多选）</label>
+                <div id="feedbackTagChips" class="feedback-tag-chips">
+                  <button type="button" class="fb-tag-btn" data-tag="产品忽大忽小 / 比例失真">产品忽大忽小 / 比例失真</button>
+                  <button type="button" class="fb-tag-btn" data-tag="产品变形 / 货不对板">产品变形 / 货不对板</button>
+                  <button type="button" class="fb-tag-btn" data-tag="穿模 / 手部或动作怪异">穿模 / 手部或动作怪异</button>
+                  <button type="button" class="fb-tag-btn" data-tag="宠物/背景不统一或未按备注换">宠物/背景不统一或未按备注换</button>
+                  <button type="button" class="fb-tag-btn" data-tag="声音异常 / 混中文 / 丢产品音效">声音异常 / 混中文 / 丢产品音效</button>
+                  <button type="button" class="fb-tag-btn" data-tag="画质糊 / AI感重 / 闪烁">画质糊 / AI感重 / 闪烁</button>
+                  <button type="button" class="fb-tag-btn" data-tag="其他问题">其他问题</button>
+                </div>
+              </div>
+
+              <div class="modal-field">
+                <label for="inpFeedbackShots">3. 问题出现的镜头或秒数（选填）</label>
+                <input id="inpFeedbackShots" class="text-input" type="text" maxlength="80" placeholder="例如：S03 或 第 5~8 秒（留空则全片核查）" />
+              </div>
+
+              <div class="modal-field">
+                <label for="inpFeedbackDesc">4. 具体现象说明（选填）</label>
+                <textarea id="inpFeedbackDesc" class="text-area" rows="3" maxlength="800" placeholder="简单描述画面哪里不对，例如：第 3 镜飞碟球突然缩小、或背景没按备注换成草坪..."></textarea>
+              </div>
+
+              <div class="feedback-form-actions">
+                <span class="muted-small">质检员将自动核查提单备注、产品图、尺寸与 AI 提示词，给出清晰改进建议</span>
+                <button id="btnSubmitFeedback" type="submit" class="btn-primary">提交给质检员排查</button>
+              </div>
+            </div>
+
+            <div id="feedbackJobPreview" class="feedback-job-preview">
+              <div class="feedback-preview-empty">在左侧选择一条已生成的成片后，这里将自动展示视频回放与当时提交的备注/产品信息。</div>
+            </div>
+          </div>
+        </form>
+
+        <!-- 反馈记录与质检诊断列表 -->
+        <div class="feedback-list-section">
+          <div class="done-toolbar">
+            <div class="section-title">反馈与诊断记录 <span id="feedbackCountTag" class="soft-count">0</span></div>
+            <div id="feedbackAdminToolbar" class="toolbar-right hidden">
+              <select id="selFeedbackCat" class="filter-select" aria-label="按归因分类筛选">
+                <option value="">全部归因分类</option>
+                <option value="user_note_overload">用户备注过多/越界/冲突</option>
+                <option value="bad_product_asset">产品图或尺寸不规范</option>
+                <option value="bad_reference_video">参考原片选片不适配</option>
+                <option value="agent_plan_bug">接单 AI 写词/路由失误</option>
+                <option value="model_physics_limit">H3 模型物理局限/抽卡波动</option>
+                <option value="pipeline_bug">切镜/合成工程缺陷</option>
+                <option value="unknown">其他/待复核</option>
+              </select>
+              <label class="inline-check feedback-fix-filter">
+                <input id="chkFeedbackCodeFixOnly" type="checkbox" />
+                <span>只看需系统/AI修复</span>
+              </label>
+            </div>
+          </div>
+          <div id="feedbackList" class="feedback-list"></div>
+          <div id="feedbackEmpty" class="empty-card hidden">暂无问题反馈记录。若成片出现比例、穿模或换景异常，可在上方选作品一键提交给「成片质检员」排查。</div>
         </div>
       </section>
 
@@ -482,24 +601,56 @@
         <button type="button" id="btnCloseProdModal" class="modal-close">×</button>
       </div>
       <form id="productModalForm" class="modal-body">
+        <div class="modal-spec-notice">
+          <strong>上传规范（防止生成视频产品忽大忽小）：</strong>
+          <ul>
+            <li>✅ <strong>单品单色纯图</strong>：1 张图里只放 1 个产品主体（白底/浅灰底最佳，透明底系统会自动转浅灰棚拍底居中留白）</li>
+            <li>❌ <strong>严禁多色合集 / 拼图</strong>：不要把 4 个颜色的球挤在一张图里，也不要带促销文字、箭头或局部放大圈</li>
+            <li>✅ <strong>必填真实尺寸</strong>：填一次全员复用，自动注入每镜提示词锁死跨镜大小</li>
+          </ul>
+        </div>
+
         <div id="modalImageField" class="modal-field">
-          <label>产品图片</label>
+          <label>产品单品图（仅单个单色主体）</label>
           <input id="inpModalProdImg" type="file" accept="image/*" hidden />
           <div id="modalImgDrop" class="modal-img-drop">
-            <div id="modalImgPlaceholder" class="muted-small">点击上传清晰产品图（PNG / JPG）</div>
+            <div id="modalImgPlaceholder" class="muted-small">点击上传清晰单品图（PNG / JPG，勿传多色合集图）</div>
             <img id="modalImgPreview" class="hidden" alt="预览" />
           </div>
         </div>
 
         <div class="modal-field">
           <label for="inpModalProdName">产品名称</label>
-          <input id="inpModalProdName" class="text-input" type="text" required maxlength="40" placeholder="如：蓝色6灯飞碟球" />
+          <input id="inpModalProdName" class="text-input" type="text" required maxlength="40" placeholder="如：红色6灯飞碟球（建议注明单色）" />
+        </div>
+
+        <div class="modal-field">
+          <label for="inpModalProdSize">产品真实尺寸 / 比例说明 <span class="req-star">*必填</span></label>
+          <input
+            id="inpModalProdSize"
+            class="text-input"
+            type="text"
+            required
+            maxlength="80"
+            placeholder="如：直径约 15cm（拍扁飞碟约 22cm），成年人单手可握"
+          />
+          <div class="size-quick-chips" aria-label="快捷尺寸模板">
+            <button type="button" class="size-chip-btn" data-size-tpl="直径约 8cm，成年人掌心大小">掌心 ~8cm</button>
+            <button type="button" class="size-chip-btn" data-size-tpl="直径约 15cm（拍扁约 22cm），成年人单手可握">飞碟球 ~15cm</button>
+            <button type="button" class="size-chip-btn" data-size-tpl="长约 26cm，套在成年人手掌上的手偶大小">手偶 ~26cm</button>
+            <button type="button" class="size-chip-btn" data-size-tpl="高约 20cm × 宽约 12cm，矿泉水瓶大小">水瓶大小 ~20cm</button>
+          </div>
         </div>
 
         <div class="modal-field">
           <label for="inpModalProdCat">分类标签（选填）</label>
           <input id="inpModalProdCat" class="text-input" type="text" maxlength="24" placeholder="如：宠物玩具 / 家居好物" />
         </div>
+
+        <label id="modalSingleSkuRow" class="inline-check modal-sku-check">
+          <input id="chkModalSingleSku" type="checkbox" />
+          <span><strong>我已确认</strong>：本图仅含单个单色产品主体（非 4 色合集图、非多图拼接）</span>
+        </label>
 
         <div class="modal-field">
           <label>产品专属音效（选填 · 发声玩具/招牌声效推荐绑定）</label>
@@ -784,7 +935,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.12.0</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.15.0</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -794,6 +945,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/remake.js?v=1.12.0"></script>
+  <script src="/static/remake.js?v=1.15.0"></script>
 </body>
 </html>

@@ -1,5 +1,48 @@
 # Changelog
 
+## 2026-12-23（前端 v1.15.0 · 左侧栏「问题反馈与 AI 质检」+ 专属「成片质检员」受管 Worker）
+- **新增成片问题反馈与 AI 自动质检排查闭环（`drama_studio/remake_qa.py`、`drama_studio/remake_store.py`、`drama_studio/remake_worker.py`、`drama_studio/web/app.py`、`drama_studio/cli.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
+  - **SQLite 反馈表与 6 大归因体系**：新增 `remake_feedbacks` 表，支持 `user_note_overload`（用户备注过多/越界/冲突）、`bad_product_asset`（产品图/尺寸不规范）、`bad_reference_video`（原片不适配）、`agent_plan_bug`（接单 AI 失误）、`model_physics_limit`（H3 模型波动）、`pipeline_bug`（工程合成缺陷）六大归因，并持久化 `is_user_prompt_issue` 与 `needs_code_fix`（为下一阶段全自动 AI 修复升级 Bot 预留标准巡检工单）。
+  - **专属「成片质检员」受管 Worker（自动关窗、不占显卡）**：收到反馈后后台纯 CPU <2 秒自动从成片抽帧生成 `output_contact_sheet.jpg` + `qa_brief.md`，独立低优先级派发 Orca 受管 Worker（`gemini-helium` + `medium`，2~3 轮省流完结），完单/失败/超时自动 `worker-release` / `worker-stop` 释放关闭窗口；新增 CLI 命令 `remake-feedback-list`、`remake-feedback-report`、`remake-feedback-fail`、`remake-feedback-qa`。
+  - **前端「问题反馈」板块与角色分层视图（`v1.15.0`）**：左侧栏新增「问题反馈」（成片库卡片支持一键「反馈」带入当前作品）；员工仅可选本人作品且看到温和建设性的原因解读与改进建议；管理员可看全员 6 大归因统计看板、原始 `plan.json` 核查证据、成片对比拼图及「只看需系统/AI修复」筛选。
+  - 新增端到端回归测试 `test_feedback_qa_lifecycle_and_role_isolation`（`tests/test_remake_workbench.py`）。
+
+## 2026-12-23（前端 v1.14.0 · 产品库单品纯图规范 + 真实尺寸锚点锁死跨镜比例）
+- **系统根治生成视频中产品忽大忽小问题（`drama_studio/remake_store.py`、`drama_studio/web/app.py`、`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
+  - **产品库尺寸锚点持久化**：`remake_products` 新增 `size_spec`、`remake_jobs` 新增 `product_size_spec`（SQLite 自动迁移）；选产品库商品提单时自动继承该产品的真实尺寸锚点，并同步写入 `analysis_brief.md` 与接单派发 Prompt。
+  - **前端强规范与引导**：产品库新增/编辑弹窗加入单品单色纯图强提醒（严禁 4 色合集图/拼图）、必填「产品真实尺寸/比例说明」与快捷模板按钮、入库单品勾选确认；产品卡片直观展示尺寸或「待补尺寸」标识；新建页选产品时展示关联尺寸（历史旧产品支持一键补充），临时上传同步必填尺寸。
+  - **RGBA 透明底自动棚拍标准化**：新增 `normalize_product_reference_image()`，建单生成 `assets/product_clean.png` 时自动把 RGBA 透明底产品图转为 `1024×1024` 浅灰棚拍底（`#F4F4F4`）+ 72% 居中留白 RGB 图，消除透明边缘与爆框比例偏差。
+  - **派单 Prompt 强制尺寸锁死铁律**：`build_remake_analysis_prompt()` 要求每镜 `<Subject 1>` 复用统一英文物理尺寸锚点、每镜 `detailed_description` 显式贴合原片物体轮廓尺寸，且 `remix` 替换宠物必须与原片同体型量级。
+  - 补充端到端回归测试 `test_product_size_spec_and_rgba_normalization`（`tests/test_remake_workbench.py`）。
+
+## 2026-12-22（8767 受管 Worker 启动自愈与派单错峰优化）
+- **受管 Worker 启动失败自动释放残余红点窗 + 指数退避重试（`drama_studio/remake_agent.py`、`drama_studio/config.py`、`.env.example`）**：
+  - 新增 `REMAKE_AGENT_WORKER_START_RETRIES`（默认 `2`，即最多 3 次尝试）与 `REMAKE_AGENT_WORKER_RETRY_DELAY_SEC`（默认 `4.0` 秒，指数退避 `4s`、`8s`）。
+  - `worker-start` 失败时（覆盖 `start_failed`、`dispatch_input`、`lost track of its models`、`Antigravity couldn't start` 等），自动从 JSON（含 `residualResources`/`details`）或文本中提取残余 `dispatchId`（`ctx_*`），立刻调用 `worker-release`（必要时 `worker-stop` 兜底）清理残余红点标签页；瞬态启动失败自动退避重试（排除明确额度耗尽错误），重试耗尽后仍确保最后一次残余窗口已释放并给出清晰报错。
+- **派单并发上限 + 启动错峰冷却（`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`、`drama_studio/remake_store.py`、`drama_studio/config.py`）**：
+  - 新增 `REMAKE_AGENT_WORKER_START_COOLDOWN_SEC`（默认 `4.0` 秒）进程级启动错峰锁，确保相邻两次 `worker-start` 至少间隔冷却时长，避免瞬时并发撞击 Antigravity 后台。
+  - 新增 `REMAKE_AGENT_WORKER_MAX_CONCURRENT`（默认 `1`，需要时可通过 `.env` 调大）与 `count_jobs_in_status()` / `dispatch_next_waiting_analysis_job()`，明确约束第 2 阶段同时运行的受管 Worker 并发数。
+  - 在 `tests/test_remake_workbench.py` 补齐 3 组单元测试，覆盖残余红点窗自动释放与重试成功、重试耗尽全量释放与清晰报错、以及启动错峰冷却与并发上限控制。
+
+## 2026-12-22（前端 v1.13.0 · 新建复刻参考视频 30 秒时长上限前后端双校验）
+- **新增参考视频 30 秒时长上限拦截（`drama_studio/config.py`、`drama_studio/web/app.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
+  - 后端新增 `REMAKE_MAX_VIDEO_DURATION_SEC`（默认 `30` 秒，含 0.5 秒封装容差）与 `_validate_reference_video_duration()`，在 `POST /api/remake/jobs` 和 `POST /api/remake/preview-video` 中用 `ffprobe` 硬拦截超长视频（返回 `400` 明确提示）。
+  - 前端在选视频阶段即时读取元数据时长（并在预览文件名旁展示精确秒数），超过 30 秒立刻清空并展示醒目红框提示；Windows H.265/MOV 走服务端兼容预览时也会即时触发 400 超长拦截。
+  - 新增端到端回归测试 `test_remake_video_duration_limit`（`tests/test_remake_workbench.py`）。
+
+## 2026-12-21（受管 Worker 新增专属模型与思考档位配置）
+- **新增受管 Worker 模型与思考档位环境变量（`drama_studio/config.py`、`.env.example`、`drama_studio/remake_agent.py`）**：
+  - 新增 `REMAKE_AGENT_WORKER_MODEL`（默认 `gemini-helium`）与 `REMAKE_AGENT_WORKER_EFFORT`（默认 `medium`），与旧版 `launch` 模式的 `REMAKE_AGENT_MODEL` / `REMAKE_AGENT_EFFORT` 解耦；设为空字符串时回退 Orca 默认配置。
+  - `worker-start` 拼装命令时，只要 `REMAKE_AGENT_WORKER_MODEL` 非空即显式传入 `--model <id>`，若同时配置了 `REMAKE_AGENT_WORKER_EFFORT` 则显式传入 `--effort <level>`；并将实际生效的 `worker_model` / `worker_effort` 同步写入 `agent_dispatch.json` 便于排查。
+  - 补充单元测试 `test_managed_worker_model_and_effort_config_variants`（`tests/test_remake_workbench.py`）并完成真机冒烟验证（`model=gemini-helium`、`effort=medium` 与完单自动释放至 `terminalState=released`）。
+
+## 2026-12-21（8767 复刻工作台改用 Orca 受管 Worker 自动接单与自动关窗）
+- **第 2 阶段自动派单升级为 Orca 受管 Worker（方案 A：`orca orchestration worker-start` + 自动释放关窗）**：
+  - `drama_studio/config.py` 与 `.env.example` 新增 `REMAKE_AGENT_DISPATCH_MODE`（默认 `worker`，向下兼容旧版 `launch`）、`REMAKE_AGENT_COORDINATOR_HANDLE`、`REMAKE_AGENT_RUN_ID` 与 `REMAKE_AGENT_WORKER_STOP_GRACE_SEC`（默认 20 秒）。
+  - `drama_studio/remake_agent.py` 新增 `ensure_orca_coordinator()`：面向无 `ORCA_TERMINAL_HANDLE` 的独立后台进程（如 `workbench_watchdog.ps1`），自动复用并持久化全机唯一的轻量协调器终端（`remake-workbench-coordinator`）与编排 `Run`（`projects/remake_jobs/.orca_coordinator.json`），协调器失效时自动重建重试；派单改走 `orca orchestration worker-start --spec-file agent_prompt.md`（不传 `--keep-open`，避免 PowerShell 引号转义，原生以 Structured Chat 模式稳定运行且支持 `--model` / `--effort`），并在 `agent_dispatch.json` 完整落盘 `dispatch_id` / `task_id` / `run_id` / `coordinator_handle` / `terminal`。
+  - `drama_studio/remake_agent.py`、`drama_studio/remake_store.py`、`drama_studio/remake_worker.py`、`drama_studio/cli.py` 与 `drama_studio/web/app.py` 贯通 `ctx_*` 受管 Worker 生命周期：任务指令新增完单 `worker_done` 汇报指引；后台快检兼容 `worker-show` + `worker-read`（含 transcript 额度/异常捕获）；任务提交 `plan.json`、失败、无额度、超时、重试或删除时自动通过 `worker-release`（已 settled 秒关）与 `worker-stop`（超时/忘发 `worker_done` 兜底强关）即时关闭窗口并标为 `closed:ctx_*`，外部手工执行 `remake-submit-plan` / `remake-fail` 亦自动释放窗口且内置防 Worker 自杀保护。
+  - 补充 2 组受管 Worker 回归测试（`tests/test_remake_workbench.py`），全部 30 项测试通过并完成独立后台环境真机自动开窗 + 自动关窗验证。
+
 ## 2026-12-21（接单 Bot 极速低耗优化 + 前端 v1.12.0 任务状态页拆分）
 - **接单 Bot 彻底根治历史窗口积压与重启误唤醒（方案 A：`--surface terminal` + 完单即销毁标签页）**：
   - 将默认派单表面切换为 `REMAKE_AGENT_SURFACE=terminal`（`drama_studio/config.py`、`.env.example`、`.env`），派单时自动将完整省流指令写入任务目录 `agent_prompt.md` 并以无引号/无换行单行引导词投递终端，杜绝 Windows PowerShell 转义风险。
