@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-24（8767 质检反馈首轮系统级修复 · 小件尺寸防放大留白 + 空镜自动原生 `v2v` 防脑补）
+- **根治质检工单 `fb_20261224_091943_1de8a2`（小件产品中远景放大 1.5×～2.5× 失真 + 近景漏改背景）**：
+  - `drama_studio/remake_store.py` 增强 `normalize_product_reference_image()`：新增 `_infer_product_canvas_occupancy()` 与 `_detect_uniform_light_studio_bg()`，除透明底 RGBA 外，对不透明白底/浅灰底紧贴构图商品图按 `size_spec` 自动重排至 `1024×1024` 居中棚拍画布（`≤7cm` 小件压至 `50%` 占比、`7~12cm` 压至 `60%`、其余保持 `72%`；实景非纯底图原样保护不误裁）。
+  - `drama_studio/remake_agent.py`（`build_remake_analysis_prompt`）与 `drama_studio/remake_worker.py`（`analysis_brief.md`）新增**景别细节分级铁律**（中/远景严禁写 `clearly visible` 微纹理/LED 灯环/沟槽等细节词，避免模型为画清细节强行放大产品）、**小件紧凑类比铁律**（`≤8cm` 小件禁用半张猫脸等宽泛类比，改用 `ping-pong-ball sized / smaller than a cat's paw`）及**全镜（含近景特写）100% 统一换背景铁律**。
+- **根治质检工单 `fb_20261223_171115_df23b3`（空镜/产品出画镜脑补出飞碟 + 背景道具残留卡通眼）**：
+  - `drama_studio/h3_client.py` 升级 `generate_rv2v()`：当 `reference_images` 为空列表时自动路由至副机原生 `/api/v1/generate/v2v`（零参考图，保留原视频动作底片与提示词），彻底杜绝给空地板镜强塞产品图导致模型脑补变形玩具。
+  - `drama_studio/remake_store.py` 放开 `save_remake_plan()` 允许空镜/产品出画镜使用 `reference_images: []`，并新增硬校验拦截空镜提示词中误残留 `<Picture N>`；同步补全非空 `reference_images` 路径合法性与存在性校验。
+  - `drama_studio/remake_agent.py` 新增**空镜/产品出画镜防脑补铁律**与**背景道具防原片卡通眼/人脸/贴纸残留铁律**（`plain unbranded minimalist props with zero cartoon eyes, zero faces, zero decals`）。
+- 补充 2 组回归测试 `test_small_product_white_bg_margin_normalization` 与 `test_empty_shot_v2v_routing_and_plan_validation`（`tests/test_remake_workbench.py`）。
+
 ## 2026-12-23（前端 v1.15.0 · 左侧栏「问题反馈与 AI 质检」+ 专属「成片质检员」受管 Worker）
 - **新增成片问题反馈与 AI 自动质检排查闭环（`drama_studio/remake_qa.py`、`drama_studio/remake_store.py`、`drama_studio/remake_worker.py`、`drama_studio/web/app.py`、`drama_studio/cli.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
   - **SQLite 反馈表与 6 大归因体系**：新增 `remake_feedbacks` 表，支持 `user_note_overload`（用户备注过多/越界/冲突）、`bad_product_asset`（产品图/尺寸不规范）、`bad_reference_video`（原片不适配）、`agent_plan_bug`（接单 AI 失误）、`model_physics_limit`（H3 模型波动）、`pipeline_bug`（工程合成缺陷）六大归因，并持久化 `is_user_prompt_issue` 与 `needs_code_fix`（为下一阶段全自动 AI 修复升级 Bot 预留标准巡检工单）。

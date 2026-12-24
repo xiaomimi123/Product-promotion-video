@@ -38,3 +38,11 @@
 - **避坑规则**：
   1. **单一持久协调器终端复用**：独立后台进程通过 `ensure_orca_coordinator()` 维护全机唯一标题为 `remake-workbench-coordinator` 的复用 `term_*` 终端与 `Run`（落盘 `.orca_coordinator.json`，失效时自动重建重试 1 次），绝不为每单新建协调器标签页。
   2. **双保险关窗**：派单不传 `--keep-open` 并在 `--spec-file` 中要求 Worker 完单立即发 `worker_done`（触发 Orca 原生 `autoReleaseAt`）；后台守护轮询到任务离开 `analyzing` 后先调 `worker-release` 秒关已 settled 窗口，超时/无额度/超宽限期仍未 settled 则调 `worker-stop` 强制兜底关窗；CLI `remake-submit-plan` / `remake-fail` 仅在非 Worker 本人进程调用时主动释放，防止 Worker 自杀。
+
+### 2026-12-24 质检首轮根因复盘：小件产品中远景放大 2 倍与空镜脑补出飞碟
+- **现象**：① `直径5.5cm` 弹力球仅手持近景尺寸正常，其余中远景互动镜被放大 1.5×～2.5×；② 原片产品弹飞出画后的纯空地板镜（`S04`）生成出一只悬浮变形的半透明黄色飞碟，且 `S03` 背景玩具车继承了原片卡通飞机的眼睛。
+- **根因**：① `normalize_product_reference_image()` 原本只处理透明底 RGBA，不透明白底紧贴构图（主体占 78.3%）未补留白，叠加接单 AI 在中远景镜里写 `glowing LED ring clearly visible` 与「半张猫脸」类比，迫使 H3 放大产品去画清微细节；② `save_remake_plan()` 与 `generate_rv2v()` 原本强要求每镜至少 1 张 `reference_images`，把产品图硬塞进空地板镜，同时接单 AI 提示词仍保留 `<Subject 1>` 和 `flying disc`。
+- **避坑规则**：
+  1. **白底紧贴商品图按尺寸自动补留白**：对均匀浅色棚拍底 RGB 图自动按 `size_spec` 压占比（`≤7cm` 压至 `50%`、`7~12cm` 压至 `60%`），从视觉先验压住 H3 放大；
+  2. **景别细节分级**：仅近景/手持特写镜写微纹理/LED 灯环/沟槽，中远景镜严禁写 `clearly visible` 细节要求；
+  3. **空镜/出画镜走原生 `v2v`**：`rv2v` 服务端强校验 `reference_images` 非空，但副机原生提供 `/api/v1/generate/v2v`（仅需 `source_video` + `prompt`）；产品出画镜设 `reference_images: []` 并清除 `<Picture N>`/`<Subject 1>` 即可由客户端自动路由 `v2v` 彻底零脑补。

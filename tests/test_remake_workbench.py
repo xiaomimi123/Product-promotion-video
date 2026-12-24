@@ -3569,6 +3569,188 @@ def test_managed_worker_cooldown_and_max_concurrent_limit(monkeypatch, tmp_path)
     assert get_remake_job(j3)["status"] == "waiting_analysis"
 
 
+def test_small_product_white_bg_margin_normalization(tmp_path: Path, monkeypatch) -> None:
+    """验证不透明白底紧贴构图产品图按真实尺寸自动补留白（小件 5.5cm 压到 ~50%），且实景非纯底图不被误裁。"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from drama_studio import config as ds_config
+    from drama_studio.remake_store import create_remake_job, normalize_product_reference_image
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    # 1. 构造白底紧贴构图蓝球图（主体占 ~86%）
+    tight_white = tmp_path / "tight_ball.png"
+    im = Image.new("RGB", (600, 600), (255, 255, 255))
+    draw = ImageDraw.Draw(im)
+    draw.ellipse((42, 42, 558, 558), fill=(35, 95, 210))
+    im.save(tight_white)
+
+    out_small = tmp_path / "out_small.png"
+    normalize_product_reference_image(tight_white, out_small, size_spec="直径5.5cm")
+    arr_small = np.asarray(Image.open(out_small).convert("RGB"))
+    assert arr_small.shape[:2] == (1024, 1024)
+    ys, xs = np.where(np.max(np.abs(arr_small.astype(int) - 255), axis=2) > 18)
+    occ_small = max((xs.max() - xs.min() + 1) / 1024.0, (ys.max() - ys.min() + 1) / 1024.0)
+    assert 0.46 <= occ_small <= 0.54, f"5.5cm 小件占比应约 0.50，实测 {occ_small:.3f}"
+
+    # 2. 同一张图若是 22cm 大件 -> 保持标准 0.72 占比
+    out_large = tmp_path / "out_large.png"
+    normalize_product_reference_image(tight_white, out_large, size_spec="直径22cm")
+    arr_large = np.asarray(Image.open(out_large).convert("RGB"))
+    ys2, xs2 = np.where(np.max(np.abs(arr_large.astype(int) - 255), axis=2) > 18)
+    occ_large = max((xs2.max() - xs2.min() + 1) / 1024.0, (ys2.max() - ys2.min() + 1) / 1024.0)
+    assert 0.68 <= occ_large <= 0.76, f"22cm 大件占比应约 0.72，实测 {occ_large:.3f}"
+
+    # 3. 实景彩色非纯底图 -> 原样保留不被误裁
+    real_scene = tmp_path / "real_scene.jpg"
+    scene_im = Image.new("RGB", (640, 480), (95, 110, 80))
+    ImageDraw.Draw(scene_im).rectangle((120, 80, 520, 400), fill=(210, 80, 60))
+    scene_im.save(real_scene, format="JPEG")
+    out_scene = tmp_path / "out_scene.jpg"
+    normalize_product_reference_image(real_scene, out_scene, size_spec="直径5.5cm")
+    assert Image.open(out_scene).size == (640, 480)
+
+    # 4. 通过 create_remake_job 传入 product_size_spec 自动生成留白版 assets/product_clean.png
+    ref_mp4 = tmp_path / "ref_size.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    job = create_remake_job(
+        ref_mp4,
+        tight_white,
+        title="小球留白单",
+        submitter="测试",
+        mode="remix",
+        product_size_spec="直径5.5cm",
+    )
+    clean_p = remake_job_dir(job["job_id"]) / "assets" / "product_clean.png"
+    assert clean_p.exists()
+    arr_job = np.asarray(Image.open(clean_p).convert("RGB"))
+    ys3, xs3 = np.where(np.max(np.abs(arr_job.astype(int) - 255), axis=2) > 18)
+    occ_job = max((xs3.max() - xs3.min() + 1) / 1024.0, (ys3.max() - ys3.min() + 1) / 1024.0)
+    assert 0.46 <= occ_job <= 0.54
+
+
+def test_empty_shot_v2v_routing_and_plan_validation(tmp_path: Path, monkeypatch) -> None:
+    """验证空镜/产品出画镜允许 reference_images=[]（拦截残留 <Picture N>）并自动路由到 H3 原生 v2v。"""
+    from PIL import Image
+    from drama_studio import config as ds_config
+    from drama_studio.remake_agent import build_remake_analysis_prompt
+    from drama_studio.remake_store import create_remake_job
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    ref_mp4 = tmp_path / "ref_empty.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_empty.png"
+    Image.new("RGB", (128, 128), (220, 60, 60)).save(prod_png)
+
+    job = create_remake_job(
+        ref_mp4,
+        prod_png,
+        title="空镜路由单",
+        submitter="测试",
+        mode="remix",
+        product_size_spec="直径5.5cm",
+    )
+    job_id = job["job_id"]
+    pre = preprocess_remake_job(job_id)
+    root = remake_job_dir(job_id)
+
+    # 1. 验证接单指令已包含景别细节分级、小件紧凑类比、空镜 v2v 与防卡通眼残留护栏
+    prompt_text = build_remake_analysis_prompt(pre, root)
+    assert "景别细节分级" in prompt_text
+    assert "ping-pong-ball sized" in prompt_text
+    assert "reference_images: []" in prompt_text
+    assert "zero cartoon eyes" in prompt_text
+    assert "100% 统一应用新背景" in prompt_text
+
+    draft = json.loads((root / "plan_draft.json").read_text(encoding="utf-8"))
+    shot0 = draft["shots"][0]
+
+    # 2. 空镜 reference_images=[] 若提示词误残留 <Picture 1> 必须拦截
+    bad_empty = RemakePlan(
+        job_id=job_id,
+        mode="remix",
+        shots=[
+            RemakeShotPlan(
+                shot_id=shot0["shot_id"],
+                source_video=shot0["source_video"],
+                total_frames=shot0["total_frames"],
+                prompt="subject_definitions: <Subject 1> from <Picture 1> floating.",
+                reference_images=[],
+            )
+        ],
+    )
+    try:
+        save_remake_plan(job_id, bad_empty, queue_render=False)
+        assert False, "空镜残留 <Picture 1> 应被拦截"
+    except ValueError as exc:
+        assert "<Picture" in str(exc)
+
+    # 3. 干净的空镜 reference_images=[] 允许通过校验
+    good_empty = RemakePlan(
+        job_id=job_id,
+        mode="remix",
+        shots=[
+            RemakeShotPlan(
+                shot_id=shot0["shot_id"],
+                source_video=shot0["source_video"],
+                total_frames=shot0["total_frames"],
+                prompt="subject_definitions: N/A (empty oak wood floor with no toy or product visible in frame).",
+                reference_images=[],
+            )
+        ],
+    )
+    save_remake_plan(job_id, good_empty, queue_render=True)
+    assert get_remake_job(job_id)["status"] == "queued_render"
+
+    # 4. MiniMaxH3Client.generate_rv2v 收到 reference_images=[] 自动路由到 /generate/v2v 且不发 reference_images
+    seen_paths: list[str] = []
+    seen_payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/health"):
+            return httpx.Response(200, json={"status": "ok"})
+        if path.endswith("/generate/v2v"):
+            seen_paths.append(path)
+            body = json.loads(request.content.decode("utf-8"))
+            seen_payloads.append(body)
+            return httpx.Response(200, json={"job_id": "v2v_job_01", "status": "queued"})
+        if path.endswith("/jobs/v2v_job_01"):
+            return httpx.Response(200, json={"job_id": "v2v_job_01", "status": "done"})
+        if path.endswith("/jobs/v2v_job_01/video"):
+            return httpx.Response(200, content=b"FAKE_V2V_MP4")
+        raise AssertionError(f"Unexpected path: {path}")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as mock_http:
+        h3 = MiniMaxH3Client(
+            primary_url="http://mock-h3:8100/api/v1",
+            fallback_url="",
+            api_key="test-key",
+            http_client=mock_http,
+        )
+        out_mp4 = tmp_path / "empty_shot_out.mp4"
+        res = h3.generate_rv2v(
+            source_video=root / shot0["source_video"],
+            reference_images=[],
+            prompt="Empty matte oak floor with soft natural daylight, zero toys.",
+            output_path=out_mp4,
+            total_frames=22,
+            wait_step_sec=1,
+        )
+        assert res["mode"] == "v2v"
+        assert out_mp4.read_bytes() == b"FAKE_V2V_MP4"
+        assert len(seen_paths) == 1 and seen_paths[0].endswith("/generate/v2v")
+        assert "reference_images" not in seen_payloads[0]
+        assert "ref_max_size" not in seen_payloads[0]
+        assert "source_video" in seen_payloads[0]
+
+
+
 
 
 

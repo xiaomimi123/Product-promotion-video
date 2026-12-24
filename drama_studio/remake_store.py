@@ -715,10 +715,79 @@ def normalize_audio_to_wav(src: Path, dst: Path, max_sec: float = 45.0) -> float
     return dur
 
 
-def normalize_product_reference_image(src: Path, dst: Path) -> Path:
-    """标准化产品参考图：自动修正 EXIF 旋转，并将透明底 RGBA 转为浅灰棚拍底（居中 72% 留白）防止模型误判尺寸。"""
+def _infer_product_canvas_occupancy(size_spec: str) -> float:
+    """根据产品真实尺寸锚点推导 1024x1024 棚拍参考图的主体占比（小件适当缩小留足白边，抑制 H3 放大偏差）。"""
+    text = (size_spec or "").strip().lower()
+    if not text:
+        return 0.72
+
+    dims_cm: list[float] = []
+    for m in re.finditer(r"(\d+(?:\.\d+)?)\s*(mm|毫米|cm|厘米)", text):
+        try:
+            val = float(m.group(1))
+        except ValueError:
+            continue
+        unit = m.group(2)
+        if unit in ("mm", "毫米"):
+            val /= 10.0
+        if 0.2 <= val <= 300.0:
+            dims_cm.append(val)
+
+    if dims_cm:
+        max_cm = max(dims_cm)
+        if max_cm <= 7.0:
+            return 0.50
+        if max_cm <= 12.0:
+            return 0.60
+        return 0.72
+
+    small_keywords = ("乒乓球", "核桃", "硬币", "拇指", "掌心", "迷你", "mini", "ping pong", "golf")
+    if any(kw in text for kw in small_keywords):
+        return 0.52
+    return 0.72
+
+
+def _detect_uniform_light_studio_bg(rgb: Any) -> tuple[int, int, int] | None:
+    """检测不透明 RGB 产品图是否为均匀浅色/纯白棚拍底（采样四角小块，避免误裁实景图）。"""
+    import numpy as np
+
+    arr = np.asarray(rgb, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        return None
+    h, w, _ = arr.shape
+    if h < 32 or w < 32:
+        return None
+    patch = max(4, min(12, h // 20, w // 20))
+    corners = [
+        arr[:patch, :patch].reshape(-1, 3),
+        arr[:patch, -patch:].reshape(-1, 3),
+        arr[-patch:, :patch].reshape(-1, 3),
+        arr[-patch:, -patch:].reshape(-1, 3),
+    ]
+    medians = [np.median(c, axis=0) for c in corners]
+    for med in medians:
+        if float(np.min(med)) < 225.0:
+            return None
+    stacked = np.stack(medians, axis=0)
+    if float(np.max(np.ptp(stacked, axis=0))) > 18.0:
+        return None
+    mean_bg = np.round(np.mean(stacked, axis=0)).astype(int)
+    return (int(mean_bg[0]), int(mean_bg[1]), int(mean_bg[2]))
+
+
+def normalize_product_reference_image(src: Path, dst: Path, *, size_spec: str = "") -> Path:
+    """标准化产品参考图：
+    1. 自动修正 EXIF 旋转；
+    2. 透明底 RGBA 转浅灰棚拍底并按尺寸锚点留白居中；
+    3. 均匀白底/浅灰底紧贴构图 RGB 图按尺寸锚点自动补足棚拍留白（小件 50%~60% 占比），避免 H3 误将小件放大。
+    """
     try:
+        import numpy as np
         from PIL import Image, ImageOps
+
+        target_occ = _infer_product_canvas_occupancy(size_spec)
+        canvas_size = 1024
+        max_side = int(round(canvas_size * target_occ))
 
         with Image.open(src) as raw:
             im = ImageOps.exif_transpose(raw)
@@ -729,8 +798,6 @@ def normalize_product_reference_image(src: Path, dst: Path) -> Path:
                 bbox = alpha.getbbox()
                 if bbox:
                     rgba = rgba.crop(bbox)
-                canvas_size = 1024
-                max_side = int(canvas_size * 0.72)
                 w, h = rgba.size
                 if w > 0 and h > 0:
                     scale = min(max_side / float(w), max_side / float(h))
@@ -747,6 +814,40 @@ def normalize_product_reference_image(src: Path, dst: Path) -> Path:
                 return dst
 
             rgb = im.convert("RGB")
+            bg_color = _detect_uniform_light_studio_bg(rgb)
+            if bg_color is not None:
+                arr = np.asarray(rgb, dtype=np.int16)
+                bg_vec = np.array(bg_color, dtype=np.int16)
+                diff = np.max(np.abs(arr - bg_vec), axis=2)
+                fg_mask = diff > 18
+                ys, xs = np.where(fg_mask)
+                h0, w0 = arr.shape[:2]
+                if ys.size >= 16:
+                    x0, x1 = int(xs.min()), int(xs.max()) + 1
+                    y0, y1 = int(ys.min()), int(ys.max()) + 1
+                    fg_w = x1 - x0
+                    fg_h = y1 - y0
+                    cur_occ = max(fg_w / float(w0), fg_h / float(h0))
+                    aspect_gap = abs((w0 / float(h0)) - 1.0)
+                    # 主体占满画面过高或画布非正方时，统一归一化到 1024x1024 并补足尺寸留白
+                    if (0.03 <= cur_occ <= 0.999) and (cur_occ > target_occ + 0.04 or aspect_gap > 0.15):
+                        pad_px = max(2, int(round(max(fg_w, fg_h) * 0.015)))
+                        cx0 = max(0, x0 - pad_px)
+                        cy0 = max(0, y0 - pad_px)
+                        cx1 = min(w0, x1 + pad_px)
+                        cy1 = min(h0, y1 + pad_px)
+                        cropped = rgb.crop((cx0, cy0, cx1, cy1))
+                        cw, ch = cropped.size
+                        scale = min(max_side / float(cw), max_side / float(ch))
+                        nw = max(1, int(round(cw * scale)))
+                        nh = max(1, int(round(ch * scale)))
+                        resized = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+                        canvas = Image.new("RGB", (canvas_size, canvas_size), bg_color)
+                        ox = (canvas_size - nw) // 2
+                        oy = (canvas_size - nh) // 2
+                        canvas.paste(resized, (ox, oy))
+                        rgb = canvas
+
             dst.parent.mkdir(parents=True, exist_ok=True)
             if dst.suffix.lower() in (".jpg", ".jpeg"):
                 rgb.save(dst, format="JPEG", quality=95)
@@ -1058,10 +1159,11 @@ def create_remake_job(
     prod_ext = product_image_src.suffix.lower() or ".png"
     prod_dest = root / "input" / f"product{prod_ext}"
     shutil.copy2(product_image_src, prod_dest)
-    # 同步输出标准化 RGB 参考图到 assets/product_clean.<ext>（RGBA 透明底自动铺浅灰棚拍底并居中留白）
+    clean_size_spec = (product_size_spec or "").strip()[:80]
+    # 同步输出标准化 RGB 参考图到 assets/product_clean.<ext>（自动适配透明底与白底紧贴图，按真实尺寸留白）
     clean_ext = ".png" if prod_ext in (".png", ".webp") else prod_ext
     clean_dest = root / "assets" / f"product_clean{clean_ext}"
-    normalize_product_reference_image(product_image_src, clean_dest)
+    normalize_product_reference_image(product_image_src, clean_dest, size_spec=clean_size_spec)
 
     product_sfx_rel = ""
     if product_sfx_src is not None and product_sfx_src.exists():
@@ -1085,7 +1187,6 @@ def create_remake_job(
         audio_mode if audio_mode in ("auto", "preserve_source", "product_sfx", "ai_generated") else "auto"
     )
     clean_audio_dedupe = 1 if audio_dedupe else 0
-    clean_size_spec = (product_size_spec or "").strip()[:80]
     now = utc_now_iso()
 
     with _connect() as conn:
@@ -1334,6 +1435,9 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
         raise ValueError("plan.json 中至少需要 1 个启用的镜头（enabled=true）。")
 
     root = ensure_remake_job_dirs(job_id)
+    planned_t2i_rel = ""
+    if plan.character_t2i is not None:
+        planned_t2i_rel = (plan.character_t2i.output_path or "assets/character_clean.png").replace("\\", "/").lstrip("./")
     for shot in enabled_shots:
         src = (root / shot.source_video).resolve()
         if root.resolve() not in src.parents or not src.exists():
@@ -1343,7 +1447,19 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
         if "TODO:" in shot.prompt:
             raise ValueError(f"镜头 {shot.shot_id} 的提示词仍包含 TODO 占位符，请先补全完整提示词。")
         if not shot.reference_images:
-            raise ValueError(f"镜头 {shot.shot_id} 至少需要 1 张 reference_images。")
+            # 空镜/产品出画镜允许 reference_images=[]（渲染期自动路由至 H3 原生无图 v2v），但禁止提示词残留 <Picture N>
+            if re.search(r"<Picture\s+\d+>", shot.prompt, re.IGNORECASE):
+                raise ValueError(
+                    f"镜头 {shot.shot_id} 的 reference_images 为空（空镜 v2v 模式），提示词中不得引用 <Picture N>。"
+                )
+        else:
+            for rel in shot.reference_images:
+                norm_rel = str(rel or "").replace("\\", "/").lstrip("./")
+                ref_path = (root / norm_rel).resolve()
+                if root.resolve() not in ref_path.parents:
+                    raise ValueError(f"镜头 {shot.shot_id} 的参考图路径非法: {rel}")
+                if not ref_path.exists() and (not planned_t2i_rel or norm_rel != planned_t2i_rel):
+                    raise FileNotFoundError(f"镜头 {shot.shot_id} 的参考图不存在: {rel}")
 
     plan_path = root / "plan.json"
     tmp = plan_path.with_suffix(".json.tmp")

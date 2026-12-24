@@ -503,11 +503,11 @@ class MiniMaxH3Client:
         max_wait_sec: int = 1800,
         on_progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """调用副机 /api/v1/generate/rv2v（强制 25 步 HD，不开 Turbo）并写入 output_path。"""
+        """调用副机 /api/v1/generate/rv2v（强制 25 步 HD，不开 Turbo）并写入 output_path。
+        当 reference_images 为空（空镜/产品出画镜）时，自动路由到副机原生 /api/v1/generate/v2v（零参考图，防止空镜脑补出产品）。
+        """
         if not source_video.exists():
             raise FileNotFoundError(f"找不到 rv2v 源视频: {source_video}")
-        if not reference_images:
-            raise ValueError("rv2v 至少需要 1 张纯净产品参考图。")
         if not prompt.strip():
             raise ValueError("rv2v 提示词不能为空。")
 
@@ -515,21 +515,24 @@ class MiniMaxH3Client:
         final_h = align_dim_32(height)
         final_frames = align_frames_grid(total_frames)
 
+        use_v2v = len(reference_images) == 0
         payload: dict[str, Any] = {
             "prompt": prompt.strip(),
             "source_video": _encode_binary_file(source_video),
-            "reference_images": [_encode_image_file(p) for p in reference_images[:9]],
             "width": final_w,
             "height": final_h,
             "total_frames": final_frames,
             "frame_rate": int(frame_rate),
-            "ref_max_size": int(ref_max_size),
             "steps": max(15, int(steps)),
             "seed": max(0, int(seed)),
         }
+        if not use_v2v:
+            payload["reference_images"] = [_encode_image_file(p) for p in reference_images[:9]]
+            payload["ref_max_size"] = int(ref_max_size)
 
+        gen_mode = "v2v" if use_v2v else "rv2v"
         job_id, data, health, elapsed = self._submit_poll_download(
-            mode="rv2v",
+            mode=gen_mode,
             payload=payload,
             label=output_path.stem,
             wait_step_sec=wait_step_sec,
@@ -542,6 +545,7 @@ class MiniMaxH3Client:
         tmp.replace(output_path)
         return {
             "job_id": job_id,
+            "mode": gen_mode,
             "output_path": str(output_path),
             "width": final_w,
             "height": final_h,
