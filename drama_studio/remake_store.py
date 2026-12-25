@@ -1283,7 +1283,7 @@ def list_remake_jobs(
         params.append(owner_user_id)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = f"SELECT * FROM remake_jobs {where} ORDER BY created_at DESC LIMIT ?"
-    params.append(max(1, min(500, int(limit))))
+    params.append(max(1, min(2000, int(limit))))
     with _connect() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [_row_to_dict(r) for r in rows]

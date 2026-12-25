@@ -4132,6 +4132,184 @@ def test_product_mold_fidelity_guard_blocks_silhouette_and_feature_drop(tmp_path
     assert saved_job["status"] == "queued_render"
 
 
+def test_image_studio_planner_ego_runner_and_api_lifecycle(tmp_path: Path, monkeypatch) -> None:
+    """验证产品生图工坊：5大电商套图提示词规划、Ego Lite 运行进度同步、角色隔离、单张重抽、ZIP打包与存入产品库。"""
+    import io
+    import zipfile
+    from PIL import Image
+
+    from drama_studio import config as ds_config
+    from drama_studio import image_studio
+    from drama_studio.remake_store import create_product, list_products
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "IMAGE_STUDIO_DIR", tmp_path / "image_studio_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(image_studio, "resolve_ego_browser_bin", lambda: "ego-browser.exe")
+
+    # 1. 验证 5 大类套图规划（主图 + 介绍 + 尺寸 + 2场景 + 2SKU = 7 张）与 3 种语言提示词
+    items_en = image_studio.build_ecommerce_image_plan(
+        product_name="宠物智能弹力球",
+        size_spec="直径 5.5cm",
+        selling_points="自动滚动, 防咬硅胶, Type-C快充",
+        sku_specs="蓝色单只装, 粉色单只装",
+        categories=["main", "intro", "dimensions", "scenarios", "sku"],
+        target_language="en",
+        aspect_ratio="auto",
+        resolution="2K",
+    )
+    assert len(items_en) == 7
+    assert [it["category"] for it in items_en] == ["main", "intro", "dimensions", "scenarios", "scenarios", "sku", "sku"]
+    assert items_en[0]["aspect_ratio"] == "1:1"
+    assert items_en[1]["aspect_ratio"] == "3:4" and "English" in items_en[1]["prompt"]
+    assert items_en[2]["aspect_ratio"] == "1:1" and "直径 5.5cm" in items_en[2]["prompt"]
+
+    items_zh = image_studio.build_ecommerce_image_plan(
+        product_name="宠物弹力球",
+        size_spec="直径 5.5cm",
+        categories=["intro"],
+        target_language="zh",
+    )
+    assert "Simplified Chinese" in items_zh[0]["prompt"]
+
+    items_none = image_studio.build_ecommerce_image_plan(
+        product_name="宠物弹力球",
+        size_spec="直径 5.5cm",
+        categories=["dimensions"],
+        target_language="none",
+    )
+    assert "STRICTLY ZERO text" in items_none[0]["prompt"]
+
+    # 2. 验证 Web API 提交、隔离、运行回传、打包 ZIP、存产品库与单张重抽
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    orig_img_start = image_studio.image_studio_worker.start
+    orig_img_trigger = image_studio.image_studio_worker.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.start = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.trigger = lambda: None  # type: ignore[method-assign]
+
+    prod_src = tmp_path / "src_ball.png"
+    Image.new("RGBA", (800, 800), (40, 110, 230, 255)).save(prod_src)
+    prod = create_product(prod_src, name="蓝色弹力球", category="宠物玩具", size_spec="直径 5.5cm")
+
+    try:
+        with TestClient(app) as admin_c, TestClient(app) as emp1_c, TestClient(app) as emp2_c:
+            _register_and_login(admin_c, "img_admin", "pass1234", "管理员")
+            _register_and_login(emp1_c, "img_emp1", "pass1234", "设计师甲")
+            _register_and_login(emp2_c, "img_emp2", "pass1234", "设计师乙")
+
+            r_st = emp1_c.get("/api/image-studio/status")
+            assert r_st.status_code == 200 and r_st.json()["ready"] is True
+
+            # 设计师甲从产品库直接建单（主图 + 尺寸详情，2 张）
+            r_create = emp1_c.post(
+                "/api/image-studio/jobs",
+                data={
+                    "product_id": prod["product_id"],
+                    "selling_points": "防咬硅胶, 智能滚动",
+                    "categories": "main,dimensions",
+                    "target_language": "en",
+                    "aspect_ratio": "auto",
+                    "resolution": "2K",
+                },
+            )
+            assert r_create.status_code == 200, r_create.text
+            job = r_create.json()
+            jid = job["job_id"]
+            assert job["product_name"] == "蓝色弹力球"
+            assert job["size_spec"] == "直径 5.5cm"
+            assert job["items_total"] == 2
+            assert (image_studio.image_studio_job_dir(jid) / "input" / "product_flow.jpg").exists()
+
+            # 隔离验证：设计师乙看不到且访问被 403，管理员可见
+            assert len(emp2_c.get("/api/image-studio/jobs").json()) == 0
+            assert emp2_c.post(f"/api/image-studio/jobs/{jid}/retry").status_code == 403
+            assert len(admin_c.get("/api/image-studio/jobs").json()) == 1
+
+            # 模拟 Ego Lite 子进程完成两张出图并写 flow_progress.json
+            class FakePopen:
+                def __init__(self, cmd, **kwargs):
+                    self.returncode = 0
+                    root = image_studio.image_studio_job_dir(jid)
+                    spec = json.loads((root / "flow_run_spec.json").read_text(encoding="utf-8"))
+                    res_map = {}
+                    for it in spec["items"]:
+                        out_p = Path(it["output_abs"])
+                        out_p.parent.mkdir(parents=True, exist_ok=True)
+                        Image.new("RGB", (1024, 1024), (245, 248, 255)).save(out_p, format="PNG")
+                        res_map[it["item_id"]] = {
+                            "status": "done",
+                            "output_path": out_p.as_posix(),
+                            "width": 1024,
+                            "height": 1024,
+                            "error": "",
+                        }
+                    Path(spec["progress_path"]).write_text(
+                        json.dumps(
+                            {
+                                "phase": "done",
+                                "project_url": "https://flow.google.com/project/mock-proj-01",
+                                "message": "全部完成",
+                                "results": res_map,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+
+                def poll(self):
+                    return 0
+
+                def communicate(self, timeout=15):
+                    return ("FLOW_BATCH_RESULT:{\"ok\":true}", "")
+
+                def kill(self):
+                    pass
+
+            monkeypatch.setattr(image_studio.subprocess, "Popen", FakePopen)
+            done_job = image_studio.run_image_studio_job(jid)
+            assert done_job["status"] == "done"
+            assert done_job["items_done"] == 2
+            assert done_job["flow_project_url"] == "https://flow.google.com/project/mock-proj-01"
+
+            # 打包下载 ZIP 验证
+            r_zip = emp1_c.get(f"/api/image-studio/jobs/{jid}/download-zip")
+            assert r_zip.status_code == 200
+            with zipfile.ZipFile(io.BytesIO(r_zip.content), "r") as zf:
+                assert len(zf.namelist()) == 2
+
+            # 一键存入共享产品库验证
+            r_save = emp1_c.post(
+                f"/api/image-studio/jobs/{jid}/items/main_01/save-to-library",
+                json={"name": "蓝色弹力球影棚主图", "size_spec": "直径 5.5cm"},
+            )
+            assert r_save.status_code == 200
+            assert any(p["name"] == "蓝色弹力球影棚主图" for p in list_products())
+
+            # 单张改词重抽验证：仅 main_01 重置为 pending，dimensions_01 仍保留 done
+            r_regen = emp1_c.post(
+                f"/api/image-studio/jobs/{jid}/items/main_01/regenerate",
+                json={"prompt": "Custom studio macro shot with warm rim light"},
+            )
+            assert r_regen.status_code == 200
+            regen_job = r_regen.json()
+            assert regen_job["status"] == "queued"
+            by_id = {it["item_id"]: it for it in regen_job["items"]}
+            assert by_id["main_01"]["status"] == "pending"
+            assert "Custom studio macro shot" in by_id["main_01"]["prompt"]
+            assert by_id["dimensions_01"]["status"] == "done"
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+        image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
+        image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
+
+
+
 
 
 

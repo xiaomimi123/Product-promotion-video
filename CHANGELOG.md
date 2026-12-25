@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-25（前端 v1.19.0 · 上线「产品生图工坊」：Ego Lite × Google Flow Nano Banana 3 电商套图自动化）
+- **新增电商产品套图生成系统（`drama_studio/image_studio.py`、`scripts/ego_flow_image_runner.mjs`、`drama_studio/web/app.py`、`drama_studio/config.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
+  - **5 大电商套图智能规划**：支持基于产品库已有商品或上传产品图，按需勾选并生成「电商主图」「产品介绍 / 卖点图」「产品尺寸详情图」「适用场景实拍（2 张）」「SKU 规格变体图（按规格批量生成）」，支持英文（默认，适配 TikTok Shop / Amazon）、简体中文与纯无字底图 3 种文案模式，及智能/自定义画幅与 2K/1K 清晰度。
+  - **Ego Lite 确定性操作 Google Flow**：新增 `scripts/ego_flow_image_runner.mjs` 驱动本机已登录 Ego Lite 直入 Google Flow `/image`（Nano Banana 3）直出模式，自动将上传参考图压缩为轻量 JPEG（≤1536px）加速上传、设置比例与分辨率、生成后直拉高清原图落盘并实时同步进度；遇登录过期或可见人机验证自动暂停并 `handOff()` 移交人工。
+  - **独立串行队列与工作台闭环**：新增 SQLite `image_studio_jobs` 表与独立后台线程 `ImageStudioWorkerManager`（完全不占双 5080 视频渲染队列）；支持员工账号隔离、单张改词重抽、整套打包 ZIP 下载与任意成图一键「存入公司产品库」。
+
+## 2026-12-25（前端 v1.18.0 · 拆分为独立「任务队列」与「成片库」双页签 + 成片库分页与加载优化）
+- **导航与视图解耦（`drama_studio/web/static/remake.{html,css,js}`、`drama_studio/web/app.py`、`drama_studio/remake_store.py`）**：
+  - 将原「任务与成片」拆分为侧边栏两个独立页签：**「任务队列」**（`#viewTasks`，专注进行中/排队中/异常失败与出片倒计时，清空时提供直达「成片库」入口）与 **「成片库」**（`#viewDone`，独立浏览全部已完成视频，角标实时显示成片总数）。
+  - **成片库完整分页 + 性能优化**：将 `GET /api/remake/jobs` 与 `list_remake_jobs()` 上限提升至 `2000`（解决超过 100 条后旧成片被截断的问题）；前端新增每页 `12 / 24 / 48` 条分页切换（持久化到 `localStorage`）、智能页码与页码直跳、以及「纯换品 / 去重二创」模式筛选；非成片库页签不挂载 `<video>`，翻页自动释放上一页媒体缓冲，彻底消除数百条视频同页卡顿。
+
 ## 2026-12-25（自动修复批次 `af_20261225_113548_515cb6` · 根治中远景产品模具纹理丢失退化为光面纯色球问题）
 - **根治质检工单 `fb_20261224_173338_ac182a`（关联任务 `rm_20261224_160849_2d9fb6`，中远景省略产品几何凹槽与发光灯环并写成纯色轮廓剪影导致成片变成光面小球）**：
   - `drama_studio/remake_agent.py`（`build_remake_analysis_prompt`）与 `drama_studio/remake_worker.py`（`_write_analysis_brief`）升级**产品尺寸与景别细节分级平衡铁律**：强制所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中逐字复用完整的「尺寸锚点 + 模具凹槽/花瓣/纹理/发光灯环特征」（严禁只在特写镜写模具结构而在中远景删减）；中远景 `detailed_description` 在禁用 `clearly visible` 防放大的同时，显式禁止 `sphere silhouette`、`purely/strictly as a ... silhouette`、`plain smooth featureless` 等抹除产品外观细节的纯轮廓剪影写法，改用自然远距模具质感描述。

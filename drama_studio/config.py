@@ -12,6 +12,7 @@ load_dotenv(ROOT_DIR / ".env")
 
 PROJECTS_DIR = ROOT_DIR / "projects"
 REMAKE_JOBS_DIR = PROJECTS_DIR / "remake_jobs"
+IMAGE_STUDIO_DIR = PROJECTS_DIR / "image_studio_jobs"
 ASSETS_DIR = ROOT_DIR / "assets"
 PRODUCTS_DIR = ASSETS_DIR / "products"
 BGM_DIR = ASSETS_DIR / "bgm"
@@ -167,6 +168,14 @@ REMAKE_AUTOFIX_AUTO_RESTART = os.getenv("REMAKE_AUTOFIX_AUTO_RESTART", "true").s
     "on",
 )
 
+# 产品生图工坊（通过 Ego Lite 自动化操作 Google Flow Nano Banana 3 生成电商套图）
+EGO_BROWSER_BIN = os.getenv("EGO_BROWSER_BIN", "").strip()
+FLOW_IMAGE_PROJECT_URL = os.getenv(
+    "FLOW_IMAGE_PROJECT_URL",
+    "https://flow.google.com/project/3d906301-e92f-4a93-b7a4-8a68e0658f96",
+).strip()
+IMAGE_STUDIO_JOB_TIMEOUT_SEC = int(os.getenv("IMAGE_STUDIO_JOB_TIMEOUT_SEC", "900"))
+
 DEFAULT_CHINESE_FONT = "Hiragino Sans GB"
 
 ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
@@ -177,5 +186,5 @@ ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
 
 def ensure_base_dirs() -> None:
     """确保基础工作目录存在。"""
-    for d in (PROJECTS_DIR, REMAKE_JOBS_DIR, ASSETS_DIR, PRODUCTS_DIR, BGM_DIR, SFX_DIR):
+    for d in (PROJECTS_DIR, REMAKE_JOBS_DIR, IMAGE_STUDIO_DIR, ASSETS_DIR, PRODUCTS_DIR, BGM_DIR, SFX_DIR):
         d.mkdir(parents=True, exist_ok=True)

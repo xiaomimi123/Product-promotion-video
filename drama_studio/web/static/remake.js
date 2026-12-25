@@ -1,7 +1,17 @@
-const FRONTEND_VERSION = "1.17.0";
+const FRONTEND_VERSION = "1.19.0";
+
+function loadSavedDonePageSize() {
+  try {
+    const raw = Number(localStorage.getItem("remake_done_page_size") || "12");
+    if ([12, 24, 48].includes(raw)) return raw;
+  } catch {
+    // ignore storage error
+  }
+  return 12;
+}
 
 const state = {
-  view: "create", // create | tasks | products | users
+  view: "create", // create | tasks | done | products | feedback | users
   lanUrl: "",
   maxVideoDurationSec: 30,
   versionInfo: null,
@@ -28,11 +38,14 @@ const state = {
   mode: "swap",
   audioMode: "auto",
 
-  // 任务与成片筛选状态
+  // 任务队列与成片库筛选/分页状态
   taskTab: "running", // running | queued | failed
   taskTabUserPicked: false,
   doneScope: "all", // all | mine
   doneOwnerFilter: "",
+  doneModeFilter: "", // "" | "swap" | "remix"
+  donePage: 1,
+  donePageSize: loadSavedDonePageSize(),
   searchQuery: "",
   previewTrack: {},
   prevStatuses: {},
@@ -49,6 +62,13 @@ const state = {
   modalSfxUrl: "",
   modalSfxRemoved: false,
   modalHasExistingSfx: false,
+
+  // 产品生图工坊状态
+  imgStudioJobs: [],
+  imgStudioStatus: null,
+  imgStudioFile: null,
+  imgStudioFileUrl: "",
+  imgStudioCats: new Set(["main", "intro", "dimensions", "scenarios", "sku"]),
 
   // 问题反馈与 AI 质检状态
   feedbacks: [],
@@ -150,14 +170,17 @@ function clearWorkspaceMedia() {
   state.previewTrack = {};
   state.doneScope = "all";
   state.doneOwnerFilter = "";
+  state.doneModeFilter = "";
+  state.donePage = 1;
   state.taskTab = "running";
   state.taskTabUserPicked = false;
   state.feedbacks = [];
   state.feedbackStats = null;
+  state.autofixStatus = null;
   state.feedbackSelectedJobId = "";
   state.feedbackSelectedTags = new Set();
   state.feedbackFilterCat = "";
-  state.feedbackFilterCodeFixOnly = false;
+  state.feedbackFilterFixState = "";
   const fbList = $("feedbackList");
   if (fbList) fbList.innerHTML = "";
   closeJobDetailModal();
@@ -177,15 +200,34 @@ function switchView(view) {
   if (view === "users" && !isAdmin()) {
     view = "create";
   }
+  const prevView = state.view;
   state.view = view;
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === view);
   });
   $("viewCreate").classList.toggle("hidden", view !== "create");
   $("viewTasks").classList.toggle("hidden", view !== "tasks");
+  $("viewDone")?.classList.toggle("hidden", view !== "done");
+  $("viewImageStudio")?.classList.toggle("hidden", view !== "imageStudio");
   $("viewProducts").classList.toggle("hidden", view !== "products");
   $("viewFeedback")?.classList.toggle("hidden", view !== "feedback");
   $("viewUsers")?.classList.toggle("hidden", view !== "users");
+
+  // 离开成片库时自动暂停播放中的视频，避免切去别的页签还在后台出声
+  if (prevView === "done" && view !== "done") {
+    $("doneGrid")
+      ?.querySelectorAll("video")
+      .forEach((v) => {
+        if (!v.paused) v.pause();
+      });
+  }
+  if (view === "done" && state.user) {
+    renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+  }
+  if (view === "imageStudio" && state.user) {
+    renderImageStudioProductOptions();
+    loadImageStudioJobs();
+  }
   if ((view === "create" || view === "products") && state.user) {
     loadProducts();
   }
@@ -229,8 +271,14 @@ function syncUserDisplay() {
   const sub = $("tasksViewSubtitle");
   if (sub) {
     sub.textContent = admin
-      ? "管理员视角：默认查看全员任务与成片，也可切换「只看我的」。"
-      : "仅展示你提交的任务与成片（按员工账号隔离），完成后可直接在线对比预览与一键下载。";
+      ? "管理员视角：实时监控全员进行中、排队中与异常任务，掌控出片倒计时。"
+      : "实时查看本人提交的处理进度与出片倒计时，完成后自动进入左侧「成片库」。";
+  }
+  const doneSub = $("doneViewSubtitle");
+  if (doneSub) {
+    doneSub.textContent = admin
+      ? "管理员视角：分页浏览全员已生成成片，支持按员工、模式与关键词筛选，也可切换「只看我的」。"
+      : "分页浏览你生成的全部成片（按员工账号隔离），支持贴字 / 纯净 / 原片一键切换预览与下载。";
   }
   $("submitterHint").textContent = user
     ? `当前登录：${displayName}（@${user.username}），提交后仅本人${admin ? "" : "及管理员"}可见`
@@ -1083,8 +1131,71 @@ function syncDoneOwnerOptions() {
   sel.value = opts.some((o) => o.value === prevVal) ? prevVal : "";
 }
 
+function buildPageNumbers(current, total) {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(total - 1, current + 1);
+  if (left > 2) pages.push("...");
+  for (let p = left; p <= right; p += 1) pages.push(p);
+  if (right < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}
+
+function renderDonePagination(totalItems, totalPages, startIdx, endIdx) {
+  const wrap = $("donePagination");
+  const rangeEl = $("doneRangeInfo");
+  if (rangeEl) {
+    rangeEl.textContent =
+      totalItems > 0
+        ? `显示第 ${startIdx + 1}~${endIdx} 条 · 共 ${totalItems} 条（第 ${state.donePage}/${totalPages} 页）`
+        : "共 0 条";
+  }
+  if (!wrap) return;
+  if (totalItems === 0 || totalPages <= 1) {
+    wrap.classList.add("hidden");
+    wrap.innerHTML = "";
+    return;
+  }
+  const nums = buildPageNumbers(state.donePage, totalPages);
+  const btnsHtml = nums
+    .map((item) => {
+      if (item === "...") {
+        return `<span class="page-ellipsis">…</span>`;
+      }
+      return `<button type="button" class="page-btn ${item === state.donePage ? "active" : ""}" data-page="${item}">${item}</button>`;
+    })
+    .join("");
+  wrap.classList.remove("hidden");
+  wrap.innerHTML = `
+    <div class="page-info">共 <strong>${totalItems}</strong> 条成片 · 第 <strong>${state.donePage}</strong> / ${totalPages} 页</div>
+    <div class="page-controls">
+      <button type="button" class="page-btn" data-page="${state.donePage - 1}" ${state.donePage <= 1 ? "disabled" : ""}>上一页</button>
+      ${btnsHtml}
+      <button type="button" class="page-btn" data-page="${state.donePage + 1}" ${state.donePage >= totalPages ? "disabled" : ""}>下一页</button>
+      <span class="page-jump">
+        <span>跳至</span>
+        <input id="inpDonePageJump" class="page-jump-input" type="number" min="1" max="${totalPages}" value="${state.donePage}" aria-label="跳转页码" />
+        <button type="button" id="btnDonePageJump" class="page-btn">跳转</button>
+      </span>
+    </div>
+  `;
+}
+
 function renderDoneGrid(allDone) {
   syncDoneOwnerOptions();
+  const navDone = $("navDoneCount");
+  if (navDone) {
+    navDone.textContent = String(allDone.length);
+  }
+  const pageSizeSel = $("selDonePageSize");
+  if (pageSizeSel && String(pageSizeSel.value) !== String(state.donePageSize)) {
+    pageSizeSel.value = String(state.donePageSize);
+  }
+
   const myUid = state.user?.user_id || "";
   const q = state.searchQuery.trim().toLowerCase();
   const visibleDone = allDone.filter((j) => {
@@ -1095,6 +1206,7 @@ function renderDoneGrid(allDone) {
         return false;
       }
     }
+    if (state.doneModeFilter && j.mode !== state.doneModeFilter) return false;
     if (q) {
       const hay = `${j.title} ${j.submitter} ${j.note}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -1106,18 +1218,34 @@ function renderDoneGrid(allDone) {
   const doneGrid = $("doneGrid");
   const doneEmpty = $("doneEmpty");
 
-  if (!visibleDone.length) {
+  const totalItems = visibleDone.length;
+  const pageSize = Math.max(6, Number(state.donePageSize || 12));
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  if (state.donePage > totalPages) state.donePage = totalPages;
+  if (state.donePage < 1) state.donePage = 1;
+
+  // 非「成片库」页签时仅更新计数与角标，不挂载本页 <video> 节点，大幅降低内存与局域网视频元信息请求
+  if (state.view !== "done") {
+    return;
+  }
+
+  if (!totalItems) {
     for (const card of Array.from(doneGrid.children)) {
       releaseCardMedia(card);
     }
     doneGrid.innerHTML = "";
     doneEmpty.classList.remove("hidden");
+    renderDonePagination(0, 1, 0, 0);
     return;
   }
 
   doneEmpty.classList.add("hidden");
+  const startIdx = (state.donePage - 1) * pageSize;
+  const endIdx = Math.min(totalItems, startIdx + pageSize);
+  const pageItems = visibleDone.slice(startIdx, endIdx);
+  renderDonePagination(totalItems, totalPages, startIdx, endIdx);
 
-  // 按 job_id 增量复用现有卡片 DOM，避免 4 秒轮询重建 <video> 导致播放刷新与卡顿
+  // 仅挂载当前页的 12/24/48 条视频卡片，按 job_id 增量复用 DOM，翻页自动释放上一页媒体缓冲
   const existingMap = new Map();
   for (const el of Array.from(doneGrid.children)) {
     const jid = el.dataset?.jid;
@@ -1128,16 +1256,16 @@ function renderDoneGrid(allDone) {
     }
   }
 
-  const visibleIds = new Set(visibleDone.map((j) => j.job_id));
+  const pageIds = new Set(pageItems.map((j) => j.job_id));
   for (const [jid, card] of existingMap.entries()) {
-    if (!visibleIds.has(jid)) {
+    if (!pageIds.has(jid)) {
       releaseCardMedia(card);
       card.remove();
       existingMap.delete(jid);
     }
   }
 
-  visibleDone.forEach((j, idx) => {
+  pageItems.forEach((j, idx) => {
     const vm = buildDoneCardViewModel(j);
     let card = existingMap.get(j.job_id);
     if (card) {
@@ -1243,9 +1371,11 @@ function renderActiveListIncremental(runningJobs, queuedJobs, failedJobs) {
       activeList.innerHTML = "";
     }
     emptyBox?.classList.add("hidden");
+    $("tasksAllEmpty")?.classList.remove("hidden");
     return;
   }
 
+  $("tasksAllEmpty")?.classList.add("hidden");
   activeSection.classList.remove("hidden");
 
   if (state.taskTab === "failed" && failedJobs.length === 0) {
@@ -1383,6 +1513,203 @@ function renderTasksAndDone() {
   renderFeedbackJobOptions();
   // 若正在查看某个任务的素材详情弹窗，仅同步状态文字，不打断视频播放
   syncOpenJobDetailModal();
+}
+
+/* ==================== 板块 2.8：产品生图工坊（Ego Lite × Google Flow） ==================== */
+function renderImageStudioProductOptions() {
+  const sel = $("selImgStudioProduct");
+  if (!sel) return;
+  const prev = sel.value;
+  const sig = state.products.map((p) => `${p.product_id}:${p.name}:${p.size_spec || ""}`).join("|");
+  if (sel.dataset.optSig !== sig) {
+    sel.dataset.optSig = sig;
+    sel.innerHTML = [
+      `<option value="">-- 从产品库选择商品（自动带入图与尺寸）--</option>`,
+      ...state.products.map(
+        (p) =>
+          `<option value="${escapeHtml(p.product_id)}">${escapeHtml(p.name)}${p.size_spec ? `（${escapeHtml(p.size_spec)}）` : ""}</option>`,
+      ),
+    ].join("");
+  }
+  if (prev && state.products.some((p) => p.product_id === prev)) {
+    sel.value = prev;
+  }
+}
+
+function updateImageStudioRefPreview(url, emptyText = "请先在左侧选产品库商品或上传 1 张清晰产品实拍图") {
+  const img = $("imgStudioRefPreview");
+  const emp = $("imgStudioRefEmpty");
+  if (!img || !emp) return;
+  if (url) {
+    img.src = url;
+    img.classList.remove("hidden");
+    emp.classList.add("hidden");
+  } else {
+    img.removeAttribute("src");
+    img.classList.add("hidden");
+    emp.textContent = emptyText;
+    emp.classList.remove("hidden");
+  }
+}
+
+function renderImageStudioStatusBadge() {
+  const el = $("imgStudioEngineBadge");
+  if (!el || !state.imgStudioStatus) return;
+  const st = state.imgStudioStatus;
+  el.classList.remove("ready", "offline");
+  if (st.ready) {
+    el.classList.add("ready");
+    const busy = Number(st.generating_count || 0) + Number(st.queued_count || 0);
+    el.textContent = busy > 0 ? `Ego Lite 就绪 · 生图队列 ${busy} 单` : "Ego Lite 已就绪 · Google Flow (Nano Banana 3)";
+  } else {
+    el.classList.add("offline");
+    el.textContent = "未检测到 Ego Lite (ego-browser)";
+  }
+}
+
+function renderImageStudioJobs() {
+  const list = $("imgStudioJobList");
+  const empty = $("imgStudioEmpty");
+  const cntTag = $("imgStudioCountTag");
+  const navBadge = $("navImgStudioBadge");
+  if (!list || !empty) return;
+
+  const jobs = state.imgStudioJobs || [];
+  const activeCount = jobs.filter((j) => j.status === "queued" || j.status === "generating").length;
+  if (navBadge) {
+    if (activeCount > 0) {
+      navBadge.textContent = String(activeCount);
+      navBadge.classList.remove("hidden");
+    } else {
+      navBadge.classList.add("hidden");
+    }
+  }
+  if (cntTag) cntTag.textContent = String(jobs.length);
+
+  if (!jobs.length) {
+    list.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  const stMap = {
+    queued: { text: "排队等 Ego Lite", cls: "waiting" },
+    generating: { text: "Google Flow 生图中", cls: "running" },
+    done: { text: "已完成", cls: "done" },
+    failed: { text: "生图失败", cls: "failed" },
+    needs_login: { text: "需在 Ego Lite 登录/验证", cls: "failed" },
+  };
+  const langMap = { en: "英文文案", zh: "中文文案", none: "纯无字图" };
+
+  list.innerHTML = jobs
+    .map((j) => {
+      const st = stMap[j.status] || { text: j.status, cls: "running" };
+      const refUrl = j.source_image_rel ? `/image-studio-files/${j.job_id}/${j.source_image_rel}` : "";
+      const items = Array.isArray(j.items) ? j.items : [];
+      const doneN = Number(j.items_done || 0);
+      const totalN = Number(j.items_total || items.length);
+      const canRetry = j.status === "failed" || j.status === "needs_login" || (j.status === "done" && doneN < totalN);
+      const canDel = j.status !== "generating";
+      const pct = totalN > 0 ? Math.round((doneN / totalN) * 100) : 0;
+
+      const itemsHtml = items
+        .map((it) => {
+          const imgUrl = it.output_rel ? `/image-studio-files/${j.job_id}/${it.output_rel}?t=${encodeURIComponent(j.updated_at || "")}` : "";
+          const dlName = `${j.product_name || j.job_id}_${it.title || it.item_id}.png`;
+          const dlUrl = it.output_rel
+            ? `/image-studio-files/${j.job_id}/${it.output_rel}?download=1&name=${encodeURIComponent(dlName)}`
+            : "";
+          let stageHtml = "";
+          if (it.status === "done" && imgUrl) {
+            stageHtml = `<a href="${escapeHtml(imgUrl)}" target="_blank" rel="noopener" title="点击查看大图"><img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(it.title)}" loading="lazy" /></a>`;
+          } else if (it.status === "generating") {
+            stageHtml = `<div class="img-item-placeholder"><span class="live-spinner"></span><span>Google Flow 生成中...</span></div>`;
+          } else if (it.status === "failed") {
+            stageHtml = `<div class="img-item-placeholder" style="color:#b91c1c;"><span>生成失败</span><span style="font-size:11px;">${escapeHtml((it.error || "").slice(0, 60))}</span></div>`;
+          } else {
+            stageHtml = `<div class="img-item-placeholder"><span>排队等待生成...</span></div>`;
+          }
+          return `
+            <div class="img-item-card">
+              <div class="img-item-stage">
+                <span class="img-item-badge">${escapeHtml(it.category_label || it.category)} · ${escapeHtml(it.aspect_ratio || "1:1")}</span>
+                ${stageHtml}
+              </div>
+              <div class="img-item-body">
+                <div class="img-item-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
+                <div class="img-item-sub">${it.width && it.height ? `${it.width}×${it.height} · ` : ""}${escapeHtml(it.resolution || j.resolution || "2K")}</div>
+                <div class="img-item-actions">
+                  ${dlUrl ? `<a class="text-action" href="${escapeHtml(dlUrl)}">下载</a>` : ""}
+                  ${it.status === "done" && imgUrl ? `<button type="button" class="text-action btn-img-save-lib" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}">存产品库</button>` : ""}
+                  ${j.status !== "generating" ? `<button type="button" class="text-action btn-img-regen" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}">改词重抽</button>` : ""}
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      return `
+        <article class="img-job-card" data-img-jid="${escapeHtml(j.job_id)}">
+          <div class="img-job-head">
+            <div class="img-job-head-left">
+              ${refUrl ? `<img class="img-job-ref-thumb" src="${escapeHtml(refUrl)}" alt="参考图" />` : ""}
+              <div style="min-width:0;">
+                <div class="img-job-title">${escapeHtml(j.product_name)}</div>
+                <div class="img-job-meta">
+                  ${escapeHtml(j.submitter || "同事")} · ${formatTime(j.created_at)} · ${langMap[j.target_language] || "英文文案"} · ${escapeHtml(j.resolution || "2K")} · 已出 ${doneN}/${totalN} 张
+                  ${j.size_spec ? ` · 尺寸：${escapeHtml(j.size_spec)}` : ""}
+                </div>
+              </div>
+            </div>
+            <div class="fb-card-actions">
+              <span class="status-pill ${st.cls === "done" ? "" : st.cls}" ${st.cls === "done" ? 'style="background:#dcfce7;color:#15803d;"' : ""}>
+                ${st.cls === "running" ? '<span class="pulse-dot"></span>' : ""}
+                ${escapeHtml(st.text)}
+              </span>
+              ${doneN > 0 ? `<a class="btn-secondary btn-sm" href="/api/image-studio/jobs/${encodeURIComponent(j.job_id)}/download-zip">打包下载 (${doneN}张)</a>` : ""}
+              ${canRetry ? `<button type="button" class="text-action btn-img-retry" data-jid="${escapeHtml(j.job_id)}">重试未完成</button>` : ""}
+              ${canDel ? `<button type="button" class="text-action danger btn-img-del" data-jid="${escapeHtml(j.job_id)}">删除</button>` : ""}
+            </div>
+          </div>
+
+          ${
+            j.status === "queued" || j.status === "generating"
+              ? `
+            <div class="progress-track"><div class="progress-fill ${st.cls}" style="width:${Math.max(8, pct)}%"></div></div>
+            <div class="live-status-banner ${j.status === "queued" ? "waiting" : ""}">
+              <div class="live-status-left">
+                ${j.status === "generating" ? `<span class="live-spinner"></span>` : `<span class="pulse-dot amber"></span>`}
+                <span class="live-status-text">${escapeHtml(j.progress_text || "正在处理中...")}</span>
+              </div>
+            </div>
+          `
+              : ""
+          }
+          ${j.error_text ? `<div class="row-err">${escapeHtml(j.error_text)}</div>` : ""}
+
+          <div class="img-items-grid">${itemsHtml}</div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+async function loadImageStudioJobs() {
+  if (!state.user) return;
+  try {
+    const [jobs, st] = await Promise.all([
+      fetchJson("/api/image-studio/jobs?limit=100"),
+      fetchJson("/api/image-studio/status"),
+    ]);
+    state.imgStudioJobs = Array.isArray(jobs) ? jobs : [];
+    state.imgStudioStatus = st || null;
+    renderImageStudioStatusBadge();
+    renderImageStudioJobs();
+  } catch {
+    // ignore transient poll error
+  }
 }
 
 /* ==================== 板块 3.5：问题反馈与 AI 质检 ==================== */
@@ -2274,6 +2601,7 @@ async function loadInfo() {
       state.products = info.products || [];
       renderCreateProducts();
       renderProductLibrary();
+      renderImageStudioProductOptions();
     }
     return info;
   } catch {
@@ -2288,6 +2616,7 @@ async function enterAuthenticatedWorkspace(user) {
   await loadInfo();
   probeH3(false);
   await loadJobs();
+  loadImageStudioJobs();
   loadFeedbacks();
   if (isAdmin()) {
     loadUsers();
@@ -2332,7 +2661,12 @@ async function loadJobs() {
   if (!state.user || state.isLoadingJobs) return;
   state.isLoadingJobs = true;
   try {
-    const nextJobs = await fetchJson("/api/remake/jobs");
+    let nextJobs;
+    try {
+      nextJobs = await fetchJson("/api/remake/jobs?limit=2000");
+    } catch {
+      nextJobs = await fetchJson("/api/remake/jobs?limit=500");
+    }
     const hasPrev = Object.keys(state.prevStatuses).length > 0;
     for (const j of nextJobs) {
       const prev = state.prevStatuses[j.job_id];
@@ -2359,6 +2693,10 @@ function bindEvents() {
   });
   $("btnGoProducts").addEventListener("click", () => switchView("products"));
   $("btnNewFromTasks").addEventListener("click", () => switchView("create"));
+  $("btnNewFromDone")?.addEventListener("click", () => switchView("create"));
+  $("btnGoDoneFromTasks")?.addEventListener("click", () => switchView("done"));
+  $("btnEmptyGoDone")?.addEventListener("click", () => switchView("done"));
+  $("btnEmptyNewTask")?.addEventListener("click", () => switchView("create"));
   $("sidebarProgressCard")?.addEventListener("click", () => {
     const targetTab = $("sidebarProgressCard")?.dataset.targetTab;
     if (targetTab) {
@@ -2906,10 +3244,11 @@ function bindEvents() {
     }
   });
 
-  // 成片库筛选与搜索（管理员可切换全部员工 / 只看我的 / 指定员工）
+  // 成片库筛选、搜索与分页（管理员可切换全部员工 / 只看我的 / 指定员工）
   document.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.doneScope = btn.dataset.scope || "all";
+      state.donePage = 1;
       if (state.doneScope === "mine") {
         state.doneOwnerFilter = "";
         if ($("selDoneOwner")) $("selDoneOwner").value = "";
@@ -2920,15 +3259,58 @@ function bindEvents() {
   });
   $("selDoneOwner")?.addEventListener("change", (e) => {
     state.doneOwnerFilter = e.target.value || "";
+    state.donePage = 1;
     if (state.doneOwnerFilter) {
       state.doneScope = "all";
       document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.scope === "all"));
     }
     renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
   });
+  $("selDoneMode")?.addEventListener("change", (e) => {
+    state.doneModeFilter = e.target.value || "";
+    state.donePage = 1;
+    renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+  });
   $("inpSearchDone").addEventListener("input", (e) => {
     state.searchQuery = e.target.value;
+    state.donePage = 1;
     renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+  });
+  $("selDonePageSize")?.addEventListener("change", (e) => {
+    const val = Number(e.target.value || "12");
+    if ([12, 24, 48].includes(val)) {
+      state.donePageSize = val;
+      state.donePage = 1;
+      try {
+        localStorage.setItem("remake_done_page_size", String(val));
+      } catch {
+        // ignore
+      }
+      renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+    }
+  });
+  const jumpDonePage = (nextPage) => {
+    const n = Number(nextPage);
+    if (!Number.isFinite(n) || n < 1) return;
+    state.donePage = Math.floor(n);
+    renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+    $("viewDone")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  $("donePagination")?.addEventListener("click", (e) => {
+    const jumpBtn = e.target.closest("#btnDonePageJump");
+    if (jumpBtn) {
+      jumpDonePage($("inpDonePageJump")?.value);
+      return;
+    }
+    const pageBtn = e.target.closest(".page-btn[data-page]");
+    if (!pageBtn || pageBtn.disabled) return;
+    jumpDonePage(pageBtn.dataset.page);
+  });
+  $("donePagination")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target?.id === "inpDonePageJump") {
+      e.preventDefault();
+      jumpDonePage(e.target.value);
+    }
   });
 
   // 任务区与成片区统一事件委托（避免每次轮询重复绑定监听器）
@@ -3060,6 +3442,161 @@ function bindEvents() {
     },
     true
   );
+
+  // 产品生图工坊事件
+  $("selImgStudioProduct")?.addEventListener("change", (e) => {
+    const pid = e.target.value || "";
+    if (!pid) {
+      if (!state.imgStudioFile) updateImageStudioRefPreview("");
+      return;
+    }
+    const prod = state.products.find((p) => p.product_id === pid);
+    if (prod) {
+      state.imgStudioFile = null;
+      if (state.imgStudioFileUrl) {
+        URL.revokeObjectURL(state.imgStudioFileUrl);
+        state.imgStudioFileUrl = "";
+      }
+      if ($("inpImgStudioFile")) $("inpImgStudioFile").value = "";
+      if ($("inpImgStudioName")) $("inpImgStudioName").value = prod.name || "";
+      if ($("inpImgStudioSize") && prod.size_spec) $("inpImgStudioSize").value = prod.size_spec;
+      updateImageStudioRefPreview(`/api/remake/products/${encodeURIComponent(prod.product_id)}/image`);
+    }
+  });
+  $("btnPickImgStudioFile")?.addEventListener("click", () => $("inpImgStudioFile")?.click());
+  $("inpImgStudioFile")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    state.imgStudioFile = f;
+    if (state.imgStudioFileUrl) URL.revokeObjectURL(state.imgStudioFileUrl);
+    state.imgStudioFileUrl = URL.createObjectURL(f);
+    if ($("selImgStudioProduct")) $("selImgStudioProduct").value = "";
+    if ($("inpImgStudioName") && !$("inpImgStudioName").value.trim()) {
+      $("inpImgStudioName").value = f.name.replace(/\.[^.]+$/, "").slice(0, 40);
+    }
+    updateImageStudioRefPreview(state.imgStudioFileUrl);
+  });
+  $("imgStudioCatChips")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".fb-tag-btn[data-img-cat]");
+    if (!btn) return;
+    const cat = btn.dataset.imgCat || "";
+    if (!cat) return;
+    if (state.imgStudioCats.has(cat)) {
+      if (state.imgStudioCats.size <= 1) {
+        showToast("请至少保留 1 个生图模块");
+        return;
+      }
+      state.imgStudioCats.delete(cat);
+      btn.classList.remove("active");
+    } else {
+      state.imgStudioCats.add(cat);
+      btn.classList.add("active");
+    }
+  });
+  $("imgStudioForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pid = $("selImgStudioProduct")?.value || "";
+    const name = $("inpImgStudioName")?.value.trim() || "";
+    if (!pid && !state.imgStudioFile) {
+      showToast("请先从产品库选商品，或上传一张产品图");
+      return;
+    }
+    if (!name) {
+      showToast("请填写产品名称");
+      return;
+    }
+    const fd = new FormData();
+    if (state.imgStudioFile) fd.append("product_image", state.imgStudioFile);
+    if (pid) fd.append("product_id", pid);
+    fd.append("product_name", name);
+    fd.append("size_spec", $("inpImgStudioSize")?.value.trim() || "");
+    fd.append("selling_points", $("inpImgStudioPoints")?.value.trim() || "");
+    fd.append("sku_specs", $("inpImgStudioSkus")?.value.trim() || "");
+    fd.append("categories", Array.from(state.imgStudioCats).join(","));
+    fd.append("target_language", $("selImgStudioLang")?.value || "en");
+    fd.append("aspect_ratio", $("selImgStudioAspect")?.value || "auto");
+    fd.append("resolution", $("selImgStudioRes")?.value || "2K");
+
+    const btn = $("btnSubmitImgStudio");
+    btn.disabled = true;
+    btn.textContent = "提交中...";
+    try {
+      await fetchJson("/api/image-studio/jobs", { method: "POST", body: fd });
+      showToast("已提交至 Ego Lite · Google Flow 生图队列，稍后逐张自动回传！");
+      await loadImageStudioJobs();
+    } catch (err) {
+      showToast(`提交失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "开始生成产品套图";
+    }
+  });
+  $("imgStudioJobList")?.addEventListener("click", async (e) => {
+    const retryBtn = e.target.closest(".btn-img-retry");
+    if (retryBtn) {
+      try {
+        await fetchJson(`/api/image-studio/jobs/${encodeURIComponent(retryBtn.dataset.jid)}/retry`, { method: "POST" });
+        showToast("已重新排队生图（已完成图片自动保留）");
+        await loadImageStudioJobs();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const delBtn = e.target.closest(".btn-img-del");
+    if (delBtn) {
+      if (!window.confirm("确定删除这条产品生图任务及成图？")) return;
+      try {
+        await fetchJson(`/api/image-studio/jobs/${encodeURIComponent(delBtn.dataset.jid)}`, { method: "DELETE" });
+        showToast("已删除生图任务");
+        await loadImageStudioJobs();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const regenBtn = e.target.closest(".btn-img-regen");
+    if (regenBtn) {
+      const jid = regenBtn.dataset.jid;
+      const iid = regenBtn.dataset.iid;
+      const job = state.imgStudioJobs.find((x) => x.job_id === jid);
+      const item = (job?.items || []).find((x) => x.item_id === iid);
+      const nextPrompt = window.prompt("修改或直接确认该张图片的生图提示词（留空保持原词重抽）：", item?.prompt || "");
+      if (nextPrompt === null) return;
+      try {
+        await fetchJson(`/api/image-studio/jobs/${encodeURIComponent(jid)}/items/${encodeURIComponent(iid)}/regenerate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: nextPrompt.trim() || null }),
+        });
+        showToast("已排队单张重抽");
+        await loadImageStudioJobs();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const saveBtn = e.target.closest(".btn-img-save-lib");
+    if (saveBtn) {
+      const jid = saveBtn.dataset.jid;
+      const iid = saveBtn.dataset.iid;
+      const job = state.imgStudioJobs.find((x) => x.job_id === jid);
+      const item = (job?.items || []).find((x) => x.item_id === iid);
+      const name = window.prompt("请输入存入公司产品库的名称：", (item?.title || job?.product_name || "").slice(0, 40));
+      if (name === null) return;
+      try {
+        await fetchJson(`/api/image-studio/jobs/${encodeURIComponent(jid)}/items/${encodeURIComponent(iid)}/save-to-library`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: name.trim(), size_spec: job?.size_spec || "" }),
+        });
+        showToast("已存入公司共享产品库，可在视频复刻直接选用！");
+        await loadProducts();
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+  });
 
   // 问题反馈板块交互
   $("selFeedbackJob")?.addEventListener("change", (e) => {
@@ -3410,6 +3947,9 @@ async function init() {
   setInterval(() => {
     if (!document.hidden && state.user) {
       loadJobs();
+      if (state.view === "imageStudio" || state.imgStudioJobs.some((j) => j.status === "queued" || j.status === "generating")) {
+        loadImageStudioJobs();
+      }
       if (state.view === "feedback" || state.feedbacks.some((f) => f.status === "queued_qa" || f.status === "investigating")) {
         loadFeedbacks();
       }

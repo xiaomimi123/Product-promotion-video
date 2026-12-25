@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
-  <link rel="stylesheet" href="/static/remake.css?v=1.17.0" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.19.0" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -66,7 +66,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.17.0</span>
+        <span id="authVersionLabel">版本 v1.19.0</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -97,12 +97,31 @@
 
           <button type="button" class="nav-item" data-view="tasks">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+            </svg>
+            <span>任务队列</span>
+            <span id="navActiveBadge" class="nav-badge hidden">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="done">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+              <polygon points="10 7.5 15 10.5 10 13.5 10 7.5"></polygon>
               <line x1="8" y1="21" x2="16" y2="21"></line>
               <line x1="12" y1="17" x2="12" y2="21"></line>
             </svg>
-            <span>任务与成片</span>
-            <span id="navActiveBadge" class="nav-badge hidden">0</span>
+            <span>成片库</span>
+            <span id="navDoneCount" class="nav-count">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="imageStudio">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            <span>产品生图</span>
+            <span id="navImgStudioBadge" class="nav-badge hidden">0</span>
           </button>
 
           <button type="button" class="nav-item" data-view="products">
@@ -194,7 +213,7 @@
             <line x1="12" y1="16" x2="12" y2="12"></line>
             <line x1="12" y1="8" x2="12.01" y2="8"></line>
           </svg>
-          <span id="frontendVersionText">版本 v1.17.0</span>
+          <span id="frontendVersionText">版本 v1.19.0</span>
           <span id="versionUpdateTag" class="version-pill">更新日志</span>
         </button>
       </div>
@@ -405,17 +424,19 @@
         </form>
       </section>
 
-      <!-- 板块 2：任务与成片 -->
+      <!-- 板块 2：任务队列（独立专注进行中 / 排队中 / 异常失败） -->
       <section id="viewTasks" class="view-pane view-wide hidden">
         <div class="view-header-row">
           <div>
-            <h1>任务与成片</h1>
-            <p id="tasksViewSubtitle">实时查看本人提交的处理进度，完成后可直接在线对比预览与一键下载。</p>
+            <h1>任务队列</h1>
+            <p id="tasksViewSubtitle">实时查看当前正在切镜、AI 拉片、副机渲染与排队中的任务进度与出片倒计时。</p>
           </div>
-          <button type="button" id="btnNewFromTasks" class="btn-primary">+ 新建复刻</button>
+          <div class="view-header-actions">
+            <button type="button" id="btnGoDoneFromTasks" class="btn-secondary">查看成片库 →</button>
+            <button type="button" id="btnNewFromTasks" class="btn-primary">+ 新建复刻</button>
+          </div>
         </div>
 
-        <!-- 上区：进行中 / 排队中 状态页（无活跃任务时自动隐藏） -->
         <div id="activeSection" class="active-section hidden">
           <div class="task-tabs-bar">
             <div class="task-tabs" role="tablist" aria-label="任务状态切换">
@@ -441,11 +462,28 @@
           <div id="taskTabEmpty" class="empty-card task-tab-empty hidden"></div>
         </div>
 
-        <!-- 下区：成片库 -->
+        <div id="tasksAllEmpty" class="empty-card tasks-all-empty hidden">
+          <div>当前没有进行中或排队中的任务，所有已生成视频均已自动归档至「成片库」。</div>
+          <div class="empty-actions-row">
+            <button type="button" id="btnEmptyGoDone" class="btn-secondary">去成片库查看</button>
+            <button type="button" id="btnEmptyNewTask" class="btn-primary">+ 新建复刻</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 板块 2.5：成片库（独立分页浏览、搜索与下载） -->
+      <section id="viewDone" class="view-pane view-wide hidden">
+        <div class="view-header-row">
+          <div>
+            <h1>成片库 <span id="doneCountTag" class="soft-count">0</span></h1>
+            <p id="doneViewSubtitle">按时间倒序分页浏览已生成的全部成片，支持贴字 / 纯净 / 原片一键切换预览与下载。</p>
+          </div>
+          <button type="button" id="btnNewFromDone" class="btn-primary">+ 新建复刻</button>
+        </div>
+
         <div class="done-section">
           <div class="done-toolbar">
-            <div class="section-title">成片库 <span id="doneCountTag" class="soft-count">0</span></div>
-            <div class="toolbar-right">
+            <div class="done-toolbar-left">
               <div id="doneScopeControl" class="seg-control hidden">
                 <button type="button" class="seg-btn active" data-scope="all">全部员工</button>
                 <button type="button" class="seg-btn" data-scope="mine">只看我的</button>
@@ -453,13 +491,141 @@
               <select id="selDoneOwner" class="filter-select hidden" aria-label="按员工筛选">
                 <option value="">全部员工</option>
               </select>
-              <input id="inpSearchDone" class="search-input" type="search" placeholder="搜索视频标题或备注..." />
+              <select id="selDoneMode" class="filter-select" aria-label="按复刻模式筛选">
+                <option value="">全部模式</option>
+                <option value="swap">仅看纯换品</option>
+                <option value="remix">仅看去重二创</option>
+              </select>
+              <input id="inpSearchDone" class="search-input" type="search" placeholder="搜索视频标题、提交人或备注..." />
+            </div>
+            <div class="toolbar-right">
+              <span id="doneRangeInfo" class="done-range-info"></span>
+              <select id="selDonePageSize" class="filter-select done-pagesize-select" aria-label="每页显示条数">
+                <option value="12">每页 12 条</option>
+                <option value="24">每页 24 条</option>
+                <option value="48">每页 48 条</option>
+              </select>
             </div>
           </div>
 
           <div id="doneGrid" class="done-grid"></div>
           <div id="doneEmpty" class="empty-card hidden">
             暂无已完成的成片。提交任务并完成后会自动展示在这里。
+          </div>
+          <div id="donePagination" class="done-pagination hidden" aria-label="成片库分页"></div>
+        </div>
+      </section>
+
+      <!-- 板块 2.8：产品生图工坊（Ego Lite × Google Flow 电商套图） -->
+      <section id="viewImageStudio" class="view-pane view-wide hidden">
+        <div class="view-header-row">
+          <div>
+            <h1>产品生图工坊 <span class="img-engine-pill">Ego Lite · Google Flow</span></h1>
+            <p>基于本机已登录的 Ego Lite 自动驱动 Google Flow (Nano Banana 3)，按产品一键生成主图、产品介绍、尺寸详情、适用场景与 SKU 全套电商图（零 API 费用、不占本地显卡）。</p>
+          </div>
+          <div id="imgStudioEngineBadge" class="img-status-chip">检测 Ego Lite 中...</div>
+        </div>
+
+        <form id="imgStudioForm" class="card img-studio-form">
+          <div class="img-form-grid">
+            <div class="img-form-left">
+              <div class="modal-field">
+                <label for="selImgStudioProduct">1. 选择产品来源（直接复用公司产品库，或上传单张产品图）</label>
+                <div class="img-source-row">
+                  <select id="selImgStudioProduct" class="text-input">
+                    <option value="">-- 从产品库选择商品（自动带入图与尺寸）--</option>
+                  </select>
+                  <button type="button" id="btnPickImgStudioFile" class="btn-secondary">或上传产品图</button>
+                  <input id="inpImgStudioFile" type="file" accept="image/*" class="hidden" />
+                </div>
+              </div>
+
+              <div class="img-two-col">
+                <div class="modal-field">
+                  <label for="inpImgStudioName">2. 产品名称 *</label>
+                  <input id="inpImgStudioName" class="text-input" type="text" maxlength="60" placeholder="例如：智能宠物弹力球（蓝色）" required />
+                </div>
+                <div class="modal-field">
+                  <label for="inpImgStudioSize">3. 产品真实尺寸（用于尺寸详情图精准标注）</label>
+                  <input id="inpImgStudioSize" class="text-input" type="text" maxlength="100" placeholder="例如：直径 5.5cm，重 65g，约乒乓球大小" />
+                </div>
+              </div>
+
+              <div class="modal-field">
+                <label>4. 选择要生成的电商套图模块（可多选）</label>
+                <div id="imgStudioCatChips" class="feedback-tag-chips">
+                  <button type="button" class="fb-tag-btn active" data-img-cat="main">电商主图</button>
+                  <button type="button" class="fb-tag-btn active" data-img-cat="intro">产品介绍 / 卖点图</button>
+                  <button type="button" class="fb-tag-btn active" data-img-cat="dimensions">产品尺寸详情图</button>
+                  <button type="button" class="fb-tag-btn active" data-img-cat="scenarios">适用场景实拍（2张）</button>
+                  <button type="button" class="fb-tag-btn active" data-img-cat="sku">SKU 规格变体图</button>
+                </div>
+              </div>
+
+              <div class="modal-field">
+                <label for="inpImgStudioPoints">5. 核心卖点与产品特点（用于产品介绍与场景图，逗号或换行分隔）</label>
+                <textarea id="inpImgStudioPoints" class="text-area" rows="2" maxlength="500" placeholder="例如：自动滚动防卡死、食品级防咬硅胶外壳、Type-C 快充续航4小时、炫彩LED吸引猫咪"></textarea>
+              </div>
+
+              <div class="modal-field">
+                <label for="inpImgStudioSkus">6. SKU 变体列表（选填，逗号或换行分隔，每个 SKU 出一张统一机位规范图）</label>
+                <input id="inpImgStudioSkus" class="text-input" type="text" maxlength="400" placeholder="例如：蓝色单只装, 粉色单只装, 蓝粉2只超值套装（留空则出标准单品SKU图）" />
+              </div>
+
+              <div class="img-three-col">
+                <div class="modal-field">
+                  <label for="selImgStudioLang">图上文案语言</label>
+                  <select id="selImgStudioLang" class="text-input">
+                    <option value="en" selected>英文（TikTok Shop / Amazon 欧美）</option>
+                    <option value="zh">简体中文（抖音 / 淘宝国内）</option>
+                    <option value="none">纯画面无文字（后期自行排版）</option>
+                  </select>
+                </div>
+                <div class="modal-field">
+                  <label for="selImgStudioAspect">画幅比例</label>
+                  <select id="selImgStudioAspect" class="text-input">
+                    <option value="auto" selected>智能配比（主图/尺寸/SKU 1:1，介绍/场景 3:4）</option>
+                    <option value="1:1">全部 1:1（正方形主图/SKU）</option>
+                    <option value="3:4">全部 3:4（竖版详情页）</option>
+                    <option value="4:5">全部 4:5（社媒信息流）</option>
+                    <option value="9:16">全部 9:16（竖屏海报）</option>
+                    <option value="16:9">全部 16:9（横版横幅）</option>
+                  </select>
+                </div>
+                <div class="modal-field">
+                  <label for="selImgStudioRes">输出清晰度</label>
+                  <select id="selImgStudioRes" class="text-input">
+                    <option value="2K" selected>2K 超清（推荐，文字更锐利）</option>
+                    <option value="1K">1K 标准（出图更快）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="feedback-form-actions">
+                <span class="muted-small">后台独立串行队列通过 Ego Lite 自动生成并回传，不占用双 5080 视频算力</span>
+                <button id="btnSubmitImgStudio" type="submit" class="btn-primary">开始生成产品套图</button>
+              </div>
+            </div>
+
+            <div class="img-form-preview">
+              <div class="img-preview-box">
+                <img id="imgStudioRefPreview" class="hidden" alt="产品参考图预览" />
+                <div id="imgStudioRefEmpty" class="img-preview-empty">请先在左侧选产品库商品或上传 1 张清晰产品实拍图</div>
+              </div>
+              <div class="img-preview-tip">
+                <strong>小贴士：</strong>生成完成后的主图与 SKU 图，支持一键「存入产品库」直接用于视频复刻，也支持单张「改词重抽」与整套「打包 ZIP 下载」。
+              </div>
+            </div>
+          </div>
+        </form>
+
+        <div class="img-jobs-section">
+          <div class="done-toolbar">
+            <div class="section-title">生图记录与套图画廊 <span id="imgStudioCountTag" class="soft-count">0</span></div>
+          </div>
+          <div id="imgStudioJobList" class="img-job-list"></div>
+          <div id="imgStudioEmpty" class="empty-card hidden">
+            暂无产品套图任务。在上方选择一款产品并点击「开始生成产品套图」，Ego Lite 将自动通过 Google Flow 生成全套电商高清图。
           </div>
         </div>
       </section>
@@ -937,7 +1103,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.17.0</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.19.0</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -947,6 +1113,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/remake.js?v=1.17.0"></script>
+  <script src="/static/remake.js?v=1.19.0"></script>
 </body>
 </html>
