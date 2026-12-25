@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-25（前端 v1.17.0 · 上线「自动修复运维员」Bot：每日定时批量修复、回归测试与无损热更新闭环）
+- **新增问题反馈全自动修复、测试与发布闭环（`drama_studio/remake_autofix.py`、`drama_studio/remake_store.py`、`drama_studio/remake_worker.py`、`drama_studio/cli.py`、`drama_studio/web/app.py`、`drama_studio/config.py`、`.agents/skills/remake-autofix-engineer/SKILL.md`）**：
+  - **定时巡检 + 零浪费调度**：后台 `_prep_loop()` 新增最低优先级每日定时触发器（默认 `02:30`，由 `REMAKE_AUTOFIX_SCHEDULE_TIME` 配置，`remake_meta` 持久化防当日重复触发）；无待修工单 0 Token 跳过；运行前自动检测 `git status --porcelain`，存在未提交人工改动时安全跳过不混代码。
+  - **高智商受管 Worker 自动关窗**：默认使用 `gemini-4-carbon` + `high` 档位通过 Orca 受管 Worker（`worker-start` / `worker-release` / `worker-stop`）运行，完单、超时或无额度自动释放关闭窗口；内置 3 轮排错熔断与自动回滚纪律。
+  - **无损空闲热重启与全链路 CLI**：新增 `remake-autofix-status`、`remake-autofix-run`、`remake-autofix-finish` 与 `remake-safe-restart`（等待 0 活跃视频渲染/分析/质检任务后再经 Watchdog 重启并验证 200 健康）。
+  - **管理员前端看板（`v1.17.0`）**：新增 `GET /api/remake/autofix/status`、`POST /api/remake/autofix/run` 及「问题反馈」顶部「自动修复运维员」实时状态条与一键「立即批量修复」按钮。
+
+## 2026-12-24（前端 v1.16.0 · 问题反馈新增「已修复」状态追踪与修复说明展示）
+- **成片问题反馈增加系统修复闭环追踪（`drama_studio/remake_store.py`、`drama_studio/web/app.py`、`drama_studio/cli.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
+  - `remake_feedbacks` 表自动迁移新增 `is_fixed`、`fix_summary`、`fix_commit`、`fixed_at` 字段；`get_feedback_stats()` 新增 `pending_code_fix_count` 与 `fixed_count` 统计；`list_remake_feedbacks()` 支持 `is_fixed` 筛选。
+  - 新增 `POST /api/remake/feedbacks/{feedback_id}/fix`（管理员标记/取消已修复）与 CLI 命令 `remake-feedback-fix <feedback_id> --summary "..." [--commit <sha>] [--undo]`，以及 `remake-feedback-list --unfixed-only / --fixed-only`。
+  - 前端「问题反馈与 AI 质检」升级为 `v1.16.0`：已修复反馈卡展示醒目绿色「✅ 已修复」状态与「系统已修复并上线生效」修复说明区（员工可见通俗修复内容，管理员额外可见 commit 号并支持网页一键标记/取消），管理员统计栏新增「✅ 已修复 / 待系统修复」快捷筛选胶囊与修复状态下拉框。
+
 ## 2026-12-24（8767 质检反馈首轮系统级修复 · 小件尺寸防放大留白 + 空镜自动原生 `v2v` 防脑补）
 - **根治质检工单 `fb_20261224_091943_1de8a2`（小件产品中远景放大 1.5×～2.5× 失真 + 近景漏改背景）**：
   - `drama_studio/remake_store.py` 增强 `normalize_product_reference_image()`：新增 `_infer_product_canvas_occupancy()` 与 `_detect_uniform_light_studio_bg()`，除透明底 RGBA 外，对不透明白底/浅灰底紧贴构图商品图按 `size_spec` 自动重排至 `1024×1024` 居中棚拍画布（`≤7cm` 小件压至 `50%` 占比、`7~12cm` 压至 `60%`、其余保持 `72%`；实景非纯底图原样保护不误裁）。

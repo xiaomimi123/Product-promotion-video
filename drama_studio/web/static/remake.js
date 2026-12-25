@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "1.15.0";
+const FRONTEND_VERSION = "1.17.0";
 
 const state = {
   view: "create", // create | tasks | products | users
@@ -53,11 +53,12 @@ const state = {
   // 问题反馈与 AI 质检状态
   feedbacks: [],
   feedbackStats: null,
+  autofixStatus: null,
   feedbackSelectedJobId: "",
   feedbackPreviewTrack: "sub",
   feedbackSelectedTags: new Set(),
   feedbackFilterCat: "",
-  feedbackFilterCodeFixOnly: false,
+  feedbackFilterFixState: "", // "" | "pending_fix" | "fixed"
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1483,6 +1484,66 @@ function openFeedbackForJob(jobId) {
   $("feedbackForm")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function renderAutofixBar() {
+  const bar = $("feedbackAutofixBar");
+  if (!bar) return;
+  if (!isAdmin() || !state.autofixStatus) {
+    bar.classList.add("hidden");
+    return;
+  }
+  const af = state.autofixStatus;
+  const running = af.running_run;
+  const latest = af.latest_run;
+  const pending = Number(af.pending_count || 0);
+  const modelTxt = af.worker_model
+    ? `${af.worker_model}${af.worker_effort ? ` · ${af.worker_effort}` : ""}`
+    : "默认模型";
+  const schedTxt = af.schedule_time ? `每天 ${af.schedule_time} 自动批量巡检` : "仅手动触发";
+
+  let chipHtml = `<span class="autofix-chip">待修 ${pending} 单</span>`;
+  let subExtra = "";
+  if (running) {
+    chipHtml = `<span class="autofix-chip running">修复运行中</span>`;
+    subExtra = ` · 正在处理 ${(running.target_feedback_ids || []).length} 单（${escapeHtml(running.run_id)}）`;
+  } else if (latest) {
+    const stMap = { succeeded: ["ok", "上次修复成功"], failed: ["err", "上次修复失败"], skipped: ["", "上次已跳过"] };
+    const [cls, lbl] = stMap[latest.status] || ["", latest.status];
+    const cm = latest.commit_sha ? ` (${latest.commit_sha})` : "";
+    chipHtml += ` <span class="autofix-chip ${cls}">${escapeHtml(lbl)}${escapeHtml(cm)}</span>`;
+    if (latest.summary || latest.error_text) {
+      subExtra = ` · ${escapeHtml((latest.summary || latest.error_text || "").slice(0, 72))}`;
+    }
+  }
+  if (af.git_dirty) {
+    subExtra += ` · ⚠️ 仓库有 ${af.git_dirty_count} 个未提交改动（需先提交才能自动修）`;
+  }
+
+  const canRun = !running && pending > 0 && af.ready && !af.git_dirty;
+  bar.classList.remove("hidden");
+  bar.innerHTML = `
+    <div class="autofix-bar-left">
+      <div class="autofix-bar-title">
+        <span>🤖 ${escapeHtml(af.bot_name || "自动修复运维员")}</span>
+        ${chipHtml}
+      </div>
+      <div class="autofix-bar-sub">
+        ${escapeHtml(schedTxt)} · 模型 ${escapeHtml(modelTxt)} · 测试全绿后${af.auto_push ? "自动提交推送" : "自动提交"}${af.auto_restart ? " + 空闲无损重启" : ""}${subExtra}
+      </div>
+    </div>
+    <div class="autofix-bar-actions">
+      <button type="button" id="btnRunAutofixNow" class="btn-primary btn-sm" ${canRun ? "" : "disabled"} title="${
+        running
+          ? "已有自动修复批次正在运行"
+          : af.git_dirty
+            ? "仓库存在未提交改动，请先提交或清理"
+            : pending === 0
+              ? "当前没有待系统修复工单"
+              : "立即派发自动修复运维员批量修复全部待修工单"
+      }">${running ? "自动修复运行中..." : pending > 0 ? `立即批量修复 (${pending})` : "暂无待修复"}</button>
+    </div>
+  `;
+}
+
 function renderFeedbackStats() {
   const bar = $("feedbackStatsBar");
   if (!bar) return;
@@ -1493,24 +1554,32 @@ function renderFeedbackStats() {
   const st = state.feedbackStats;
   const byCat = st.by_category || {};
   const pills = [
-    { key: "", label: "全部反馈", num: st.total || 0, cls: "" },
-    { key: "user_note_overload", label: "用户备注过多/越界", num: byCat.user_note_overload || 0, cls: "warn" },
-    { key: "bad_product_asset", label: "产品图/尺寸不规范", num: byCat.bad_product_asset || 0, cls: "warn" },
-    { key: "bad_reference_video", label: "原片选片不适配", num: byCat.bad_reference_video || 0, cls: "" },
-    { key: "agent_plan_bug", label: "接单AI失误", num: byCat.agent_plan_bug || 0, cls: "danger" },
-    { key: "model_physics_limit", label: "H3模型波动", num: byCat.model_physics_limit || 0, cls: "" },
-    { key: "pipeline_bug", label: "工程合成缺陷", num: byCat.pipeline_bug || 0, cls: "danger" },
+    { kind: "all", key: "", label: "全部反馈", num: st.total || 0, cls: "" },
+    { kind: "fix", key: "fixed", label: "✅ 已修复", num: st.fixed_count || 0, cls: "success" },
+    { kind: "fix", key: "pending_fix", label: "待系统修复", num: st.pending_code_fix_count || 0, cls: "danger" },
+    { kind: "cat", key: "user_note_overload", label: "用户备注过多/越界", num: byCat.user_note_overload || 0, cls: "warn" },
+    { kind: "cat", key: "bad_product_asset", label: "产品图/尺寸不规范", num: byCat.bad_product_asset || 0, cls: "warn" },
+    { kind: "cat", key: "bad_reference_video", label: "原片选片不适配", num: byCat.bad_reference_video || 0, cls: "" },
+    { kind: "cat", key: "agent_plan_bug", label: "接单AI失误", num: byCat.agent_plan_bug || 0, cls: "danger" },
+    { kind: "cat", key: "model_physics_limit", label: "H3模型波动", num: byCat.model_physics_limit || 0, cls: "" },
+    { kind: "cat", key: "pipeline_bug", label: "工程合成缺陷", num: byCat.pipeline_bug || 0, cls: "danger" },
   ];
   bar.classList.remove("hidden");
   bar.innerHTML = pills
-    .map(
-      (p) => `
-      <button type="button" class="fb-stat-pill ${p.cls} ${state.feedbackFilterCat === p.key && !state.feedbackFilterCodeFixOnly ? "active" : ""}" data-fb-cat="${escapeHtml(p.key)}">
+    .map((p) => {
+      const isActive =
+        p.kind === "all"
+          ? !state.feedbackFilterCat && !state.feedbackFilterFixState
+          : p.kind === "fix"
+            ? state.feedbackFilterFixState === p.key && !state.feedbackFilterCat
+            : state.feedbackFilterCat === p.key && !state.feedbackFilterFixState;
+      return `
+      <button type="button" class="fb-stat-pill ${p.cls} ${isActive ? "active" : ""}" data-fb-kind="${escapeHtml(p.kind)}" data-fb-key="${escapeHtml(p.key)}">
         <span>${escapeHtml(p.label)}</span>
         <span class="fb-stat-num">${p.num}</span>
       </button>
-    `
-    )
+    `;
+    })
     .join("");
 }
 
@@ -1521,6 +1590,7 @@ function renderFeedbackList() {
   const navCnt = $("navFeedbackCount");
   if (!list || !empty) return;
 
+  renderAutofixBar();
   renderFeedbackStats();
   if (navCnt) {
     navCnt.textContent = String(state.feedbacks.length);
@@ -1545,7 +1615,10 @@ function renderFeedbackList() {
 
   list.innerHTML = state.feedbacks
     .map((fb) => {
-      const st = statusMap[fb.status] || { text: fb.status, cls: "running" };
+      const isFixed = Boolean(fb.is_fixed);
+      const st = isFixed
+        ? { text: "✅ 已修复", cls: "fixed" }
+        : statusMap[fb.status] || { text: fb.status, cls: "running" };
       const tagsHtml = (fb.issue_tags || [])
         .map((t) => `<span class="fb-issue-pill">${escapeHtml(t)}</span>`)
         .join("");
@@ -1553,16 +1626,23 @@ function renderFeedbackList() {
       const canDel = fb.status !== "investigating";
       const cat = fb.root_cause_category || "";
       const catLabel = fb.root_cause_label || "质检结论";
-      const catCls =
-        cat === "user_note_overload" || fb.is_user_prompt_issue
+      const catCls = isFixed
+        ? "fixed"
+        : cat === "user_note_overload" || fb.is_user_prompt_issue
           ? "user-prompt"
           : fb.needs_code_fix || cat === "agent_plan_bug" || cat === "pipeline_bug"
             ? "code-fix"
             : "";
       const outSheetUrl = fb.output_sheet_rel ? `/remake-files/${fb.job_id}/${fb.output_sheet_rel}` : "";
+      const topPillStyle =
+        st.cls === "fixed"
+          ? 'style="background:#d1fae5;color:#065f46;font-weight:700;"'
+          : st.cls === "done"
+            ? 'style="background:#dcfce7;color:#15803d;"'
+            : "";
 
       return `
-        <article class="fb-card status-${escapeHtml(fb.status)}" data-fid="${escapeHtml(fb.feedback_id)}">
+        <article class="fb-card status-${escapeHtml(fb.status)} ${isFixed ? "is-fixed" : ""}" data-fid="${escapeHtml(fb.feedback_id)}">
           <div class="fb-card-top">
             <div style="min-width:0;">
               <div class="fb-card-title">${escapeHtml(fb.job_title || fb.job_id)}</div>
@@ -1572,11 +1652,18 @@ function renderFeedbackList() {
               </div>
             </div>
             <div class="fb-card-actions">
-              <span class="status-pill ${st.cls === "done" ? "" : st.cls}" ${st.cls === "done" ? 'style="background:#dcfce7;color:#15803d;"' : ""}>
+              <span class="status-pill ${st.cls === "done" || st.cls === "fixed" ? "" : st.cls}" ${topPillStyle}>
                 ${st.cls === "running" ? '<span class="pulse-dot"></span>' : ""}
                 ${escapeHtml(st.text)}
               </span>
               <button type="button" class="text-action btn-view-detail" data-jid="${escapeHtml(fb.job_id)}">看原素材</button>
+              ${
+                isAdmin() && fb.status === "resolved"
+                  ? isFixed
+                    ? `<button type="button" class="text-action btn-unfix-fb" data-fid="${escapeHtml(fb.feedback_id)}">取消已修复</button>`
+                    : `<button type="button" class="text-action btn-fix-fb" data-fid="${escapeHtml(fb.feedback_id)}">标记已修复</button>`
+                  : ""
+              }
               ${canRetry ? `<button type="button" class="text-action btn-retry-fb" data-fid="${escapeHtml(fb.feedback_id)}">重新排查</button>` : ""}
               ${canDel ? `<button type="button" class="text-action danger btn-del-fb" data-fid="${escapeHtml(fb.feedback_id)}">删除</button>` : ""}
             </div>
@@ -1586,13 +1673,33 @@ function renderFeedbackList() {
           ${fb.user_description ? `<div class="fb-user-desc">${escapeHtml(fb.user_description)}</div>` : ""}
 
           ${
+            isFixed
+              ? `
+            <div class="fb-fix-box">
+              <div class="fb-fix-box-head">
+                <span>✅ 系统已修复并上线生效${isAdmin() && fb.fix_commit ? ` <span class="fb-commit-tag">${escapeHtml(fb.fix_commit)}</span>` : ""}</span>
+                ${fb.fixed_at ? `<span class="fb-fix-time">修复于 ${formatTime(fb.fixed_at)}</span>` : ""}
+              </div>
+              <div>${escapeHtml(fb.fix_summary || "该问题已完成系统升级修复，重新提交新任务即可生效。")}</div>
+            </div>
+          `
+              : ""
+          }
+
+          ${
             fb.status === "resolved"
               ? `
             <div class="fb-diag-box">
               <div class="fb-diag-head">
                 <span class="fb-cat-badge ${catCls}">诊断归因：${escapeHtml(catLabel)}</span>
                 ${fb.is_user_prompt_issue ? `<span class="fb-cat-badge user-prompt">与提单备注写法相关</span>` : ""}
-                ${isAdmin() && fb.needs_code_fix ? `<span class="fb-cat-badge code-fix">待系统/AI升级修复</span>` : ""}
+                ${
+                  isFixed
+                    ? `<span class="fb-cat-badge fixed">已完成系统修复</span>`
+                    : isAdmin() && fb.needs_code_fix
+                      ? `<span class="fb-cat-badge code-fix">待系统/AI升级修复</span>`
+                      : ""
+                }
                 ${isAdmin() && outSheetUrl ? `<a class="link-btn" href="${escapeHtml(outSheetUrl)}" target="_blank" rel="noopener">查看成片取证拼图 ↗</a>` : ""}
               </div>
               <div class="fb-diag-summary"><strong>原因解读：</strong>${escapeHtml(fb.diagnosis_summary || "已完成排查")}</div>
@@ -1622,13 +1729,25 @@ async function loadFeedbacks() {
     if (isAdmin() && state.feedbackFilterCat) {
       params.set("category", state.feedbackFilterCat);
     }
-    if (isAdmin() && state.feedbackFilterCodeFixOnly) {
+    if (isAdmin() && state.feedbackFilterFixState === "pending_fix") {
       params.set("needs_code_fix", "true");
+      params.set("is_fixed", "false");
+    } else if (isAdmin() && state.feedbackFilterFixState === "fixed") {
+      params.set("is_fixed", "true");
     }
     const qs = params.toString();
     const res = await fetchJson(`/api/remake/feedbacks${qs ? `?${qs}` : ""}`);
     state.feedbacks = Array.isArray(res.items) ? res.items : [];
     state.feedbackStats = res.stats || null;
+    if (isAdmin()) {
+      try {
+        state.autofixStatus = await fetchJson("/api/remake/autofix/status");
+      } catch {
+        // ignore transient autofix status error
+      }
+    } else {
+      state.autofixStatus = null;
+    }
     renderFeedbackList();
   } catch {
     // ignore transient poll error
@@ -3008,27 +3127,93 @@ function bindEvents() {
       btn.textContent = "提交给质检员排查";
     }
   });
+  $("feedbackAutofixBar")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("#btnRunAutofixNow");
+    if (!btn || btn.disabled) return;
+    if (!window.confirm("立即派发「自动修复运维员」批量修复全部待系统修复工单？测试全绿后将自动提交推送并在队列空闲时热重启 8767。")) {
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "派发中...";
+    try {
+      const res = await fetchJson("/api/remake/autofix/run", { method: "POST" });
+      showToast(res.started ? "已派发「自动修复运维员」，正在后台修复与测试..." : res.message || "当前暂无待修复工单");
+      await loadFeedbacks();
+    } catch (err) {
+      showToast(`派发失败：${err.message}`);
+      await loadFeedbacks();
+    }
+  });
   $("feedbackStatsBar")?.addEventListener("click", (e) => {
     const pill = e.target.closest(".fb-stat-pill");
     if (!pill) return;
-    state.feedbackFilterCat = pill.dataset.fbCat || "";
-    state.feedbackFilterCodeFixOnly = false;
+    const kind = pill.dataset.fbKind || "all";
+    const key = pill.dataset.fbKey || "";
+    if (kind === "fix") {
+      state.feedbackFilterCat = "";
+      state.feedbackFilterFixState = key;
+    } else if (kind === "cat") {
+      state.feedbackFilterCat = key;
+      state.feedbackFilterFixState = "";
+    } else {
+      state.feedbackFilterCat = "";
+      state.feedbackFilterFixState = "";
+    }
     if ($("selFeedbackCat")) $("selFeedbackCat").value = state.feedbackFilterCat;
-    if ($("chkFeedbackCodeFixOnly")) $("chkFeedbackCodeFixOnly").checked = false;
+    if ($("selFeedbackFixState")) $("selFeedbackFixState").value = state.feedbackFilterFixState;
     loadFeedbacks();
   });
   $("selFeedbackCat")?.addEventListener("change", (e) => {
     state.feedbackFilterCat = e.target.value || "";
     loadFeedbacks();
   });
-  $("chkFeedbackCodeFixOnly")?.addEventListener("change", (e) => {
-    state.feedbackFilterCodeFixOnly = Boolean(e.target.checked);
+  $("selFeedbackFixState")?.addEventListener("change", (e) => {
+    state.feedbackFilterFixState = e.target.value || "";
     loadFeedbacks();
   });
   $("feedbackList")?.addEventListener("click", async (e) => {
     const detailBtn = e.target.closest(".btn-view-detail");
     if (detailBtn) {
       openJobDetailModal(detailBtn.dataset.jid);
+      return;
+    }
+    const fixBtn = e.target.closest(".btn-fix-fb");
+    if (fixBtn) {
+      const fid = fixBtn.dataset.fid;
+      const summary = window.prompt("请输入已修复的内容说明（将展示给管理员与反馈员工）：", "");
+      if (summary === null) return;
+      const cleanSummary = summary.trim();
+      if (!cleanSummary) {
+        showToast("请填写修复说明");
+        return;
+      }
+      try {
+        await fetchJson(`/api/remake/feedbacks/${encodeURIComponent(fid)}/fix`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_fixed: true, fix_summary: cleanSummary }),
+        });
+        showToast("已标记为系统已修复");
+        await loadFeedbacks();
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    const unfixBtn = e.target.closest(".btn-unfix-fb");
+    if (unfixBtn) {
+      if (!window.confirm("确定取消该条反馈的「已修复」标记？")) return;
+      try {
+        await fetchJson(`/api/remake/feedbacks/${encodeURIComponent(unfixBtn.dataset.fid)}/fix`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_fixed: false }),
+        });
+        showToast("已恢复为待修复状态");
+        await loadFeedbacks();
+      } catch (err) {
+        showToast(err.message);
+      }
       return;
     }
     const retryBtn = e.target.closest(".btn-retry-fb");

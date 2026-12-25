@@ -39,6 +39,11 @@ from drama_studio.remake_agent import (
     is_quota_error_text,
     trigger_orca_agent_for_job,
 )
+from drama_studio.remake_autofix import (
+    check_running_autofix_fast,
+    cleanup_finished_autofix_sessions,
+    maybe_run_scheduled_autofix,
+)
 from drama_studio.remake_qa import (
     check_investigating_feedbacks_fast,
     cleanup_finished_qa_sessions,
@@ -52,6 +57,7 @@ from drama_studio.remake_store import (
     count_jobs_in_status,
     ensure_remake_job_dirs,
     fail_stale_analyzing_jobs,
+    fail_stale_autofix_runs,
     fail_stale_investigating_feedbacks,
     get_remake_job,
     has_job_in_status,
@@ -2171,6 +2177,7 @@ class RemakeWorkerManager:
         self._last_agent_probe_ts: float = 0.0
         self._agent_terminal_hits: dict[str, int] = {}
         self._qa_terminal_hits: dict[str, int] = {}
+        self._autofix_terminal_hits: dict[str, int] = {}
 
     def start(self) -> None:
         prep_alive = self._prep_thread is not None and self._prep_thread.is_alive()
@@ -2250,12 +2257,17 @@ class RemakeWorkerManager:
                 except Exception:
                     pass
                 try:
+                    check_running_autofix_fast(terminal_hits=self._autofix_terminal_hits)
+                except Exception:
+                    pass
+                try:
                     if requeue_due_quota_failed_jobs() > 0:
                         did_work = True
                 except Exception:
                     pass
             fail_stale_analyzing_jobs(config.REMAKE_AGENT_TIMEOUT_SEC)
             fail_stale_investigating_feedbacks(config.REMAKE_QA_TIMEOUT_SEC)
+            fail_stale_autofix_runs(config.REMAKE_AUTOFIX_TIMEOUT_SEC)
             try:
                 cleanup_finished_agent_terminals()
             except Exception:
@@ -2264,12 +2276,23 @@ class RemakeWorkerManager:
                 cleanup_finished_qa_sessions()
             except Exception:
                 pass
+            try:
+                cleanup_finished_autofix_sessions()
+            except Exception:
+                pass
             if dispatch_next_waiting_analysis_job() is not None:
                 did_work = True
                 continue
             # 3. 低优先级成片质检员：仅在没有高优切镜与接单派发时顺手派发 1 条反馈排查，绝不抢占生产链路
             try:
                 if dispatch_next_queued_feedback() is not None:
+                    did_work = True
+                    continue
+            except Exception:
+                pass
+            # 4. 最低优先级自动修复运维员：每日固定时段批量巡检一次待修复工单（无待修单 0 消耗跳过）
+            try:
+                if maybe_run_scheduled_autofix() is not None:
                     did_work = True
                     continue
             except Exception:

@@ -136,3 +136,11 @@
 2. **6 大标准归因**：必须归入 `user_note_overload` / `bad_product_asset` / `bad_reference_video` / `agent_plan_bug` / `model_physics_limit` / `pipeline_bug` / `unknown`，明确标记 `is_user_prompt_issue` 与 `needs_code_fix`（`agent_plan_bug` 与 `pipeline_bug` 默认 `true`，供后续自动修复 Bot 巡检）；
 3. **CLI 协议**：使用 `uv run drama-studio remake-feedback-list [--needs-code-fix]` 查询统计，使用 `uv run drama-studio remake-feedback-report <feedback_id> --file <diagnosis.json>` 回写报告。
 
+---
+
+## 十、自动修复运维员（Auto-Fix Bot）日常巡检与发布规范
+
+系统已内置「自动修复运维员」（`drama_studio/remake_autofix.py`，默认模型 `gemini-4-carbon` + `high` 档，Orca 受管 Worker 完单自动关窗，完整 SOP 见 `.agents/skills/remake-autofix-engineer/SKILL.md`）：
+1. **每日定时批量巡检**：默认每天凌晨 `02:30`（`REMAKE_AUTOFIX_SCHEDULE_TIME`）在后台低优先级自动巡检全部 `needs_code_fix=true` 且 `is_fixed=false` 工单（无待修单 0 消耗跳过；仓库存在未提交改动时自动安全跳过）；亦支持管理员在 8767 网页点「立即批量修复」或执行 `uv run drama-studio remake-autofix-run`。
+2. **测试全绿闭环发布 + 熔断回滚**：必须补单测并跑通全量 `uv run pytest -q`（改前端须同步升级版本号与 `node --check`），全绿后精确 `git add` 提交推送、调用 `remake-feedback-fix` 点亮网页「✅ 已修复」、调用 `remake-autofix-finish` 回写批次，并用 `remake-safe-restart` 在队列 0 活跃任务时无损热重启 8767；若 2～3 轮熔断失败则自动 `git checkout` 回滚并标 `failed`，绝不污染线上。
+

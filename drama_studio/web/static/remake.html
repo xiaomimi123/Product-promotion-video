@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
-  <link rel="stylesheet" href="/static/remake.css?v=1.15.0" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.17.0" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -66,7 +66,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.15.0</span>
+        <span id="authVersionLabel">版本 v1.17.0</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -194,7 +194,7 @@
             <line x1="12" y1="16" x2="12" y2="12"></line>
             <line x1="12" y1="8" x2="12.01" y2="8"></line>
           </svg>
-          <span id="frontendVersionText">版本 v1.15.0</span>
+          <span id="frontendVersionText">版本 v1.17.0</span>
           <span id="versionUpdateTag" class="version-pill">更新日志</span>
         </button>
       </div>
@@ -499,7 +499,8 @@
           </div>
         </div>
 
-        <!-- 管理员归因统计看板（仅管理员可见） -->
+        <!-- 管理员：自动修复运维员状态栏 + 归因统计看板（仅管理员可见） -->
+        <div id="feedbackAutofixBar" class="autofix-bar hidden"></div>
         <div id="feedbackStatsBar" class="feedback-stats-bar hidden"></div>
 
         <!-- 提交反馈卡片 -->
@@ -568,10 +569,11 @@
                 <option value="pipeline_bug">切镜/合成工程缺陷</option>
                 <option value="unknown">其他/待复核</option>
               </select>
-              <label class="inline-check feedback-fix-filter">
-                <input id="chkFeedbackCodeFixOnly" type="checkbox" />
-                <span>只看需系统/AI修复</span>
-              </label>
+              <select id="selFeedbackFixState" class="filter-select" aria-label="按修复状态筛选">
+                <option value="">全部修复状态</option>
+                <option value="pending_fix">仅看待系统修复</option>
+                <option value="fixed">仅看已修复</option>
+              </select>
             </div>
           </div>
           <div id="feedbackList" class="feedback-list"></div>
@@ -935,7 +937,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.15.0</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.17.0</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -945,6 +947,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/remake.js?v=1.15.0"></script>
+  <script src="/static/remake.js?v=1.17.0"></script>
 </body>
 </html>

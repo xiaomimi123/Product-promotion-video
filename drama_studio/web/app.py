@@ -37,6 +37,10 @@ from drama_studio.remake_agent import (
     get_auto_agent_status,
     is_closable_orca_session,
 )
+from drama_studio.remake_autofix import (
+    dispatch_autofix_batch,
+    get_autofix_status,
+)
 from drama_studio.remake_qa import (
     dispatch_qa_for_feedback,
     get_qa_agent_status,
@@ -68,6 +72,7 @@ from drama_studio.remake_store import (
     list_remake_feedbacks,
     list_remake_jobs,
     list_users,
+    mark_feedback_fixed,
     register_user,
     remake_job_dir,
     resolve_product_image,
@@ -971,13 +976,20 @@ class CreateFeedbackReq(BaseModel):
     affected_shots: str = ""
 
 
+class MarkFeedbackFixedReq(BaseModel):
+    is_fixed: bool = True
+    fix_summary: str = ""
+    fix_commit: str = ""
+
+
 def _serialize_feedback_for_user(fb: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
-    """按角色视图序列化反馈记录：管理员看全量归因证据与系统修复标，普通员工看温和建设性的原因解读与使用建议。"""
+    """按角色视图序列化反馈记录：管理员看全量归因证据与提交号，普通员工也能看到「系统已修复」状态与通俗修复说明。"""
     out = dict(fb)
     if user.get("role") != "admin":
         out["evidence_detail"] = ""
         out["qa_session_id"] = ""
         out["needs_code_fix"] = False
+        out["fix_commit"] = ""
     return out
 
 
@@ -994,6 +1006,7 @@ def api_remake_list_feedbacks(
     category: str | None = Query(default=None),
     owner_user_id: str | None = Query(default=None),
     needs_code_fix: bool | None = Query(default=None),
+    is_fixed: bool | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     user: dict[str, Any] = Depends(_require_user),
 ) -> dict[str, Any]:
@@ -1006,6 +1019,7 @@ def api_remake_list_feedbacks(
         status=status or None,
         category=(category or None) if is_adm else None,
         needs_code_fix=needs_code_fix if is_adm else None,
+        is_fixed=is_fixed,
         limit=limit,
     )
     stats = get_feedback_stats(owner_user_id=None if is_adm else user["user_id"])
@@ -1060,6 +1074,49 @@ def api_remake_retry_feedback(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/remake/feedbacks/{feedback_id}/fix")
+def api_remake_mark_feedback_fixed(
+    feedback_id: str,
+    req: MarkFeedbackFixedReq,
+    user: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    """管理员标记或取消标记反馈工单为「系统已修复」（同步展示修复说明与提交号）。"""
+    try:
+        updated = mark_feedback_fixed(
+            feedback_id,
+            fix_summary=req.fix_summary,
+            fix_commit=req.fix_commit,
+            is_fixed=req.is_fixed,
+        )
+        return _serialize_feedback_for_user(updated, user)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/remake/autofix/status")
+def api_remake_autofix_status(
+    _admin: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    """管理员查看「自动修复运维员」定时配置、待修工单数与最近执行记录。"""
+    return get_autofix_status()
+
+
+@app.post("/api/remake/autofix/run")
+def api_remake_autofix_run(
+    _admin: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    """管理员一键手动触发「自动修复运维员」批量修复全部待修复反馈工单。"""
+    try:
+        res = dispatch_autofix_batch(trigger_source="manual")
+        if res is None:
+            return {"started": False, "message": "当前没有待系统修复的问题反馈，无需启动自动修复。"}
+        return {"started": True, "run": res}
+    except RemakeAgentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

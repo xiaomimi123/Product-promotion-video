@@ -141,6 +141,32 @@ REMAKE_QA_WORKER_EFFORT = os.getenv(
 ).strip()
 REMAKE_QA_TIMEOUT_SEC = int(os.getenv("REMAKE_QA_TIMEOUT_SEC", "600"))
 
+# 局域网复刻工作台 · 每日定时批量自动修复运维员（自动修复运维员）配置
+_autofix_enabled_raw = os.getenv("REMAKE_AUTOFIX_ENABLED", "").strip().lower()
+REMAKE_AUTOFIX_ENABLED = (
+    REMAKE_AUTO_AGENT_ENABLED
+    if not _autofix_enabled_raw
+    else _autofix_enabled_raw in ("1", "true", "yes", "on")
+)
+REMAKE_AUTOFIX_BOT_NAME = os.getenv("REMAKE_AUTOFIX_BOT_NAME", "自动修复运维员").strip() or "自动修复运维员"
+REMAKE_AUTOFIX_WORKER_MODEL = os.getenv("REMAKE_AUTOFIX_WORKER_MODEL", "gemini-4-carbon").strip()
+REMAKE_AUTOFIX_WORKER_EFFORT = os.getenv("REMAKE_AUTOFIX_WORKER_EFFORT", "high").strip()
+# 每日定时批量巡检时间（24 小时制 HH:MM，默认凌晨 02:30 错峰运行；留空则仅手动触发）
+REMAKE_AUTOFIX_SCHEDULE_TIME = os.getenv("REMAKE_AUTOFIX_SCHEDULE_TIME", "02:30").strip()
+REMAKE_AUTOFIX_TIMEOUT_SEC = int(os.getenv("REMAKE_AUTOFIX_TIMEOUT_SEC", "1800"))
+REMAKE_AUTOFIX_AUTO_PUSH = os.getenv("REMAKE_AUTOFIX_AUTO_PUSH", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+REMAKE_AUTOFIX_AUTO_RESTART = os.getenv("REMAKE_AUTOFIX_AUTO_RESTART", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
 DEFAULT_CHINESE_FONT = "Hiragino Sans GB"
 
 ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {

@@ -12,6 +12,12 @@ from drama_studio.analyzer import ingest_reference_video
 from drama_studio.demo import create_demo_project
 from drama_studio.h3_client import H3ConfigError, MiniMaxH3Client, probe_h3_cluster
 from drama_studio.remake_agent import release_worker_for_job_if_external
+from drama_studio.remake_autofix import (
+    dispatch_autofix_batch,
+    get_autofix_status,
+    release_autofix_worker_if_external,
+    safe_restart_workbench,
+)
 from drama_studio.remake_qa import (
     dispatch_qa_for_feedback,
     release_qa_worker_if_external,
@@ -19,6 +25,7 @@ from drama_studio.remake_qa import (
 from drama_studio.remake_store import (
     FEEDBACK_CATEGORY_LABELS,
     RemakePlan,
+    finish_autofix_run,
     get_feedback_stats,
     get_lan_ip,
     get_remake_feedback,
@@ -26,6 +33,7 @@ from drama_studio.remake_store import (
     list_remake_feedbacks,
     list_remake_jobs,
     mark_feedback_failed,
+    mark_feedback_fixed,
     mark_remake_job_failed,
     remake_job_dir,
     save_feedback_diagnosis,
@@ -381,11 +389,19 @@ def cmd_remake_run(
 def cmd_remake_feedback_list(
     status: str | None = typer.Option(None, "--status", "-s", help="按状态筛选：queued_qa / investigating / resolved / failed"),
     needs_code_fix: bool = typer.Option(False, "--needs-code-fix", help="仅列出需要工程/接单提示词修复的系统侧问题单"),
+    unfixed_only: bool = typer.Option(False, "--unfixed-only", help="仅列出尚未修复的工单（配合 --needs-code-fix 供自动修复 Bot 巡检）"),
+    fixed_only: bool = typer.Option(False, "--fixed-only", help="仅列出已修复的工单"),
 ) -> None:
     """查看成片问题反馈工单与 6 大归因统计（亦供后续自动修复 Bot 巡检）。"""
+    is_fixed_filter: bool | None = None
+    if unfixed_only and not fixed_only:
+        is_fixed_filter = False
+    elif fixed_only and not unfixed_only:
+        is_fixed_filter = True
     items = list_remake_feedbacks(
         status=status,
         needs_code_fix=True if needs_code_fix else None,
+        is_fixed=is_fixed_filter,
         limit=100,
     )
     stats = get_feedback_stats()
@@ -393,7 +409,7 @@ def cmd_remake_feedback_list(
         f"[cyan]反馈总计 {stats['total']} 单[/cyan] | "
         f"待排查 {stats['by_status']['queued_qa']} | 排查中 {stats['by_status']['investigating']} | "
         f"已出报告 {stats['by_status']['resolved']} | 用户备注问题 {stats['user_prompt_issue_count']} | "
-        f"需系统/AI修复 {stats['needs_code_fix_count']}"
+        f"待系统修复 {stats['pending_code_fix_count']} | 已修复 {stats['fixed_count']}"
     )
     if not items:
         console.print("[yellow]暂无符合条件的问题反馈。[/yellow]")
@@ -403,11 +419,14 @@ def cmd_remake_feedback_list(
     table.add_column("关联任务")
     table.add_column("反馈人")
     table.add_column("状态", style="magenta")
-    table.add_column("归因分类")
+    table.add_column("归因分类 / 修复状态")
     table.add_column("结论摘要")
     for it in items:
         cat_txt = it.get("root_cause_label") or it.get("root_cause_category") or "-"
-        if it.get("needs_code_fix"):
+        if it.get("is_fixed"):
+            cm = f" {it['fix_commit']}" if it.get("fix_commit") else ""
+            cat_txt = f"{cat_txt} [已修复{cm}]"
+        elif it.get("needs_code_fix"):
             cat_txt = f"{cat_txt} [待修复]"
         table.add_row(
             it["feedback_id"],
@@ -415,9 +434,34 @@ def cmd_remake_feedback_list(
             it["submitter"],
             it["status"],
             cat_txt,
-            (it.get("diagnosis_summary") or it.get("user_description") or "")[:40],
+            (it.get("fix_summary") or it.get("diagnosis_summary") or it.get("user_description") or "")[:40],
         )
     console.print(table)
+
+
+@app.command("remake-feedback-fix")
+def cmd_remake_feedback_fix(
+    feedback_id: str = typer.Argument(..., help="反馈工单 ID，如 fb_20261224_..."),
+    summary: str = typer.Option("", "--summary", "-m", help="已修复的内容说明（前端展示给员工与管理员）"),
+    commit: str = typer.Option("", "--commit", "-c", help="对应 Git 提交号（选填，如 319a878）"),
+    undo: bool = typer.Option(False, "--undo", help="撤销已修复标记，恢复为待修复状态"),
+) -> None:
+    """将反馈工单标记为「系统已修复」或撤销标记，前端问题反馈页同步高亮展示。"""
+    updated = mark_feedback_fixed(
+        feedback_id,
+        fix_summary=summary,
+        fix_commit=commit,
+        is_fixed=not undo,
+    )
+    if updated["is_fixed"]:
+        cm = f" (commit {updated['fix_commit']})" if updated.get("fix_commit") else ""
+        console.print(
+            f"[green]已标记为系统已修复！[/green]{cm}\n"
+            f"  反馈单: {updated['feedback_id']} | 关联任务: {updated['job_id']}\n"
+            f"  修复说明: {updated['fix_summary']}"
+        )
+    else:
+        console.print(f"[yellow]已撤销修复标记，恢复为待修复状态:[/yellow] {updated['feedback_id']}")
 
 
 @app.command("remake-feedback-report")
@@ -489,6 +533,105 @@ def cmd_remake_feedback_qa(
         f"[green]已唤起成片质检员！[/green]\n"
         f"  反馈单: {updated['feedback_id']} | 会话: {updated.get('qa_session_id') or '(已投递)'}"
     )
+
+
+@app.command("remake-autofix-status")
+def cmd_remake_autofix_status() -> None:
+    """查看「自动修复运维员」配置、每日定时巡检状态、待修复工单数与最近执行记录。"""
+    st = get_autofix_status()
+    console.print(
+        f"[cyan]自动修复运维员（{st['bot_name']}）[/cyan] | "
+        f"启用: {st['enabled']} | 模型: {st['worker_model']} ({st['worker_effort'] or 'default'}) | "
+        f"每日定时: {st['schedule_time'] or '仅手动'} | 上次定时日期: {st['last_scheduled_date'] or '-'}\n"
+        f"  当前待系统修复工单: [bold]{st['pending_count']}[/bold] 单"
+        + (f" ({', '.join(st['pending_feedback_ids'])})" if st["pending_feedback_ids"] else "")
+        + f" | 工作区脏文件: {st['git_dirty_count']}"
+    )
+    runs = st.get("recent_runs") or []
+    if not runs:
+        console.print("[dim]暂无自动修复执行记录。[/dim]")
+        return
+    table = Table(title="最近自动修复批次")
+    table.add_column("批次ID", style="cyan")
+    table.add_column("触发方式")
+    table.add_column("状态", style="magenta")
+    table.add_column("目标/已修")
+    table.add_column("提交号")
+    table.add_column("摘要 / 报错")
+    for r in runs:
+        table.add_row(
+            r["run_id"],
+            r["trigger_source"],
+            r["status"],
+            f"{len(r.get('target_feedback_ids') or [])}/{len(r.get('fixed_feedback_ids') or [])}",
+            r.get("commit_sha") or "-",
+            (r.get("summary") or r.get("error_text") or "")[:48],
+        )
+    console.print(table)
+
+
+@app.command("remake-autofix-run")
+def cmd_remake_autofix_run(
+    force: bool = typer.Option(False, "--force", help="忽略工作区存在未提交改动检查（慎用）"),
+) -> None:
+    """手动立即派发「自动修复运维员」批量处理全部待修复反馈工单。"""
+    res = dispatch_autofix_batch(trigger_source="cli", force=force)
+    if res is None:
+        console.print("[green]当前没有待系统修复的反馈工单，无需启动修复。[/green]")
+        return
+    console.print(
+        f"[green]已派发自动修复运维员！[/green]\n"
+        f"  批次ID: {res['run_id']} | 会话: {res.get('session_id') or '(已投递)'}\n"
+        f"  目标工单: {', '.join(res.get('target_feedback_ids') or [])}"
+    )
+
+
+@app.command("remake-autofix-finish")
+def cmd_remake_autofix_finish(
+    run_id: str = typer.Argument(..., help="自动修复批次 ID，如 af_20261225_..."),
+    status: str = typer.Option(..., "--status", "-s", help="最终状态：succeeded | failed | skipped"),
+    summary: str = typer.Option("", "--summary", "-m", help="批次修复总结"),
+    commit: str = typer.Option("", "--commit", "-c", help="Git 短提交号"),
+    fixed_ids: str = typer.Option("", "--fixed-ids", help="本次修复的 feedback_id 列表（逗号分隔）"),
+    reason: str = typer.Option("", "--reason", "-r", help="失败或跳过原因"),
+) -> None:
+    """回写自动修复运维员批次结果并释放窗口。"""
+    parsed_ids = [x.strip() for x in (fixed_ids or "").split(",") if x.strip()]
+    updated = finish_autofix_run(
+        run_id,
+        status=status,
+        summary=summary,
+        commit_sha=commit,
+        fixed_feedback_ids=parsed_ids,
+        error_text=reason,
+    )
+    release_autofix_worker_if_external(run_id)
+    console.print(
+        f"[green]自动修复批次已回写:[/green] {updated['run_id']} -> {updated['status']}"
+        + (f" (commit {updated['commit_sha']})" if updated.get("commit_sha") else "")
+    )
+
+
+@app.command("remake-safe-restart")
+def cmd_remake_safe_restart(
+    port: int = typer.Option(8767, "--port", "-p", help="工作台端口，默认 8767"),
+    wait_sec: int = typer.Option(180, "--wait-sec", "-w", help="最多等待队列空闲秒数，超时仍繁忙则跳过重启"),
+) -> None:
+    """等待 8767 队列完全空闲（0 活跃生成/分析/质检任务）后无损热重启并校验 200 健康。"""
+    res = safe_restart_workbench(port=port, wait_sec=float(wait_sec))
+    if not res.get("restarted"):
+        console.print(f"[yellow]{res.get('reason')}[/yellow]")
+        return
+    if res.get("health_ok"):
+        console.print(
+            f"[green]8767 工作台无损热重启成功！[/green] "
+            f"PID {res.get('old_pids')} -> {res.get('new_pids')} | 前端版本 v{res.get('version') or '?'}"
+        )
+    else:
+        console.print(
+            f"[red]8767 已触发重启但 20s 内健康检查未通过[/red] (old={res.get('old_pids')}, new={res.get('new_pids')})"
+        )
+        raise typer.Exit(code=1)
 
 
 @app.command("remake-intake")

@@ -332,14 +332,47 @@ def init_remake_db() -> None:
                 diagnosis_summary TEXT NOT NULL DEFAULT '',
                 evidence_detail TEXT NOT NULL DEFAULT '',
                 actionable_advice TEXT NOT NULL DEFAULT '',
+                is_fixed INTEGER NOT NULL DEFAULT 0,
+                fix_summary TEXT NOT NULL DEFAULT '',
+                fix_commit TEXT NOT NULL DEFAULT '',
+                fixed_at TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
         )
+        fb_cols = {row["name"] for row in conn.execute("PRAGMA table_info(remake_feedbacks)").fetchall()}
+        if "is_fixed" not in fb_cols:
+            conn.execute("ALTER TABLE remake_feedbacks ADD COLUMN is_fixed INTEGER NOT NULL DEFAULT 0")
+        if "fix_summary" not in fb_cols:
+            conn.execute("ALTER TABLE remake_feedbacks ADD COLUMN fix_summary TEXT NOT NULL DEFAULT ''")
+        if "fix_commit" not in fb_cols:
+            conn.execute("ALTER TABLE remake_feedbacks ADD COLUMN fix_commit TEXT NOT NULL DEFAULT ''")
+        if "fixed_at" not in fb_cols:
+            conn.execute("ALTER TABLE remake_feedbacks ADD COLUMN fixed_at TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_feedbacks_owner ON remake_feedbacks(owner_user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_feedbacks_job ON remake_feedbacks(job_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_feedbacks_status ON remake_feedbacks(status)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS remake_autofix_runs (
+                run_id TEXT PRIMARY KEY,
+                trigger_source TEXT NOT NULL DEFAULT 'schedule',
+                status TEXT NOT NULL DEFAULT 'running',
+                target_feedback_ids_json TEXT NOT NULL DEFAULT '[]',
+                fixed_feedback_ids_json TEXT NOT NULL DEFAULT '[]',
+                session_id TEXT NOT NULL DEFAULT '',
+                commit_sha TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                error_text TEXT NOT NULL DEFAULT '',
+                brief_rel TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_autofix_status ON remake_autofix_runs(status)")
         conn.commit()
     _seed_initial_products_once()
 
@@ -1641,6 +1674,10 @@ def _feedback_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         d["issue_tags"] = []
     d["is_user_prompt_issue"] = bool(d.get("is_user_prompt_issue", 0))
     d["needs_code_fix"] = bool(d.get("needs_code_fix", 0))
+    d["is_fixed"] = bool(d.get("is_fixed", 0))
+    d["fix_summary"] = str(d.get("fix_summary") or "").strip()
+    d["fix_commit"] = str(d.get("fix_commit") or "").strip()
+    d["fixed_at"] = str(d.get("fixed_at") or "").strip()
     cat = str(d.get("root_cause_category") or "").strip()
     d["root_cause_category"] = cat
     d["root_cause_label"] = FEEDBACK_CATEGORY_LABELS.get(cat, "") if cat else ""
@@ -1715,6 +1752,7 @@ def list_remake_feedbacks(
     category: str | None = None,
     job_id: str | None = None,
     needs_code_fix: bool | None = None,
+    is_fixed: bool | None = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     init_remake_db()
@@ -1735,6 +1773,9 @@ def list_remake_feedbacks(
     if needs_code_fix is not None:
         clauses.append("needs_code_fix = ?")
         params.append(1 if needs_code_fix else 0)
+    if is_fixed is not None:
+        clauses.append("is_fixed = ?")
+        params.append(1 if is_fixed else 0)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     params.append(max(1, min(500, int(limit))))
     with _connect() as conn:
@@ -1759,6 +1800,10 @@ _ALLOWED_FEEDBACK_FIELDS = {
     "diagnosis_summary",
     "evidence_detail",
     "actionable_advice",
+    "is_fixed",
+    "fix_summary",
+    "fix_commit",
+    "fixed_at",
 }
 
 
@@ -1769,6 +1814,8 @@ def update_remake_feedback(feedback_id: str, **fields: Any) -> dict[str, Any]:
         updates["is_user_prompt_issue"] = 1 if updates["is_user_prompt_issue"] else 0
     if "needs_code_fix" in updates:
         updates["needs_code_fix"] = 1 if updates["needs_code_fix"] else 0
+    if "is_fixed" in updates:
+        updates["is_fixed"] = 1 if updates["is_fixed"] else 0
     updates["updated_at"] = utc_now_iso()
     assign = ", ".join(f"{k} = ?" for k in updates)
     vals = list(updates.values()) + [feedback_id]
@@ -1851,6 +1898,37 @@ def save_feedback_diagnosis(
         diagnosis_summary=clean_summary,
         evidence_detail=(evidence or "").strip()[:2000],
         actionable_advice=(advice or "").strip()[:1000],
+    )
+
+
+def mark_feedback_fixed(
+    feedback_id: str,
+    *,
+    fix_summary: str = "",
+    fix_commit: str = "",
+    is_fixed: bool = True,
+) -> dict[str, Any]:
+    """标记或取消标记反馈工单为「系统已修复」，记录修复说明、提交号与生效时间（供前端展示与自动修复 Bot 回写）。"""
+    fb = get_remake_feedback(feedback_id)
+    if not is_fixed:
+        return update_remake_feedback(
+            feedback_id,
+            is_fixed=False,
+            fix_summary="",
+            fix_commit="",
+            fixed_at="",
+        )
+    clean_summary = (fix_summary or "").strip()[:600]
+    if not clean_summary:
+        raise ValueError("标记已修复时请填写修复说明 fix_summary，方便员工与管理员查看已修复的内容。")
+    clean_commit = (fix_commit or "").strip()[:40]
+    fixed_ts = fb.get("fixed_at") or utc_now_iso()
+    return update_remake_feedback(
+        feedback_id,
+        is_fixed=True,
+        fix_summary=clean_summary,
+        fix_commit=clean_commit,
+        fixed_at=fixed_ts,
     )
 
 
@@ -1955,6 +2033,8 @@ def get_feedback_stats(*, owner_user_id: str | None = None) -> dict[str, Any]:
     by_category: dict[str, int] = {k: 0 for k in FEEDBACK_CATEGORY_LABELS}
     user_prompt_count = 0
     code_fix_count = 0
+    pending_code_fix_count = 0
+    fixed_count = 0
     for it in items:
         st = it.get("status", "")
         if st in by_status:
@@ -1966,6 +2046,10 @@ def get_feedback_stats(*, owner_user_id: str | None = None) -> dict[str, Any]:
             user_prompt_count += 1
         if it.get("needs_code_fix"):
             code_fix_count += 1
+            if not it.get("is_fixed"):
+                pending_code_fix_count += 1
+        if it.get("is_fixed"):
+            fixed_count += 1
     return {
         "total": len(items),
         "by_status": by_status,
@@ -1973,4 +2057,223 @@ def get_feedback_stats(*, owner_user_id: str | None = None) -> dict[str, Any]:
         "category_labels": FEEDBACK_CATEGORY_LABELS,
         "user_prompt_issue_count": user_prompt_count,
         "needs_code_fix_count": code_fix_count,
+        "pending_code_fix_count": pending_code_fix_count,
+        "fixed_count": fixed_count,
     }
+
+
+# =====================================================================
+# 自动修复运维员批次记录（remake_autofix_runs）与调度元信息
+# =====================================================================
+
+
+def get_remake_meta(key: str, default: str = "") -> str:
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute("SELECT value FROM remake_meta WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row is not None else default
+
+
+def set_remake_meta(key: str, value: str) -> None:
+    init_remake_db()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO remake_meta (key, value) VALUES (?, ?)",
+            (key, str(value)),
+        )
+        conn.commit()
+
+
+def _autofix_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    for json_col, out_key in (
+        ("target_feedback_ids_json", "target_feedback_ids"),
+        ("fixed_feedback_ids_json", "fixed_feedback_ids"),
+    ):
+        raw = d.pop(json_col, "[]") or "[]"
+        try:
+            parsed = json.loads(raw)
+            d[out_key] = [str(x) for x in parsed] if isinstance(parsed, list) else []
+        except json.JSONDecodeError:
+            d[out_key] = []
+    return d
+
+
+def create_autofix_run(
+    target_feedback_ids: list[str],
+    *,
+    trigger_source: str = "schedule",
+    status: str = "running",
+    summary: str = "",
+    error_text: str = "",
+) -> dict[str, Any]:
+    init_remake_db()
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_id = f"af_{ts}_{uuid.uuid4().hex[:6]}"
+    now = utc_now_iso()
+    finished = now if status in ("succeeded", "failed", "skipped") else ""
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO remake_autofix_runs (
+                run_id, trigger_source, status, target_feedback_ids_json,
+                fixed_feedback_ids_json, summary, error_text,
+                created_at, updated_at, finished_at
+            ) VALUES (?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                (trigger_source or "schedule").strip()[:24],
+                status,
+                json.dumps(list(target_feedback_ids), ensure_ascii=False),
+                (summary or "").strip()[:1000],
+                (error_text or "").strip()[:1000],
+                now,
+                now,
+                finished,
+            ),
+        )
+        conn.commit()
+    return get_autofix_run(run_id)
+
+
+def get_autofix_run(run_id: str) -> dict[str, Any]:
+    init_remake_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM remake_autofix_runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"找不到自动修复批次记录: {run_id}")
+    return _autofix_row_to_dict(row)
+
+
+def list_autofix_runs(
+    *,
+    status: str | None = None,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    init_remake_db()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(max(1, min(200, int(limit))))
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM remake_autofix_runs {where} ORDER BY created_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+    return [_autofix_row_to_dict(r) for r in rows]
+
+
+_ALLOWED_AUTOFIX_FIELDS = {
+    "status",
+    "fixed_feedback_ids_json",
+    "session_id",
+    "commit_sha",
+    "summary",
+    "error_text",
+    "brief_rel",
+    "finished_at",
+}
+
+
+def update_autofix_run(run_id: str, **fields: Any) -> dict[str, Any]:
+    init_remake_db()
+    if "fixed_feedback_ids" in fields:
+        fids = fields.pop("fixed_feedback_ids") or []
+        fields["fixed_feedback_ids_json"] = json.dumps([str(x) for x in fids], ensure_ascii=False)
+    updates = {k: v for k, v in fields.items() if k in _ALLOWED_AUTOFIX_FIELDS}
+    updates["updated_at"] = utc_now_iso()
+    assign = ", ".join(f"{k} = ?" for k in updates)
+    vals = list(updates.values()) + [run_id]
+    with _connect() as conn:
+        cur = conn.execute(f"UPDATE remake_autofix_runs SET {assign} WHERE run_id = ?", vals)
+        conn.commit()
+        if cur.rowcount == 0:
+            raise FileNotFoundError(f"找不到自动修复批次记录: {run_id}")
+    return get_autofix_run(run_id)
+
+
+def finish_autofix_run(
+    run_id: str,
+    *,
+    status: str,
+    summary: str = "",
+    commit_sha: str = "",
+    fixed_feedback_ids: list[str] | None = None,
+    error_text: str = "",
+) -> dict[str, Any]:
+    clean_st = (status or "failed").strip().lower()
+    if clean_st not in ("succeeded", "failed", "skipped"):
+        clean_st = "failed"
+    return update_autofix_run(
+        run_id,
+        status=clean_st,
+        summary=(summary or "").strip()[:1000],
+        commit_sha=(commit_sha or "").strip()[:40],
+        fixed_feedback_ids=fixed_feedback_ids or [],
+        error_text=(error_text or "").strip()[:1000],
+        finished_at=utc_now_iso(),
+    )
+
+
+def list_finished_autofix_runs_with_open_sessions(limit: int = 20) -> list[dict[str, Any]]:
+    init_remake_db()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM remake_autofix_runs
+            WHERE status != 'running'
+              AND (session_id LIKE 'ctx_%' OR session_id LIKE 'term_%')
+            ORDER BY updated_at ASC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [_autofix_row_to_dict(r) for r in rows]
+
+
+def fail_stale_autofix_runs(timeout_sec: int) -> int:
+    if timeout_sec <= 0:
+        return 0
+    init_remake_db()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    expired: list[str] = []
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT run_id, updated_at FROM remake_autofix_runs WHERE status = 'running'"
+        ).fetchall()
+        for r in rows:
+            try:
+                upd = datetime.fromisoformat(str(r["updated_at"]))
+                if upd.tzinfo is None:
+                    upd = upd.replace(tzinfo=timezone.utc)
+                if (now_dt - upd).total_seconds() >= timeout_sec:
+                    expired.append(str(r["run_id"]))
+            except ValueError:
+                continue
+        for rid in expired:
+            conn.execute(
+                """
+                UPDATE remake_autofix_runs
+                SET status = 'failed',
+                    error_text = ?,
+                    finished_at = ?,
+                    updated_at = ?
+                WHERE run_id = ? AND status = 'running'
+                """,
+                (
+                    f"自动修复运维员超过 {timeout_sec}s 未回写结果，已自动超时释放。",
+                    now_iso,
+                    now_iso,
+                    rid,
+                ),
+            )
+        conn.commit()
+    return len(expired)
