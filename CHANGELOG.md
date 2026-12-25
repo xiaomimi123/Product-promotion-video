@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-25（自动修复批次 `af_20261225_113548_515cb6` · 根治中远景产品模具纹理丢失退化为光面纯色球问题）
+- **根治质检工单 `fb_20261224_173338_ac182a`（关联任务 `rm_20261224_160849_2d9fb6`，中远景省略产品几何凹槽与发光灯环并写成纯色轮廓剪影导致成片变成光面小球）**：
+  - `drama_studio/remake_agent.py`（`build_remake_analysis_prompt`）与 `drama_studio/remake_worker.py`（`_write_analysis_brief`）升级**产品尺寸与景别细节分级平衡铁律**：强制所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中逐字复用完整的「尺寸锚点 + 模具凹槽/花瓣/纹理/发光灯环特征」（严禁只在特写镜写模具结构而在中远景删减）；中远景 `detailed_description` 在禁用 `clearly visible` 防放大的同时，显式禁止 `sphere silhouette`、`purely/strictly as a ... silhouette`、`plain smooth featureless` 等抹除产品外观细节的纯轮廓剪影写法，改用自然远距模具质感描述。
+  - `drama_studio/remake_store.py` 在 `save_remake_plan()` 中新增 `_validate_product_appearance_consistency()` 代码级硬校验护栏：自动拦截含产品镜头将产品写成纯轮廓/无纹理剪影（如 `purely as a ... sphere silhouette`）或跨镜头阉割 `<Subject 1>` 模具/LED 结构特征词的 `plan.json`（兼容纯角色反应镜、空镜 `v2v` 与双形态花瓣轮廓描述零误伤）。
+  - 新增针对性回归测试 `test_product_mold_fidelity_guard_blocks_silhouette_and_feature_drop`（`tests/test_remake_workbench.py`），并将根因避坑规则记入 `docs/LESSONS.md`。
+
 ## 2026-12-25（前端 v1.17.0 · 上线「自动修复运维员」Bot：每日定时批量修复、回归测试与无损热更新闭环）
 - **新增问题反馈全自动修复、测试与发布闭环（`drama_studio/remake_autofix.py`、`drama_studio/remake_store.py`、`drama_studio/remake_worker.py`、`drama_studio/cli.py`、`drama_studio/web/app.py`、`drama_studio/config.py`、`.agents/skills/remake-autofix-engineer/SKILL.md`）**：
   - **定时巡检 + 零浪费调度**：后台 `_prep_loop()` 新增最低优先级每日定时触发器（默认 `02:30`，由 `REMAKE_AUTOFIX_SCHEDULE_TIME` 配置，`remake_meta` 持久化防当日重复触发）；无待修工单 0 Token 跳过；运行前自动检测 `git status --porcelain`，存在未提交人工改动时安全跳过不混代码。

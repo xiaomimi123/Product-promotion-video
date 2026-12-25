@@ -1458,6 +1458,90 @@ def recover_interrupted_jobs() -> int:
     return recovered
 
 
+_PRODUCT_SILHOUETTE_RE = re.compile(
+    r"\b(?:"
+    r"(?:purely|strictly|merely|simply|only)\s+as\s+a\b(?:[^\n.]|\d\.\d){0,95}\bsilhouette"
+    r"|as\s+a\s+(?:compact|tiny|small|simple|smooth|plain|solid|matte|round)\b(?:[^\n.]|\d\.\d){0,85}\b(?:sphere|spherical|ball|round|toy|product)\s+silhouette"
+    r"|(?:featureless|untextured|smooth\s+plain|plain\s+smooth)\s+(?:[a-z0-9-]+\s+){0,4}(?:sphere|ball|toy|product|disc|saucer)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_PRODUCT_MOLD_STRUCTURE_WORDS = frozenset(
+    {
+        "groove",
+        "grooves",
+        "grooved",
+        "molded",
+        "hexagonal",
+        "triangular",
+        "ribbed",
+        "ridge",
+        "ridges",
+        "dimple",
+        "dimples",
+        "dimpled",
+        "textured",
+        "petal",
+        "petals",
+        "led",
+        "leds",
+        "embossed",
+        "carved",
+    }
+)
+
+_SUBJECT1_PICTURE1_LINE_RE = re.compile(
+    r"^\s*[-*]?\s*(?:subject_definitions\s*:\s*)?<Subject\s+1>[^\n]*<Picture\s+1>[^\n]*",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _validate_product_appearance_consistency(
+    enabled_shots: list[RemakeShotPlan],
+    planned_t2i_rel: str = "",
+) -> None:
+    """拦截将产品降级写成纯轮廓剪影或在部分镜头阉割 <Subject 1> 模具/发光结构特征的写词失误。"""
+    subj1_by_product_ref: dict[str, list[tuple[str, int, set[str]]]] = {}
+
+    for shot in enabled_shots:
+        if not shot.reference_images:
+            continue
+        norm_refs = [str(r or "").replace("\\", "/").lstrip("./") for r in shot.reference_images]
+        first_ref = norm_refs[0]
+        # 纯角色/宠物反应镜（产品已出画，仅挂了角色定妆照作为 <Picture 1>）跳过产品外观剪影检查
+        if planned_t2i_rel and first_ref == planned_t2i_rel and len(norm_refs) == 1:
+            continue
+
+        sil_match = _PRODUCT_SILHOUETTE_RE.search(shot.prompt)
+        if sil_match:
+            bad_phrase = sil_match.group(0).strip()
+            raise ValueError(
+                f"镜头 {shot.shot_id} 的提示词将产品写成纯轮廓/无纹理剪影（“{bad_phrase}”），"
+                "会诱导模型抹掉产品模具凹槽、纹理或灯环细节；请改为自然远距模具质感描述，严禁使用 sphere silhouette / purely as a ... silhouette / featureless。"
+            )
+
+        subj_match = _SUBJECT1_PICTURE1_LINE_RE.search(shot.prompt)
+        if subj_match:
+            line = subj_match.group(0)
+            words = re.findall(r"[a-z0-9]+", line.lower())
+            mold_feats = set(words) & _PRODUCT_MOLD_STRUCTURE_WORDS
+            subj1_by_product_ref.setdefault(first_ref, []).append((shot.shot_id, len(words), mold_feats))
+
+    for rows in subj1_by_product_ref.values():
+        rich_rows = [r for r in rows if len(r[2]) >= 2 and r[1] >= 18]
+        if not rich_rows:
+            continue
+        anchor_sid, anchor_wlen, anchor_feats = max(rich_rows, key=lambda r: (len(r[2]), r[1]))
+        for sid, wlen, feats in rows:
+            if not feats and wlen <= int(anchor_wlen * 0.80):
+                missing_str = ", ".join(sorted(anchor_feats))
+                raise ValueError(
+                    f"镜头 {sid} 的 <Subject 1> 定义删减了产品模具/结构特征（相对基准镜头 {anchor_sid} 丢失了 {missing_str}），"
+                    "会导致中远景产品退化为光面纯色物体；请在所有含产品的镜头中复用完整的 <Subject 1> 尺寸与模具特征定义。"
+                )
+
+
 def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -> dict[str, Any]:
     """校验并保存 plan.json，默认立刻推进到副机渲染队列。"""
     job = get_remake_job(job_id)
@@ -1493,6 +1577,8 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
                     raise ValueError(f"镜头 {shot.shot_id} 的参考图路径非法: {rel}")
                 if not ref_path.exists() and (not planned_t2i_rel or norm_rel != planned_t2i_rel):
                     raise FileNotFoundError(f"镜头 {shot.shot_id} 的参考图不存在: {rel}")
+
+    _validate_product_appearance_consistency(enabled_shots, planned_t2i_rel=planned_t2i_rel)
 
     plan_path = root / "plan.json"
     tmp = plan_path.with_suffix(".json.tmp")

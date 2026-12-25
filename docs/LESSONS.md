@@ -46,3 +46,10 @@
   1. **白底紧贴商品图按尺寸自动补留白**：对均匀浅色棚拍底 RGB 图自动按 `size_spec` 压占比（`≤7cm` 压至 `50%`、`7~12cm` 压至 `60%`），从视觉先验压住 H3 放大；
   2. **景别细节分级**：仅近景/手持特写镜写微纹理/LED 灯环/沟槽，中远景镜严禁写 `clearly visible` 细节要求；
   3. **空镜/出画镜走原生 `v2v`**：`rv2v` 服务端强校验 `reference_images` 非空，但副机原生提供 `/api/v1/generate/v2v`（仅需 `source_video` + `prompt`）；产品出画镜设 `reference_images: []` 并清除 `<Picture N>`/`<Subject 1>` 即可由客户端自动路由 `v2v` 彻底零脑补。
+
+### 2026-12-25 防小件放大规则矫枉过正导致中远景产品退化为光面纯色剪影（模具保真与尺寸平衡）
+- **现象**：`5.5cm` 蓝色几何凹槽发光弹力球任务（`rm_20261224_160849_2d9fb6`）中，`S01` 特写准确还原了六边形/三角形凹槽与青色发光环，但 `S02~S08` 共 7 个中远景镜头里球体全部退化为无纹路、无灯环的光面纯蓝小球，看起来与产品图完全不同。
+- **根因**：此前防小件放大的提示词写了“仅近景描写微纹理/LED 灯环/凹槽，中远景只写概括轮廓与主色”，诱发接单 AI 做出了两个矫枉过正动作：① 在 `S02~S08` 的 `subject_definitions` `<Subject 1>` 中直接删光了模具凹槽与青色 LED 灯环定义；② 在 `detailed_description` 中反复写入 `reads purely as a compact matte royal-blue 5.5 cm sphere silhouette` 等纯轮廓剪影词，用文本强行覆盖并抹除了 `<Picture 1>` 参考图的模具特征。
+- **避坑规则**：
+  1. **`<Subject 1>` 模具结构跨镜 100% 恒定**：所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须逐字复用完整的「尺寸锚点 + 模具凹槽/花瓣/发光灯环特征」，绝不跨镜删减；
+  2. **中远景“禁强求放大特写”而非“禁模具特征”**：中远景禁写 `clearly visible / crisp macro detail`，但必须保持自然远距模具质感，严禁写 `sphere silhouette`、`purely/strictly as a ... silhouette`、`plain smooth featureless` 等纯轮廓词，并由 `save_remake_plan()` 静态硬校验拦截。

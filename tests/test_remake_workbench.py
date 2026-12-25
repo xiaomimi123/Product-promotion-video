@@ -3967,6 +3967,172 @@ def test_autofix_bot_schedule_dirty_guard_and_admin_api(tmp_path: Path, monkeypa
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
 
 
+def test_product_mold_fidelity_guard_blocks_silhouette_and_feature_drop(tmp_path: Path, monkeypatch) -> None:
+    """回归验证工单 fb_20261224_173338_ac182a：
+    1. 接单指令与拉片简报要求跨镜 <Subject 1> 逐字保留模具凹槽/纹理/灯环特征，严禁写成纯色轮廓剪影；
+    2. save_remake_plan() 拦截 purely/strictly/as a ... sphere silhouette 或 featureless 等抹除模具特征写法；
+    3. save_remake_plan() 拦截跨镜阉割 <Subject 1> 模具/发光结构特征（S01 有 grooves/LED 而 S02 删空）；
+    4. 自然远距模具质感、双形态花瓣轮廓、纯宠物反应镜与空镜 v2v 均正常放行零误伤。
+    """
+    from PIL import Image
+    from drama_studio import config as ds_config
+    from drama_studio.remake_agent import build_remake_analysis_prompt
+    from drama_studio.remake_store import create_remake_job
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    ref_mp4 = tmp_path / "ref_mold.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_blue_ball.png"
+    Image.new("RGB", (256, 256), (35, 95, 215)).save(prod_png)
+
+    job = create_remake_job(
+        ref_mp4,
+        prod_png,
+        title="宠物弹力球（蓝色）",
+        submitter="陈润娜",
+        mode="remix",
+        product_size_spec="直径5.5cm",
+        note="要加英文字幕，背景音除了音乐外，人声要英文的 场景可以换成在室外",
+    )
+    job_id = job["job_id"]
+    pre = preprocess_remake_job(job_id)
+    root = remake_job_dir(job_id)
+
+    # 1. 验证接单 Prompt 与 analysis_brief.md 已包含跨镜模具恒定与禁纯色剪影铁律
+    prompt_text = build_remake_analysis_prompt(pre, root)
+    assert "跨镜 `<Subject 1>` 模具与尺寸 100% 恒定" in prompt_text
+    assert "sphere silhouette" in prompt_text
+    assert "purely as a ... silhouette" in prompt_text
+    assert "clearly visible" in prompt_text
+
+    brief_text = (root / "analysis_brief.md").read_text(encoding="utf-8")
+    assert "小件防放大与模具保真平衡" in brief_text
+    assert "sphere silhouette" in brief_text
+
+    draft = json.loads((root / "plan_draft.json").read_text(encoding="utf-8"))
+    assert len(draft["shots"]) >= 2
+    s0, s1 = draft["shots"][0], draft["shots"][1]
+    char_plan = CharacterT2IPlan(prompt="Clean studio photo of an Australian Shepherd dog on #E6E6E6 gray background")
+
+    full_subj1 = (
+        "<Subject 1> (from <Picture 1>): A royal-blue interactive pet jumping ball, a compact 5.5 cm diameter sphere, "
+        "roughly ping-pong-ball sized, smaller than the dog's front paw, fitting easily inside a closed human fist, "
+        "featuring molded geometric hexagonal and triangular surface grooves and a glowing cyan circular power-button LED ring."
+    )
+    stripped_subj1 = (
+        "<Subject 1> (from <Picture 1>): A royal-blue interactive pet jumping ball, a compact 5.5 cm diameter sphere, "
+        "roughly ping-pong-ball sized, smaller than the dog's front paw, fitting easily inside a closed human fist."
+    )
+
+    # 2. 复现故障写法 A：detailed_description 写了 "purely as a compact matte royal-blue 5.5 cm sphere silhouette" -> 必须拦截
+    bad_silhouette_plan = RemakePlan(
+        job_id=job_id,
+        mode="remix",
+        character_t2i=char_plan,
+        shots=[
+            RemakeShotPlan(
+                shot_id=s0["shot_id"],
+                source_video=s0["source_video"],
+                total_frames=s0["total_frames"],
+                prompt=f"subject_definitions:\n{full_subj1}\ndetailed_description:\nClose-up handheld shot of <Subject 1>.",
+                reference_images=s0["reference_images"],
+            ),
+            RemakeShotPlan(
+                shot_id=s1["shot_id"],
+                source_video=s1["source_video"],
+                total_frames=s1["total_frames"],
+                prompt=(
+                    f"subject_definitions:\n{full_subj1}\n"
+                    "detailed_description:\nThe ball reads purely as a compact matte royal-blue 5.5 cm sphere silhouette on the pavers."
+                ),
+                reference_images=s1["reference_images"],
+            ),
+        ],
+    )
+    with pytest.raises(ValueError) as sil_exc:
+        save_remake_plan(job_id, bad_silhouette_plan, queue_render=False)
+    assert s1["shot_id"] in str(sil_exc.value)
+    assert "纯轮廓/无纹理剪影" in str(sil_exc.value)
+
+    # 3. 复现故障写法 B：未写 silhouette，但 S02 把 <Subject 1> 的几何凹槽与发光 LED 环特征全删了 -> 必须拦截
+    bad_drop_plan = RemakePlan(
+        job_id=job_id,
+        mode="remix",
+        character_t2i=char_plan,
+        shots=[
+            RemakeShotPlan(
+                shot_id=s0["shot_id"],
+                source_video=s0["source_video"],
+                total_frames=s0["total_frames"],
+                prompt=f"subject_definitions:\n{full_subj1}\ndetailed_description:\nClose-up handheld shot of <Subject 1>.",
+                reference_images=s0["reference_images"],
+            ),
+            RemakeShotPlan(
+                shot_id=s1["shot_id"],
+                source_video=s1["source_video"],
+                total_frames=s1["total_frames"],
+                prompt=(
+                    f"subject_definitions:\n{stripped_subj1}\n"
+                    "detailed_description:\nMedium patio shot where <Subject 1> rolls across the flat stone tiles near the dog."
+                ),
+                reference_images=s1["reference_images"],
+            ),
+        ],
+    )
+    with pytest.raises(ValueError) as drop_exc:
+        save_remake_plan(job_id, bad_drop_plan, queue_render=False)
+    assert s1["shot_id"] in str(drop_exc.value)
+    assert "删减了产品模具/结构特征" in str(drop_exc.value)
+    assert "grooves" in str(drop_exc.value)
+
+    # 4. 合法正例与边界条件：全镜保留完整 <Subject 1> + 远距自然模具质感 + 双形态 flower-disc silhouette + 纯角色反应镜放行
+    good_plan = RemakePlan(
+        job_id=job_id,
+        mode="remix",
+        character_t2i=char_plan,
+        shots=[
+            RemakeShotPlan(
+                shot_id=s0["shot_id"],
+                source_video=s0["source_video"],
+                total_frames=s0["total_frames"],
+                prompt=(
+                    f"subject_definitions:\n{full_subj1}\n"
+                    "detailed_description:\nClose-up patio shot holding <Subject 1> showing its molded geometric grooves and cyan LED ring."
+                ),
+                reference_images=s0["reference_images"],
+            ),
+            RemakeShotPlan(
+                shot_id=s1["shot_id"],
+                source_video=s1["source_video"],
+                total_frames=s1["total_frames"],
+                prompt=(
+                    f"subject_definitions:\n{full_subj1}\n"
+                    "retention_analysis:\nRetaining the overall flower-disc silhouette and molded geometric grooves.\n"
+                    "detailed_description:\nMedium-wide patio shot where <Subject 1> rolls across the pavers, retaining its signature "
+                    "molded geometric surface pattern and subtle cyan LED ring accent naturally at patio distance without artificial zoom."
+                ),
+                reference_images=s1["reference_images"],
+            ),
+            RemakeShotPlan(
+                shot_id="S02_pet_only",
+                source_video=s1["source_video"],
+                total_frames=s1["total_frames"],
+                prompt=(
+                    "subject_definitions:\n<Subject 1> (from <Picture 1>): Friendly adult red-and-white Australian Shepherd dog.\n"
+                    "detailed_description:\nEmpty floor with no toy visible while <Subject 1> trots across the patio."
+                ),
+                reference_images=["assets/character_clean.png"],
+            ),
+        ],
+    )
+    saved_job = save_remake_plan(job_id, good_plan, queue_render=True)
+    assert saved_job["status"] == "queued_render"
+
+
+
 
 
 

@@ -329,7 +329,7 @@ def _write_analysis_brief(
             f"3. 参考 `{root / 'plan_draft.json'}` 编写最终 `{root / 'plan.json'}`：",
             "   - 每镜补全 6 段英文 `Ref2VA` 提示词；若为 `remix` 模式可填写 `character_t2i` 让副机自动先出浅灰底宠物/主角定妆照，并在出现主角/宠物的镜头 `reference_images` 中加入 `assets/character_clean.png`；",
             "   - **空镜/产品出画镜**：若原片某镜产品已出画或未出现，必须将该镜 `reference_images` 移除产品图（纯空镜可设 `[]` 自动走 H3 原生 `v2v`），且提示词严禁引用 `<Picture 1>` / `<Subject 1>` 或产品名称；",
-            "   - **小件防放大**：中景与远景镜严禁写 `clearly visible` 微纹理/LED灯环/沟槽等细节词，仅近景特写镜写微细节；",
+            "   - **小件防放大与模具保真平衡**：所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须逐字复用完整的「尺寸锚点 + 模具凹槽/花瓣/纹理/灯环特征」（严禁跨镜删减）；中远景 `detailed_description` 保持远距自然模具质感，严禁写 `clearly visible` 强迫放大画微细节，也严禁写 `purely/strictly as a ... silhouette`、`sphere silhouette` 或 `plain smooth featureless` 等纯轮廓剪影词抹除产品模具结构；",
             "   - **音频保留策略（防产品专属声音丢失）**：",
             "     - 若提单选了 `product_sfx`（且存在 `assets/product_sfx.wav`）：保持 `plan.audio_source = \"product_sfx\"`、`plan.product_sfx_path = \"assets/product_sfx.wav\"`、`plan.audio_dedupe` 按提单设置、`subtitle.bgm_volume = 0.0`、`subtitle.native_audio_volume = 1.0`；非产品发声的纯过渡/对话镜头可在单镜设 `audio_source = \"generated\"`；",
             "     - 若提单选了 `preserve_source`：保持 `plan.audio_source = \"source\"`、`plan.audio_dedupe` 按提单设置、`subtitle.bgm_volume = 0.0`、`subtitle.native_audio_volume = 1.0`；",
