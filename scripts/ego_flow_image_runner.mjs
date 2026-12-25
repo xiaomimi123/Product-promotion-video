@@ -162,20 +162,25 @@ async function createFreshFlowProject(page) {
   return { ok: false, authBlocked: false, reason: `未能在 Google Flow 首页创建或打开项目页面（当前 URL: ${await page.url()}）` };
 }
 
-async function ensureDirectImageMode(page) {
-  // 已处于 /image 直接生图模式时有「移除命令」按钮和「设置触发器」按钮
-  const already = await page.evaluate(() => {
-    return Boolean(document.querySelector('button[aria-label="设置触发器"], button[aria-label*="Settings trigger"]'));
+async function isSettingsTriggerVisible(page) {
+  return await page.evaluate(() => {
+    const b = document.querySelector('button[aria-label="设置触发器"], button[aria-label*="Settings trigger"]');
+    if (!b || b.disabled || b.closest("[inert]")) return false;
+    const r = b.getBoundingClientRect();
+    const cs = getComputedStyle(b);
+    return r.width > 10 && r.height > 10 && cs.visibility !== "hidden" && cs.display !== "none" && cs.pointerEvents !== "none" && Number(cs.opacity || "1") > 0.1;
   });
-  if (already) return true;
+}
+
+async function ensureDirectImageMode(page) {
+  // 只有当「设置触发器」真实可见且非 inert 时，才算已进入 /image 直接生图模式（默认模式下该按钮隐藏在 DOM 中处于 inert 状态！）
+  if (await isSettingsTriggerVisible(page)) return true;
 
   // 聚焦提示框并输入 "/" 唤起直接生成菜单
   const boxSelector = 'div[role="textbox"], [contenteditable="true"][role="textbox"]';
   await page.waitForSelector(boxSelector, { state: "visible", timeout: 15_000 });
   await page.click(boxSelector, { label: "focus Flow prompt box" });
   await page.waitForTimeout(250);
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Backspace");
   await page.keyboard.type("/");
   await page.waitForTimeout(700);
 
@@ -194,10 +199,7 @@ async function ensureDirectImageMode(page) {
   }
   await page.waitForTimeout(700);
 
-  const ok = await page.evaluate(() => {
-    return Boolean(document.querySelector('button[aria-label="设置触发器"], button[aria-label*="Settings trigger"]'));
-  });
-  return ok;
+  return await isSettingsTriggerVisible(page);
 }
 
 async function configureImageSettings(page, { aspectRatio = "1:1", resolution = "2K", thinking = "中", count = 1 }) {
@@ -401,34 +403,52 @@ async function attachReferenceImage(page, absImagePath, { isFirstUpload = true, 
   return true;
 }
 
-async function collectGridAsbImages(page) {
-  return await page.evaluate(() => {
+async function collectGridAsbImages(page, { minLongEdge = 256 } = {}) {
+  return await page.evaluate((minEdge) => {
     const seen = new Set();
     const out = [];
     for (const im of document.querySelectorAll("img")) {
       const src = im.src || "";
       if (!src.includes("/asb/")) continue;
-      if (!im.complete || im.naturalWidth < 400 || im.naturalHeight < 400) continue;
-      if (seen.has(src)) continue;
-      seen.add(src);
-      out.push({ src, w: im.naturalWidth, h: im.naturalHeight, alt: im.alt || "" });
+      if (!im.complete || im.naturalWidth < 128 || im.naturalHeight < 128) continue;
+      if (Math.max(im.naturalWidth, im.naturalHeight) < minEdge) continue;
+      const base = src.replace(/=[^=/]+$/, "");
+      if (seen.has(base)) continue;
+      seen.add(base);
+      out.push({ base, src, fullUrl: `${base}=s0`, w: im.naturalWidth, h: im.naturalHeight, alt: im.alt || "" });
     }
     return out;
-  });
+  }, minLongEdge);
+}
+
+async function clearPromptTextOnly(page) {
+  const clearBtn = await page.evaluate(() => Boolean(document.querySelector('button[aria-label="清除提示"], button[aria-label*="Clear prompt"]')));
+  if (clearBtn) {
+    await page.click('button[aria-label="清除提示"], button[aria-label*="Clear prompt"]', { label: "clear previous prompt" });
+    await page.waitForTimeout(400);
+  }
 }
 
 async function fillPromptAndGenerate(page, promptText) {
   const boxSelector = 'div[role="textbox"], [contenteditable="true"][role="textbox"]';
   await page.click(boxSelector, { label: "focus image prompt input" });
-  await page.waitForTimeout(200);
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.press("Backspace");
-  await page.waitForTimeout(150);
-  await page.keyboard.insertText(promptText);
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(250);
+  // 严禁在附着参考图后执行 Ctrl+A + Backspace（会连带删掉提示框里刚挂上的产品参考图 chip！）
+  await page.keyboard.press("End");
+  await page.waitForTimeout(100);
+  await page.keyboard.insertText(` ${promptText}`);
+  await page.waitForTimeout(600);
 
   const genSel = 'button[aria-label="开始生成"], button[aria-label="Generate"], button[aria-label*="Create"]';
   await page.waitForSelector(genSel, { state: "visible", timeout: 10_000 });
+  await page.waitForFunction(
+    () => {
+      const b = document.querySelector('button[aria-label="开始生成"], button[aria-label="Generate"]');
+      return Boolean(b && !b.disabled && b.getAttribute("aria-disabled") !== "true");
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
   await page.click(genSel, { label: "click Flow generate button" });
 }
 
@@ -452,7 +472,8 @@ export async function runFlowImageBatch(specPath, egoCtx) {
     };
   }
 
-  const task = await taskSpace(`Flow 产品生图 ${spec.job_id || ""}`.trim());
+  const spaceSuffix = Date.now().toString(36).slice(-5);
+  const task = await taskSpace(`Flow 产品生图 ${spec.job_id || "batch"} ${spaceSuffix}`.trim());
   const page = task.page("p1");
   let handedOff = false;
 
@@ -510,6 +531,7 @@ export async function runFlowImageBatch(specPath, egoCtx) {
       });
 
       try {
+        await clearPromptTextOnly(page);
         await ensureDirectImageMode(page);
 
         // 先配置画幅、分辨率与输出数量（此时主工具栏 100% 可交互，不受素材弹窗干扰）
@@ -520,27 +542,28 @@ export async function runFlowImageBatch(specPath, egoCtx) {
           count: 1,
         });
 
-        // 再附着产品参考图，并把刚上传的参考图 URL 记入 baseline（绝不误当成生成图下载）
+        // 再附着产品参考图，并等待上传图在网格中稳定后再记录 baseline（按去掉 =s512-rw 后缀的 base URL 精确去重，绝不误下上传参考图！）
         if (primaryRef) {
-          const preAttachImgs = await collectGridAsbImages(page);
+          const preAttachImgs = await collectGridAsbImages(page, { minLongEdge: 256 });
           await attachReferenceImage(page, primaryRef, {
             isFirstUpload: !refUploaded,
             uploadedFilename: primaryRefName,
           });
           refUploaded = true;
-          const postAttachImgs = await collectGridAsbImages(page);
-          const preSet = new Set(preAttachImgs.map((x) => x.src));
+          await page.waitForTimeout(3000);
+          const postAttachImgs = await collectGridAsbImages(page, { minLongEdge: 256 });
+          const preSet = new Set(preAttachImgs.map((x) => x.base));
           for (const im of postAttachImgs) {
-            if (!preSet.has(im.src)) uploadedUrls.add(im.src);
+            if (!preSet.has(im.base)) uploadedUrls.add(im.base);
           }
         }
 
-        const beforeImgs = await collectGridAsbImages(page);
-        const beforeSet = new Set([...beforeImgs.map((x) => x.src), ...uploadedUrls]);
+        const beforeImgs = await collectGridAsbImages(page, { minLongEdge: 256 });
+        const beforeSet = new Set([...beforeImgs.map((x) => x.base), ...uploadedUrls]);
 
         await fillPromptAndGenerate(page, it.prompt);
 
-        // 轮询等待新生成的高清图片（最长 180 秒）
+        // 轮询等待新生成图片出现在网格中（最长等 180 秒；网格缩略图通常为 =s512-rw，下载时改拉 =s0 无损原图！）
         const deadline = Date.now() + 180_000;
         let newImg = null;
         while (Date.now() < deadline) {
@@ -556,11 +579,9 @@ export async function runFlowImageBatch(specPath, egoCtx) {
             await task.handOff();
             return { ok: false, needs_login: true, reason: authCheck.reason };
           }
-          const curImgs = await collectGridAsbImages(page);
-          const fresh = curImgs.filter((im) => !beforeSet.has(im.src));
+          const curImgs = await collectGridAsbImages(page, { minLongEdge: 256 });
+          const fresh = curImgs.filter((im) => !beforeSet.has(im.base));
           if (fresh.length > 0) {
-            // 优先取分辨率最高的新图
-            fresh.sort((a, b) => b.w * b.h - a.w * a.h);
             newImg = fresh[0];
             break;
           }
@@ -570,10 +591,14 @@ export async function runFlowImageBatch(specPath, egoCtx) {
           throw new Error("等待 Google Flow 出图超时（>180s），未检测到新生成的图片。");
         }
 
+        // 优先使用 Google CDN =s0 参数直拉 1K/2K 原始无损高清图（非 512px 网格缩略图）
         const outPath = it.output_abs || path.join(outputDir, `${it.item_id}.png`);
-        await page.fetch(newImg.src, { saveAs: outPath, timeout: 45_000 });
+        let dlRes = await page.fetch(newImg.fullUrl, { saveAs: outPath, timeout: 45_000 });
+        if (!dlRes.ok) {
+          dlRes = await page.fetch(newImg.src, { saveAs: outPath, timeout: 45_000 });
+        }
         const stat = await fs.stat(outPath);
-        if (stat.size < 2048) {
+        if (stat.size < 4096) {
           throw new Error(`下载图片体积异常（${stat.size} bytes）`);
         }
 

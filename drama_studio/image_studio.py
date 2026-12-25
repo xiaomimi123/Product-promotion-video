@@ -816,13 +816,21 @@ def _sync_progress_file_into_db(job_id: str, progress_path: Path, root: Path) ->
         out_p = str(info.get("output_path") or "").strip()
         if out_p:
             try:
-                rel = Path(out_p).resolve().relative_to(root.resolve()).as_posix()
+                resolved_out = Path(out_p).resolve()
+                rel = resolved_out.relative_to(root.resolve()).as_posix()
                 it["output_rel"] = rel
+                # 读取实际落盘的 =s0 原图真实像素尺寸（而非前端网格 512px 缩略图尺寸）
+                if resolved_out.is_file():
+                    try:
+                        with Image.open(resolved_out) as im_out:
+                            it["width"], it["height"] = im_out.size
+                    except Exception:
+                        pass
             except ValueError:
                 pass
-        if info.get("width"):
+        if not it.get("width") and info.get("width"):
             it["width"] = int(info["width"])
-        if info.get("height"):
+        if not it.get("height") and info.get("height"):
             it["height"] = int(info["height"])
         it["error"] = str(info.get("error") or "")
 
