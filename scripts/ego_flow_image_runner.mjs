@@ -22,6 +22,41 @@ async function writeProgress(progressPath, data) {
   await fs.rename(tmp, progressPath);
 }
 
+async function normalizeDownloadedImagePath(filePath) {
+  const fh = await fs.open(filePath, "r");
+  const buf = Buffer.alloc(12);
+  let bytesRead = 0;
+  try {
+    const res = await fh.read(buf, 0, 12, 0);
+    bytesRead = res.bytesRead;
+  } finally {
+    await fh.close();
+  }
+  let realExt = "";
+  if (bytesRead >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    realExt = ".jpg";
+  } else if (bytesRead >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    realExt = ".png";
+  } else if (
+    bytesRead >= 12 &&
+    buf.toString("ascii", 0, 4) === "RIFF" &&
+    buf.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    realExt = ".webp";
+  }
+  if (!realExt) return filePath;
+  const parsed = path.parse(filePath);
+  if (parsed.ext.toLowerCase() === realExt) return filePath;
+  const nextPath = path.join(parsed.dir, `${parsed.name}${realExt}`);
+  try {
+    await fs.unlink(nextPath);
+  } catch {
+    // ignore if target does not exist
+  }
+  await fs.rename(filePath, nextPath);
+  return nextPath;
+}
+
 async function detectAuthOrCaptcha(page) {
   const url = await page.url();
   if (/accounts\.google\.com/i.test(url)) {
@@ -282,7 +317,7 @@ async function attachReferenceImage(page, absImagePath, { isFirstUpload = true, 
 
   let alreadyUploadedInList = false;
   if (!isFirstUpload) {
-    // 复用同项目里已经上传过的产品参考图（切到「上传的内容」标签）
+    // 复用同项目里已经上传过的产品参考图（切到「上传的内容」标签并精确匹配文件名）
     const switched = await page.evaluate(() => {
       const tabs = [...document.querySelectorAll('[role="tab"]')];
       const upTab = tabs.find((t) => /上传的内容|uploads/i.test(t.innerText || ""));
@@ -293,13 +328,15 @@ async function attachReferenceImage(page, absImagePath, { isFirstUpload = true, 
       return false;
     });
     if (switched) {
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(900);
       alreadyUploadedInList = await page.evaluate((fname) => {
         const opts = [...document.querySelectorAll('[role="listbox"] [role="option"]')];
         if (!opts.length) return false;
-        const exact = fname ? opts.find((o) => (o.innerText || "").includes(fname)) : null;
-        const target = exact || opts[0];
-        target.click();
+        const exact = fname
+          ? opts.find((o) => (o.innerText || "").includes(fname) || (o.getAttribute("aria-label") || "").includes(fname))
+          : null;
+        if (!exact) return false;
+        exact.click();
         return true;
       }, uploadedFilename);
     }
@@ -425,7 +462,20 @@ async function clearPromptTextOnly(page) {
   const clearBtn = await page.evaluate(() => Boolean(document.querySelector('button[aria-label="清除提示"], button[aria-label*="Clear prompt"]')));
   if (clearBtn) {
     await page.click('button[aria-label="清除提示"], button[aria-label*="Clear prompt"]', { label: "clear previous prompt" });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(450);
+    return;
+  }
+  // 若上一张提交后文本框仍有残留文字或旧参考图，在重新进入 /image 与挂参考图之前安全清空
+  const hasResidue = await page.evaluate(() => {
+    const box = document.querySelector('div[role="textbox"], [contenteditable="true"][role="textbox"]');
+    return Boolean(box && (box.innerText || "").trim().length > 0);
+  });
+  if (hasResidue) {
+    await page.click('div[role="textbox"], [contenteditable="true"][role="textbox"]', { label: "focus prompt to clear" });
+    await page.waitForTimeout(150);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(300);
   }
 }
 
@@ -465,9 +515,10 @@ export async function runFlowImageBatch(specPath, egoCtx) {
   await fs.mkdir(outputDir, { recursive: true });
   const results = {};
   for (const it of items) {
+    const alreadyDone = Boolean(it.skip_existing && it.output_abs);
     results[it.item_id] = {
-      status: it.output_rel ? "done" : "pending",
-      output_path: it.output_abs || "",
+      status: alreadyDone ? "done" : "pending",
+      output_path: alreadyDone ? it.output_abs : "",
       error: "",
     };
   }
@@ -525,6 +576,7 @@ export async function runFlowImageBatch(specPath, egoCtx) {
       results[it.item_id] = { status: "generating", output_path: "", error: "" };
       await writeProgress(progressPath, {
         phase: "generating",
+        project_url: activeProjectUrl,
         current_item_id: it.item_id,
         message: `正在 Google Flow 生成第 ${i + 1}/${items.length} 张：${it.title}（${it.aspect_ratio} · ${it.resolution}）...`,
         results,
@@ -591,16 +643,17 @@ export async function runFlowImageBatch(specPath, egoCtx) {
           throw new Error("等待 Google Flow 出图超时（>180s），未检测到新生成的图片。");
         }
 
-        // 优先使用 Google CDN =s0 参数直拉 1K/2K 原始无损高清图（非 512px 网格缩略图）
-        const outPath = it.output_abs || path.join(outputDir, `${it.item_id}.png`);
-        let dlRes = await page.fetch(newImg.fullUrl, { saveAs: outPath, timeout: 45_000 });
+        // 优先使用 Google CDN =s0 参数直拉 1K/2K 原始无损高清图（非 512px 网格缩略图），并按真实魔数校准 .jpg/.png 后缀
+        const rawOutPath = it.output_abs || path.join(outputDir, `${it.item_id}.jpg`);
+        let dlRes = await page.fetch(newImg.fullUrl, { saveAs: rawOutPath, timeout: 45_000 });
         if (!dlRes.ok) {
-          dlRes = await page.fetch(newImg.src, { saveAs: outPath, timeout: 45_000 });
+          dlRes = await page.fetch(newImg.src, { saveAs: rawOutPath, timeout: 45_000 });
         }
-        const stat = await fs.stat(outPath);
+        const stat = await fs.stat(rawOutPath);
         if (stat.size < 4096) {
           throw new Error(`下载图片体积异常（${stat.size} bytes）`);
         }
+        const outPath = await normalizeDownloadedImagePath(rawOutPath);
 
         results[it.item_id] = {
           status: "done",
@@ -611,8 +664,9 @@ export async function runFlowImageBatch(specPath, egoCtx) {
         };
         await writeProgress(progressPath, {
           phase: "generating",
+          project_url: activeProjectUrl,
           current_item_id: it.item_id,
-          message: `已完成 ${i + 1}/${items.length}：${it.title}（${newImg.w}×${newImg.h}）`,
+          message: `已完成 ${i + 1}/${items.length}：${it.title}`,
           results,
         });
       } catch (itemErr) {
@@ -623,6 +677,7 @@ export async function runFlowImageBatch(specPath, egoCtx) {
         };
         await writeProgress(progressPath, {
           phase: "generating",
+          project_url: activeProjectUrl,
           current_item_id: it.item_id,
           message: `第 ${i + 1}/${items.length} 张失败：${String(itemErr?.message || itemErr).slice(0, 120)}`,
           results,

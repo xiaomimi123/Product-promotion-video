@@ -4164,15 +4164,16 @@ def test_image_studio_planner_ego_runner_and_api_lifecycle(tmp_path: Path, monke
     assert [it["category"] for it in items_en] == ["main", "intro", "dimensions", "scenarios", "scenarios", "sku", "sku"]
     assert items_en[0]["aspect_ratio"] == "1:1"
     assert items_en[1]["aspect_ratio"] == "3:4" and "English" in items_en[1]["prompt"]
-    assert items_en[2]["aspect_ratio"] == "1:1" and "直径 5.5cm" in items_en[2]["prompt"]
+    assert items_en[2]["aspect_ratio"] == "1:1" and "Diameter 5.5cm" in items_en[2]["prompt"] and "直径" not in items_en[2]["prompt"]
 
     items_zh = image_studio.build_ecommerce_image_plan(
         product_name="宠物弹力球",
         size_spec="直径 5.5cm",
-        categories=["intro"],
+        categories=["intro", "dimensions"],
         target_language="zh",
     )
     assert "Simplified Chinese" in items_zh[0]["prompt"]
+    assert "直径 5.5cm" in items_zh[1]["prompt"]
 
     items_none = image_studio.build_ecommerce_image_plan(
         product_name="宠物弹力球",
@@ -4223,7 +4224,7 @@ def test_image_studio_planner_ego_runner_and_api_lifecycle(tmp_path: Path, monke
             assert job["product_name"] == "蓝色弹力球"
             assert job["size_spec"] == "直径 5.5cm"
             assert job["items_total"] == 2
-            assert (image_studio.image_studio_job_dir(jid) / "input" / "product_flow.jpg").exists()
+            assert (image_studio.image_studio_job_dir(jid) / "input" / f"ref_{jid}.jpg").exists()
 
             # 隔离验证：设计师乙看不到且访问被 403，管理员可见
             assert len(emp2_c.get("/api/image-studio/jobs").json()) == 0
@@ -4302,11 +4303,256 @@ def test_image_studio_planner_ego_runner_and_api_lifecycle(tmp_path: Path, monke
             assert by_id["main_01"]["status"] == "pending"
             assert "Custom studio macro shot" in by_id["main_01"]["prompt"]
             assert by_id["dimensions_01"]["status"] == "done"
+
+            # 防裂图回归校验：若 flow_progress.json 对不存在的文件误报 done，后端必须拦截回退为 pending 且清空 output_rel
+            root_j = image_studio.image_studio_job_dir(jid)
+            fake_prog = root_j / "flow_progress.json"
+            fake_prog.write_text(
+                json.dumps(
+                    {
+                        "phase": "generating",
+                        "message": "测试防裂图",
+                        "results": {
+                            "main_01": {
+                                "status": "done",
+                                "output_path": (root_j / "outputs" / "not_exist.png").as_posix(),
+                                "error": "",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            image_studio._sync_progress_file_into_db(jid, fake_prog, root_j)
+            checked = image_studio.get_image_studio_job(jid)
+            checked_main = next(it for it in checked["items"] if it["item_id"] == "main_01")
+            assert checked_main["status"] == "pending"
+            assert checked_main["output_rel"] == ""
+
+            # 幂等零冗余写库验证：相同 flow_progress.json 二次同步不应再调用 update_image_studio_job（杜绝每 2 秒触发前端重下）
+            orig_upd = image_studio.update_image_studio_job
+            upd_calls = 0
+
+            def spy_upd(*a, **kw):
+                nonlocal upd_calls
+                upd_calls += 1
+                return orig_upd(*a, **kw)
+
+            monkeypatch.setattr(image_studio, "update_image_studio_job", spy_upd)
+            image_studio._sync_progress_file_into_db(jid, fake_prog, root_j)
+            assert upd_calls == 0
+            monkeypatch.setattr(image_studio, "update_image_studio_job", orig_upd)
+
+            # 跨产品防串图项目隔离验证：新建第 2 个生图任务时，flow_run_spec.json 的 project_url 必须为空（新建独立项目），不得串用第 1 单的 mock-proj-01
+            r_create2 = emp1_c.post(
+                "/api/image-studio/jobs",
+                data={
+                    "product_id": prod["product_id"],
+                    "product_name": "仙人掌猫抓玩具",
+                    "categories": "main",
+                    "target_language": "en",
+                },
+            )
+            assert r_create2.status_code == 200
+            jid2 = r_create2.json()["job_id"]
+            captured_proj_urls: dict[str, str] = {}
+
+            class InspectSpecPopen:
+                def __init__(self, cmd, **kwargs):
+                    self.returncode = 0
+                    for cand_id in (jid, jid2):
+                        sp_file = image_studio.image_studio_job_dir(cand_id) / "flow_run_spec.json"
+                        if sp_file.exists() and cand_id not in captured_proj_urls:
+                            raw_sp = json.loads(sp_file.read_text(encoding="utf-8"))
+                            if raw_sp.get("job_id") == cand_id and str(cand_id) in " ".join(cmd):
+                                captured_proj_urls[cand_id] = raw_sp.get("project_url", "")
+
+                def poll(self):
+                    return 0
+
+                def communicate(self, timeout=15):
+                    return ("", "")
+
+                def kill(self):
+                    pass
+
+            monkeypatch.setattr(image_studio.subprocess, "Popen", InspectSpecPopen)
+            monkeypatch.setattr(ds_config, "FLOW_IMAGE_PROJECT_URL", "")
+            image_studio.run_image_studio_job(jid2)
+            assert captured_proj_urls[jid2] == ""
+            image_studio.run_image_studio_job(jid)
+            assert captured_proj_urls[jid] == "https://flow.google.com/project/mock-proj-01"
     finally:
         worker_manager.start = orig_start  # type: ignore[method-assign]
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
         image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
         image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
+
+
+def test_image_studio_prompt_localization_and_jpeg_extension_repair(monkeypatch, tmp_path):
+    """验证英文尺寸词翻译防中文残留、反原图标尺/底字残留条款，以及 JPEG-in-.png 自动修复为真实 .jpg 与 2K 宽高。"""
+    from drama_studio import config as ds_config
+    from drama_studio import image_studio
+
+    monkeypatch.setattr(ds_config, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "projects" / "remake_jobs")
+    monkeypatch.setattr(ds_config, "IMAGE_STUDIO_DIR", tmp_path / "projects" / "image_studio_jobs")
+
+    en_size = image_studio.format_size_spec_for_language("直径5.5cm，成年人单手可握", "en")
+    assert "Diameter" in en_size and "直径" not in en_size
+
+    plan_en = image_studio.build_ecommerce_image_plan(
+        product_name="宠物弹力球",
+        size_spec="直径5.5cm",
+        selling_points="智能滚动, Type-C充电",
+        sku_specs="蓝色单个装, 橙色单个装",
+        categories=["main", "dimensions", "sku"],
+        target_language="en",
+    )
+    by_id = {it["item_id"]: it for it in plan_en}
+    assert "直径" not in by_id["dimensions_01"]["prompt"]
+    assert "Diameter 5.5cm" in by_id["dimensions_01"]["prompt"]
+    assert "ZERO Chinese characters" in by_id["dimensions_01"]["prompt"]
+    assert "strip and remove any overlaid dimension lines" in by_id["sku_01"]["prompt"]
+    assert "NO dimension arrows" in by_id["sku_01"]["prompt"]
+
+    # 模拟旧版将 2048x2048 JPEG 误存为 main_01.png 且库里记录了 512x512 缩略图宽高
+    src_img = tmp_path / "prod_src.png"
+    Image.new("RGB", (400, 400), (40, 110, 230)).save(src_img)
+    job = image_studio.create_image_studio_job(
+        src_img,
+        owner_user_id="u1",
+        submitter="王梓栋",
+        product_name="宠物弹力球",
+        size_spec="直径5.5cm",
+        categories=["main"],
+    )
+    jid = job["job_id"]
+    root = image_studio.image_studio_job_dir(jid)
+    misnamed_png = root / "outputs" / "main_01.png"
+    Image.new("RGB", (2048, 2048), (240, 244, 250)).save(misnamed_png, format="JPEG", quality=90)
+    items = job["items"]
+    items[0]["status"] = "done"
+    items[0]["output_rel"] = "outputs/main_01.png"
+    items[0]["width"] = 512
+    items[0]["height"] = 512
+    image_studio.update_image_studio_job(jid, status="done", items=items)
+
+    repaired_n = image_studio.repair_existing_image_studio_jobs()
+    assert repaired_n == 1
+    fixed_job = image_studio.get_image_studio_job(jid)
+    fixed_it = fixed_job["items"][0]
+    assert fixed_it["output_rel"] == "outputs/main_01.jpg"
+    assert fixed_it["width"] == 2048 and fixed_it["height"] == 2048
+    assert fixed_it["completed_at"] != ""
+    assert (root / "outputs" / "main_01.jpg").is_file()
+    assert not misnamed_png.exists()
+
+
+def test_deleted_job_race_during_dispatch_and_intermediate_cleanup(monkeypatch, tmp_path):
+    """验证删单竞态不会撞死派单逻辑，以及历史已完成任务中间切片无损归档清理（保留双母版与待修工单）。"""
+    from datetime import datetime, timedelta, timezone
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent, remake_worker
+    from drama_studio.remake_store import (
+        _connect,
+        cleanup_expired_sessions,
+        cleanup_old_remake_intermediates,
+        create_remake_feedback,
+        create_remake_job,
+        delete_remake_job,
+        remake_job_dir,
+        save_feedback_diagnosis,
+        update_remake_job,
+    )
+
+    monkeypatch.setattr(ds_config, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "projects" / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AUTO_AGENT_ENABLED", True)
+    monkeypatch.setattr(remake_agent, "get_auto_agent_status", lambda: {"active": True, "dispatch_mode": "worker"})
+
+    ref_mp4 = tmp_path / "ref_race.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_race.png"
+    Image.new("RGB", (128, 128), (80, 150, 220)).save(prod_png)
+
+    # 1. 模拟派单中途员工并发删除该任务：dispatch_next_waiting_analysis_job 必须静默返回 None，绝不二次抛 FileNotFoundError
+    race_job = create_remake_job(ref_mp4, prod_png, title="竞态删单", submitter="小王", mode="swap")
+    race_jid = race_job["job_id"]
+    update_remake_job(race_jid, status="waiting_analysis")
+
+    def delete_mid_dispatch(job_id: str):
+        delete_remake_job(job_id)
+        raise FileNotFoundError(f"模拟目录已被删除: {job_id}")
+
+    monkeypatch.setattr(remake_worker, "dispatch_remake_agent_analysis", delete_mid_dispatch)
+    assert remake_worker.dispatch_next_waiting_analysis_job() is None
+
+    # 2. 验证历史中间切片无损归档清理：>7天且无未修工单的任务释放 source_shots/generated_shots/frames，保留成片与 contact_sheet.jpg
+    old_done = create_remake_job(ref_mp4, prod_png, title="十天前已完成单", submitter="小王", mode="swap")["job_id"]
+    protected_done = create_remake_job(ref_mp4, prod_png, title="有待修反馈单", submitter="小王", mode="swap")["job_id"]
+    recent_done = create_remake_job(ref_mp4, prod_png, title="刚完成单", submitter="小王", mode="swap")["job_id"]
+
+    old_iso = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat(timespec="seconds")
+    for jid, backdate in ((old_done, True), (protected_done, True), (recent_done, False)):
+        rdir = remake_job_dir(jid)
+        (rdir / "output" / "master_clean.mp4").write_bytes(b"final_video_clean" * 200)
+        (rdir / "contact_sheet.jpg").write_bytes(b"contact_sheet_jpg" * 100)
+        (rdir / "source_shots" / "S01.mp4").write_bytes(b"intermediate_src" * 500)
+        (rdir / "generated_shots" / "S01.mp4").write_bytes(b"intermediate_gen" * 500)
+        (rdir / "frames" / "S01_mid.jpg").write_bytes(b"frame_mid" * 200)
+        update_remake_job(jid, status="done", output_clean_rel="output/master_clean.mp4")
+        if backdate:
+            with _connect() as conn:
+                conn.execute("UPDATE remake_jobs SET updated_at = ?, created_at = ? WHERE job_id = ?", (old_iso, old_iso, jid))
+                conn.commit()
+
+    # 给 protected_done 挂一条待系统修复工单 -> 归档清理应自动保护跳过它
+    fb = create_remake_feedback(
+        protected_done,
+        owner_user_id="u1",
+        submitter="小王",
+        issue_tags=["产品变形 / 货不对板"],
+        user_description="需要留底排查",
+    )
+    save_feedback_diagnosis(
+        fb["feedback_id"],
+        category="agent_plan_bug",
+        is_user_prompt_issue=False,
+        summary="待修复",
+        evidence="S01",
+        advice="待修",
+        needs_code_fix=True,
+    )
+
+    dry = cleanup_old_remake_intermediates(retention_days=7, dry_run=True)
+    assert dry["jobs_cleaned"] == 1
+    assert (remake_job_dir(old_done) / "source_shots" / "S01.mp4").exists()
+
+    real = cleanup_old_remake_intermediates(retention_days=7, dry_run=False)
+    assert real["jobs_cleaned"] == 1 and real["files_removed"] == 3 and real["bytes_freed"] > 0
+    assert not (remake_job_dir(old_done) / "source_shots" / "S01.mp4").exists()
+    assert not (remake_job_dir(old_done) / "generated_shots" / "S01.mp4").exists()
+    assert not (remake_job_dir(old_done) / "frames" / "S01_mid.jpg").exists()
+    # 最终双母版、原片与 contact_sheet 100% 完好保留
+    assert (remake_job_dir(old_done) / "output" / "master_clean.mp4").is_file()
+    assert (remake_job_dir(old_done) / "contact_sheet.jpg").is_file()
+    # 受保护单与近期单的中间文件完全不动
+    assert (remake_job_dir(protected_done) / "generated_shots" / "S01.mp4").is_file()
+    assert (remake_job_dir(recent_done) / "generated_shots" / "S01.mp4").is_file()
+
+    # 过期会话清理验证
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO remake_sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            ("exp_tok_1", "u1", old_iso, old_iso),
+        )
+        conn.commit()
+    assert cleanup_expired_sessions() == 1
+
 
 
 

@@ -54,12 +54,15 @@ from drama_studio.remake_store import (
     RemakeShotPlan,
     SubtitleOverlayPlan,
     claim_next_job,
+    cleanup_expired_sessions,
+    cleanup_old_remake_intermediates,
     count_jobs_in_status,
     ensure_remake_job_dirs,
     fail_stale_analyzing_jobs,
     fail_stale_autofix_runs,
     fail_stale_investigating_feedbacks,
     get_remake_job,
+    get_remake_meta,
     has_job_in_status,
     list_finished_jobs_with_open_terminals,
     list_remake_jobs,
@@ -68,6 +71,7 @@ from drama_studio.remake_store import (
     normalize_audio_to_wav,
     recover_interrupted_jobs,
     remake_job_dir,
+    set_remake_meta,
     update_remake_job,
 )
 from drama_studio.storage import probe_media
@@ -2059,14 +2063,32 @@ def dispatch_next_waiting_analysis_job() -> dict[str, Any] | None:
     try:
         return dispatch_remake_agent_analysis(jid)
     except Exception as exc:
-        if is_quota_error_text(str(exc)):
-            return _mark_job_quota_failed(jid, detail=str(exc))
-        return update_remake_job(
-            jid,
-            status="failed",
-            progress_text="唤起 Orca 智能体失败（可点重试）",
-            error_text=str(exc),
-        )
+        try:
+            if is_quota_error_text(str(exc)):
+                return _mark_job_quota_failed(jid, detail=str(exc))
+            return update_remake_job(
+                jid,
+                status="failed",
+                progress_text="唤起 Orca 智能体失败（可点重试）",
+                error_text=str(exc),
+            )
+        except FileNotFoundError:
+            # 任务在派发瞬间已被员工从前端删除，静默跳过避免撞死后台派单线程
+            return None
+
+
+def _maybe_run_daily_maintenance() -> dict[str, Any] | None:
+    """每日后台执行 1 次轻量自维护：清理过期登录会话，并按保留天数归档清理历史已完成任务的中间切片。"""
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    if get_remake_meta("last_daily_maintenance_date", "") == today_str:
+        return None
+    set_remake_meta("last_daily_maintenance_date", today_str)
+    expired_n = cleanup_expired_sessions()
+    retention_days = int(config.REMAKE_INTERMEDIATE_RETENTION_DAYS)
+    cleanup_res: dict[str, Any] = {"jobs_cleaned": 0, "mb_freed": 0.0}
+    if retention_days > 0:
+        cleanup_res = cleanup_old_remake_intermediates(retention_days=retention_days, dry_run=False)
+    return {"date": today_str, "expired_sessions_removed": expired_n, **cleanup_res}
 
 
 def dispatch_remake_agent_analysis(job_id: str) -> dict[str, Any]:
@@ -2220,114 +2242,147 @@ class RemakeWorkerManager:
         self._lock_fh = None
 
     def trigger(self) -> None:
-        """立刻唤醒切镜/智能体与渲染双通道检查新任务。"""
+        """立刻唤醒切镜/智能体与渲染双通道检查新任务；若后台线程曾意外退出则自动自愈重拉起。"""
+        if self._lock_fh is not None and not self._stop_event.is_set():
+            if self._prep_thread is None or not self._prep_thread.is_alive():
+                self._prep_thread = threading.Thread(
+                    target=self._prep_loop,
+                    name="remake-prep-agent-worker",
+                    daemon=True,
+                )
+                self._prep_thread.start()
+            if self._render_thread is None or not self._render_thread.is_alive():
+                self._render_thread = threading.Thread(
+                    target=self._render_loop,
+                    name="remake-gpu-render-worker",
+                    daemon=True,
+                )
+                self._render_thread.start()
         self._prep_wake.set()
         self._render_wake.set()
 
     def _prep_loop(self) -> None:
         while not self._stop_event.is_set():
-            did_work = False
+            try:
+                did_work = False
 
-            # 1. 优先处理所有刚上传的快速切镜任务（多核 CPU，耗时仅数秒，不阻塞 GPU 通道）
-            pre_job = claim_next_job("queued_preprocess", "preprocessing", "本机正在多核切镜与抽帧...")
-            if pre_job is not None:
-                did_work = True
-                jid = pre_job["job_id"]
-                try:
-                    preprocess_remake_job(jid)
-                except Exception as exc:
-                    update_remake_job(
-                        jid,
-                        status="failed",
-                        progress_text="切镜预处理失败",
-                        error_text=f"{exc}\n{traceback.format_exc()[-400:]}",
-                    )
-                continue
+                # 1. 优先处理所有刚上传的快速切镜任务（多核 CPU，耗时仅数秒，不阻塞 GPU 通道）
+                pre_job = claim_next_job("queued_preprocess", "preprocessing", "本机正在多核切镜与抽帧...")
+                if pre_job is not None:
+                    did_work = True
+                    jid = pre_job["job_id"]
+                    try:
+                        preprocess_remake_job(jid)
+                    except Exception as exc:
+                        try:
+                            update_remake_job(
+                                jid,
+                                status="failed",
+                                progress_text="切镜预处理失败",
+                                error_text=f"{exc}\n{traceback.format_exc()[-400:]}",
+                            )
+                        except FileNotFoundError:
+                            pass
+                    continue
 
-            # 2. 第一层会话快检（每 20s 主动探测 analyzing 会话状态）+ 30 分钟无额度自动重试 + 20 分钟超时兜底
-            now_mono = time.monotonic()
-            if (now_mono - self._last_agent_probe_ts) >= 20.0:
-                self._last_agent_probe_ts = now_mono
+                # 2. 第一层会话快检（每 20s 主动探测 analyzing 会话状态）+ 30 分钟无额度自动重试 + 20 分钟超时兜底
+                now_mono = time.monotonic()
+                if (now_mono - self._last_agent_probe_ts) >= 20.0:
+                    self._last_agent_probe_ts = now_mono
+                    try:
+                        check_analyzing_jobs_fast(terminal_hits=self._agent_terminal_hits)
+                    except Exception:
+                        pass
+                    try:
+                        check_investigating_feedbacks_fast(terminal_hits=self._qa_terminal_hits)
+                    except Exception:
+                        pass
+                    try:
+                        check_running_autofix_fast(terminal_hits=self._autofix_terminal_hits)
+                    except Exception:
+                        pass
+                    try:
+                        if requeue_due_quota_failed_jobs() > 0:
+                            did_work = True
+                    except Exception:
+                        pass
+                    try:
+                        _maybe_run_daily_maintenance()
+                    except Exception:
+                        pass
+                fail_stale_analyzing_jobs(config.REMAKE_AGENT_TIMEOUT_SEC)
+                fail_stale_investigating_feedbacks(config.REMAKE_QA_TIMEOUT_SEC)
+                fail_stale_autofix_runs(config.REMAKE_AUTOFIX_TIMEOUT_SEC)
                 try:
-                    check_analyzing_jobs_fast(terminal_hits=self._agent_terminal_hits)
+                    cleanup_finished_agent_terminals()
                 except Exception:
                     pass
                 try:
-                    check_investigating_feedbacks_fast(terminal_hits=self._qa_terminal_hits)
+                    cleanup_finished_qa_sessions()
                 except Exception:
                     pass
                 try:
-                    check_running_autofix_fast(terminal_hits=self._autofix_terminal_hits)
+                    cleanup_finished_autofix_sessions()
                 except Exception:
                     pass
+                if dispatch_next_waiting_analysis_job() is not None:
+                    did_work = True
+                    continue
+                # 3. 低优先级成片质检员：仅在没有高优切镜与接单派发时顺手派发 1 条反馈排查，绝不抢占生产链路
                 try:
-                    if requeue_due_quota_failed_jobs() > 0:
+                    if dispatch_next_queued_feedback() is not None:
                         did_work = True
+                        continue
                 except Exception:
                     pass
-            fail_stale_analyzing_jobs(config.REMAKE_AGENT_TIMEOUT_SEC)
-            fail_stale_investigating_feedbacks(config.REMAKE_QA_TIMEOUT_SEC)
-            fail_stale_autofix_runs(config.REMAKE_AUTOFIX_TIMEOUT_SEC)
-            try:
-                cleanup_finished_agent_terminals()
-            except Exception:
-                pass
-            try:
-                cleanup_finished_qa_sessions()
-            except Exception:
-                pass
-            try:
-                cleanup_finished_autofix_sessions()
-            except Exception:
-                pass
-            if dispatch_next_waiting_analysis_job() is not None:
-                did_work = True
-                continue
-            # 3. 低优先级成片质检员：仅在没有高优切镜与接单派发时顺手派发 1 条反馈排查，绝不抢占生产链路
-            try:
-                if dispatch_next_queued_feedback() is not None:
-                    did_work = True
-                    continue
-            except Exception:
-                pass
-            # 4. 最低优先级自动修复运维员：每日固定时段批量巡检一次待修复工单（无待修单 0 消耗跳过）
-            try:
-                if maybe_run_scheduled_autofix() is not None:
-                    did_work = True
-                    continue
-            except Exception:
-                pass
+                # 4. 最低优先级自动修复运维员：每日固定时段批量巡检一次待修复工单（无待修单 0 消耗跳过）
+                try:
+                    if maybe_run_scheduled_autofix() is not None:
+                        did_work = True
+                        continue
+                except Exception:
+                    pass
 
-            if not did_work:
-                self._prep_wake.wait(timeout=self.poll_interval_sec)
-                self._prep_wake.clear()
+                if not did_work:
+                    self._prep_wake.wait(timeout=self.poll_interval_sec)
+                    self._prep_wake.clear()
+            except Exception:
+                traceback.print_exc()
+                time.sleep(1.0)
 
     def _render_loop(self) -> None:
         while not self._stop_event.is_set():
-            ren_job = claim_next_job("queued_render", "generating", "准备连接多卡 MiniMax H3 集群...")
-            if ren_job is not None:
-                jid = ren_job["job_id"]
-                try:
-                    run_remake_render_pipeline(
-                        jid,
-                        claim_next_fn=lambda: claim_next_job(
-                            "queued_render",
-                            "generating",
-                            "尾隙预取：提前接入空闲 RTX 5080 算力...",
-                        ),
-                        stop_event=self._stop_event,
-                    )
-                except Exception as exc:
-                    update_remake_job(
-                        jid,
-                        status="failed",
-                        progress_text="算力生成或合成失败（可点重试断点续跑）",
-                        error_text=str(exc),
-                    )
-                continue
+            try:
+                ren_job = claim_next_job("queued_render", "generating", "准备连接多卡 MiniMax H3 集群...")
+                if ren_job is not None:
+                    jid = ren_job["job_id"]
+                    try:
+                        run_remake_render_pipeline(
+                            jid,
+                            claim_next_fn=lambda: claim_next_job(
+                                "queued_render",
+                                "generating",
+                                "尾隙预取：提前接入空闲 RTX 5080 算力...",
+                            ),
+                            stop_event=self._stop_event,
+                        )
+                    except Exception as exc:
+                        try:
+                            update_remake_job(
+                                jid,
+                                status="failed",
+                                progress_text="算力生成或合成失败（可点重试断点续跑）",
+                                error_text=str(exc),
+                            )
+                        except FileNotFoundError:
+                            pass
+                    continue
 
-            self._render_wake.wait(timeout=self.poll_interval_sec)
-            self._render_wake.clear()
+                self._render_wake.wait(timeout=self.poll_interval_sec)
+                self._render_wake.clear()
+            except Exception:
+                traceback.print_exc()
+                time.sleep(1.0)
 
 
 worker_manager = RemakeWorkerManager()

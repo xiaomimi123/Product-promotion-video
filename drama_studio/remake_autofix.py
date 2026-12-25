@@ -560,14 +560,21 @@ def check_running_autofix_fast(
 
 
 def count_active_workbench_tasks() -> dict[str, int]:
-    """统计当前正在占用本机/显卡的活跃生产任务与质检任务数，供无损热重启安全门禁使用。"""
+    """统计当前正在占用本机/显卡/Ego Lite 的活跃生产任务、生图任务与质检任务数，供无损热重启安全门禁使用。"""
+    from drama_studio.image_studio import list_image_studio_jobs
+
     jobs = list_remake_jobs(limit=100)
     active_jobs = [j for j in jobs if j.get("status") in _ACTIVE_JOB_STATUSES]
     investigating_fb = list_remake_feedbacks(status="investigating", limit=50)
+    try:
+        generating_img = list_image_studio_jobs(status="generating", limit=20)
+    except Exception:
+        generating_img = []
     return {
         "active_jobs": len(active_jobs),
         "investigating_feedbacks": len(investigating_fb),
-        "total_busy": len(active_jobs) + len(investigating_fb),
+        "generating_images": len(generating_img),
+        "total_busy": len(active_jobs) + len(investigating_fb) + len(generating_img),
     }
 
 

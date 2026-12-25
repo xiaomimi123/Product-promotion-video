@@ -53,3 +53,11 @@
 - **避坑规则**：
   1. **`<Subject 1>` 模具结构跨镜 100% 恒定**：所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须逐字复用完整的「尺寸锚点 + 模具凹槽/花瓣/发光灯环特征」，绝不跨镜删减；
   2. **中远景“禁强求放大特写”而非“禁模具特征”**：中远景禁写 `clearly visible / crisp macro detail`，但必须保持自然远距模具质感，严禁写 `sphere silhouette`、`purely/strictly as a ... silhouette`、`plain smooth featureless` 等纯轮廓词，并由 `save_remake_plan()` 静态硬校验拦截。
+
+### 2026-12-25 Ego Lite 驱动 Google Flow 批量生图防串图/防缩略图/防标尺残留与后台删单竞态避坑
+- **现象**：① Google Flow `/project/` 页面存在隐藏的 `inert` `设置触发器` 按钮与 `0×0` reCAPTCHA v3 后台 iframe，直接 `querySelector` 导致误判已切 `/image` 或误报验证码；② 网格 `<img>` 默认为 `=s512-rw` 缩略图，且 `=s0` 无损原图实为 `JPEG` 格式；③ 多单共用同一 Flow 项目 + 固定文件名 `product_flow.jpg` 易在「上传的内容」选错上一单商品；④ 参考原图自带中文尺寸标尺与底字时，英文模式尺寸图易照抄中文 `直径5.5cm` 且 SKU 图继承标尺；⑤ 员工在后台刚派单瞬间删除任务曾令 `except` 块内的 `update_remake_job()` 二次抛 `FileNotFoundError` 撞死后台线程。
+- **根因**：① Radix/Flow 默认模式将工具栏置于 `inert` 隐藏态，程序化 `.click()` 无法触发原生 `FileChooser`；② `Ctrl+A + Backspace` 在挂完参考图后执行会连带删掉提示框内的参考图 chip；③ 未按单任务隔离 Flow 项目且进度同步每 2 秒无条件刷新 `updated_at` 触发前端每 4 秒重下 2K 大图；④ 后台常驻循环缺少顶层异常兜底与 `FileNotFoundError` 静默收尾。
+- **避坑规则**：
+  1. **Ego Lite 操作 Google Flow 四铁律**：必须校验可见性且 `!closest('[inert]')` 判定 `/image` 模式；上传按钮用受信任 `page.click()` 触发 `waitForFileChooser`；必须**先清框、再挂参考图、后 `End + insertText` 追加提示词**；下载统一替换 CDN 后缀为 `=s0` 并按文件魔数校准 `.jpg/.png` 后缀；
+  2. **单任务项目隔离与反标注提示词**：每条新任务在 Flow 新建独立项目并以 `ref_<job_id>.jpg` 唯一命名参考图；英文模式预先翻译中文尺寸词并在锁模条款中显式剥离原参考图的标尺线、箭头与底字；
+  3. **常驻后台线程不死铁律**：所有后台轮询循环每轮必须包顶层 `try/except` 并在 `trigger()` 中自愈重拉起，`except` 分支回写任务失败时必须捕获 `FileNotFoundError` 兼容并发删单。

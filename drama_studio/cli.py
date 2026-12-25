@@ -25,6 +25,8 @@ from drama_studio.remake_qa import (
 from drama_studio.remake_store import (
     FEEDBACK_CATEGORY_LABELS,
     RemakePlan,
+    cleanup_expired_sessions,
+    cleanup_old_remake_intermediates,
     finish_autofix_run,
     get_feedback_stats,
     get_lan_ip,
@@ -609,6 +611,23 @@ def cmd_remake_autofix_finish(
     console.print(
         f"[green]自动修复批次已回写:[/green] {updated['run_id']} -> {updated['status']}"
         + (f" (commit {updated['commit_sha']})" if updated.get("commit_sha") else "")
+    )
+
+
+@app.command("remake-cleanup")
+def cmd_remake_cleanup(
+    days: int = typer.Option(7, "--days", "-d", help="仅清理已完成超过 N 天的历史任务中间切片（默认 7 天）"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="仅统计预计可释放空间，不实际删除文件"),
+) -> None:
+    """无损清理历史已完成复刻任务的中间切片（source_shots / generated_shots / 单帧图），100% 保留最终双母版成片与质检拼图。"""
+    exp_n = 0 if dry_run else cleanup_expired_sessions()
+    res = cleanup_old_remake_intermediates(retention_days=max(1, int(days)), dry_run=dry_run)
+    tag = "[预览模式 Dry-Run]" if dry_run else "[清理完成]"
+    console.print(
+        f"[green]{tag}[/green] 保留近 {res['retention_days']} 天中间切片 | "
+        f"匹配历史已完成任务 {res['jobs_cleaned']} 单 | "
+        f"{'预计释放' if dry_run else '已释放'} {res['files_removed']} 个中间文件（[bold]{res['mb_freed']} MB[/bold]）"
+        + (f" | 清理过期会话 {exp_n} 条" if not dry_run else "")
     )
 
 

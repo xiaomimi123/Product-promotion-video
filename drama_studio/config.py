@@ -170,11 +170,12 @@ REMAKE_AUTOFIX_AUTO_RESTART = os.getenv("REMAKE_AUTOFIX_AUTO_RESTART", "true").s
 
 # 产品生图工坊（通过 Ego Lite 自动化操作 Google Flow Nano Banana 3 生成电商套图）
 EGO_BROWSER_BIN = os.getenv("EGO_BROWSER_BIN", "").strip()
-FLOW_IMAGE_PROJECT_URL = os.getenv(
-    "FLOW_IMAGE_PROJECT_URL",
-    "https://flow.google.com/project/3d906301-e92f-4a93-b7a4-8a68e0658f96",
-).strip()
+# 默认留空：每条新产品生图任务在 Google Flow 自动新建独立项目防止多产品串图；仅单任务内重试/改词重抽复用该任务自己的项目 URL
+FLOW_IMAGE_PROJECT_URL = os.getenv("FLOW_IMAGE_PROJECT_URL", "").strip()
 IMAGE_STUDIO_JOB_TIMEOUT_SEC = int(os.getenv("IMAGE_STUDIO_JOB_TIMEOUT_SEC", "900"))
+
+# 历史已完成复刻任务中间切片（source_shots / generated_shots / 单帧图）自动归档保留天数（0 表示关闭自动清理，始终保留最终双母版成片与原片）
+REMAKE_INTERMEDIATE_RETENTION_DAYS = max(0, int(os.getenv("REMAKE_INTERMEDIATE_RETENTION_DAYS", "7")))
 
 DEFAULT_CHINESE_FONT = "Hiragino Sans GB"
 

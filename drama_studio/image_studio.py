@@ -30,9 +30,7 @@ from drama_studio.remake_store import (
     IMAGE_EXTS,
     _connect,
     create_product,
-    get_remake_meta,
     init_remake_db,
-    set_remake_meta,
     utc_now_iso,
 )
 
@@ -80,7 +78,90 @@ IMAGE_STUDIO_CATEGORY_META: dict[str, dict[str, str]] = {
 
 VALID_IMAGE_CATEGORIES = tuple(IMAGE_STUDIO_CATEGORY_META.keys())
 VALID_ASPECT_RATIOS = ("auto", "1:1", "3:4", "4:5", "9:16", "16:9", "4:3")
-_META_FLOW_PROJECT_URL = "flow_image_project_url"
+_PIL_FORMAT_TO_EXT = {
+    "JPEG": ".jpg",
+    "JPG": ".jpg",
+    "PNG": ".png",
+    "WEBP": ".webp",
+}
+
+
+def _flow_ref_filename(job_id: str) -> str:
+    """为每个生图任务生成全局唯一的参考图上传文件名，彻底杜绝 Google Flow 素材库同名串图。"""
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "", job_id) or "job"
+    return f"ref_{safe}.jpg"
+
+
+def _normalize_saved_image_extension(file_path: Path) -> tuple[Path, int, int]:
+    """校验已落盘图片的真实编码格式（如 Google Flow =s0 原图实为 JPEG），修正扩展名以匹配文件头并返回真实宽高。"""
+    resolved = file_path.resolve()
+    width, height = 0, 0
+    real_ext = ""
+    with Image.open(resolved) as im:
+        width, height = im.size
+        fmt = str(im.format or "").upper()
+        real_ext = _PIL_FORMAT_TO_EXT.get(fmt, "")
+    if real_ext and resolved.suffix.lower() != real_ext:
+        target = resolved.with_suffix(real_ext)
+        if target != resolved:
+            target.unlink(missing_ok=True)
+            resolved.replace(target)
+            resolved = target
+    return resolved, width, height
+
+
+_ZH_SIZE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("拍扁飞碟约", "flattened ~"),
+    ("拍扁约", "flattened ~"),
+    ("成年人单手可握", "fits in one adult hand"),
+    ("成年人掌心大小", "adult palm-sized"),
+    ("套在成年人手掌上的手偶大小", "adult hand-puppet size"),
+    ("矿泉水瓶大小", "water-bottle size"),
+    ("约乒乓球大小", "approx. ping-pong ball size"),
+    ("乒乓球大小", "ping-pong ball size"),
+    ("直径约", "Diameter ~"),
+    ("直径", "Diameter "),
+    ("长约", "Length ~"),
+    ("长度", "Length "),
+    ("宽约", "Width ~"),
+    ("宽度", "Width "),
+    ("高约", "Height ~"),
+    ("高度", "Height "),
+    ("厚约", "Thickness ~"),
+    ("厚度", "Thickness "),
+    ("深约", "Depth ~"),
+    ("深度", "Depth "),
+    ("净重", "Net Weight "),
+    ("重约", "Weight ~"),
+    ("重量", "Weight "),
+    ("厘米", " cm"),
+    ("毫米", " mm"),
+    ("英寸", " in"),
+    ("千克", " kg"),
+    ("公斤", " kg"),
+)
+
+
+def format_size_spec_for_language(size_spec: str, target_language: str) -> str:
+    """将用户填写的产品尺寸按目标画面语言规范化，防止英文海报/尺寸图直接印出『直径5.5cm』等中文。"""
+    clean = (size_spec or "").strip()
+    if not clean:
+        return ""
+    if target_language != "en":
+        return clean
+    out = clean
+    out = out.replace("（", " (").replace("）", ")").replace("，", ", ").replace("；", "; ").replace("：", ": ")
+    for zh, en in _ZH_SIZE_REPLACEMENTS:
+        out = out.replace(zh, en)
+    out = re.sub(r"(?<![a-zA-Z])长\s*(\d)", r"L \1", out)
+    out = re.sub(r"(?<![a-zA-Z])宽\s*(\d)", r"W \1", out)
+    out = re.sub(r"(?<![a-zA-Z])高\s*(\d)", r"H \1", out)
+    out = re.sub(r"(?<![a-zA-Z])厚\s*(\d)", r"T \1", out)
+    out = re.sub(r"(?<![a-zA-Z])重\s*(\d)", r"Weight \1", out)
+    out = re.sub(r"约\s*(\d)", r"~\1", out)
+    out = re.sub(r"(\d)\s*克(?![a-zA-Z])", r"\1 g", out)
+    out = re.sub(r"\s{2,}", " ", out).strip(" ,;")
+    return out
 
 
 def resolve_ego_browser_bin() -> str:
@@ -246,12 +327,15 @@ def build_ecommerce_image_plan(
         return IMAGE_STUDIO_CATEGORY_META[cat]["default_aspect"]
 
     lock_clause = (
-        "Strictly preserve 100% of the exact product mold, silhouette, proportions, surface grooves, material texture, "
-        "and branding details from the attached reference product image without altering the physical design."
+        "Strictly preserve 100% of the exact physical 3D product mold, silhouette, proportions, surface grooves, "
+        "LED/functional details, material texture, and authentic design from the attached reference product image — "
+        "HOWEVER, completely strip and remove any overlaid dimension lines, rulers, measurement arrows, text captions, "
+        "badges, or watermarks that exist on the reference image."
     )
     typo_clause = _language_typography_directive(lang)
     points_text = "; ".join(points) if points else "premium durable material, ergonomic practical design, daily convenience"
-    size_text = clean_size or "accurate real-world compact hand-held proportions matching the reference product"
+    formatted_size = format_size_spec_for_language(clean_size, lang)
+    size_text = formatted_size or "accurate real-world compact hand-held proportions matching the reference product"
 
     items: list[dict[str, Any]] = []
 
@@ -267,6 +351,7 @@ def build_ecommerce_image_plan(
                 "thinking": "高",
                 "status": "pending",
                 "output_rel": "",
+                "completed_at": "",
                 "width": 0,
                 "height": 0,
                 "error": "",
@@ -276,7 +361,7 @@ def build_ecommerce_image_plan(
                     "Positioned at a flattering 3/4 hero angle centered with clean 15% breathing margin on a seamless "
                     "pure white to soft pearl-gray studio cyclorama backdrop. Crisp commercial softbox rim lighting, "
                     "authentic material sheen, realistic subtle contact shadow underneath. Ultra-sharp 85mm studio macro lens clarity, "
-                    "pure product showcase, strictly zero text, zero badges, zero watermarks."
+                    "pure product showcase, strictly zero text, zero dimension lines, zero badges, zero watermarks."
                 ),
             }
         )
@@ -290,12 +375,17 @@ def build_ecommerce_image_plan(
                 f"Bright airy commercial lighting, clean modern studio aesthetic. {typo_clause}"
             )
         else:
+            lang_translate_hint = (
+                "Translate the product title and all selling-point callouts into natural, idiomatic English (strictly zero Chinese characters anywhere on the poster)."
+                if lang == "en"
+                else "产品主标题与所有卖点标签统一使用地道简练的简体中文电商排版。"
+            )
             intro_prompt = (
                 f"Modern high-converting e-commerce product feature infographic poster for '{clean_name}'. {lock_clause} "
                 f"Feature the crisp studio-lit product prominently with 3 to 4 neat, balanced minimalist callout badges and "
-                f"clean vector icons clearly highlighting these exact selling points: {points_text}. "
+                f"clean vector icons clearly highlighting these key selling points: {points_text}. "
                 "Clean soft neutral studio background, generous whitespace, high-end TikTok Shop / Amazon A+ layout hierarchy, "
-                f"no cluttered overlays. {typo_clause}"
+                f"no cluttered overlays. {lang_translate_hint} {typo_clause}"
             )
         items.append(
             {
@@ -308,6 +398,7 @@ def build_ecommerce_image_plan(
                 "thinking": "高",
                 "status": "pending",
                 "output_rel": "",
+                "completed_at": "",
                 "width": 0,
                 "height": 0,
                 "error": "",
@@ -324,13 +415,19 @@ def build_ecommerce_image_plan(
                 f"realistic proportions, crisp detail. {typo_clause}"
             )
         else:
+            dim_lang_rule = (
+                f"Render ALL dimension labels, unit words, and scale notes strictly in clean English matching '{size_text}' "
+                "(translate any non-English measurement words into English such as 'Diameter: 5.5 cm', while keeping the exact numeric values; strictly ZERO Chinese characters on the chart)."
+                if lang == "en"
+                else f"所有尺寸标注箭头与比例参照说明统一使用清晰规范的简体中文（严格标注真实参数：{size_text}，不得虚构冲突数字）。"
+            )
             dim_prompt = (
                 f"Precision e-commerce product dimension and size specification chart for '{clean_name}'. {lock_clause} "
                 f"Display the product in a clean straight-on orthographic studio view on a light neutral background, "
-                f"annotated with ultra-clean thin dark-gray technical dimension arrows accurately stating ONLY this exact "
-                f"real specification: '{size_text}' (do not invent conflicting numbers). Include a subtle realistic scale cue "
-                f"(such as an adult hand silhouette or clean tabletop proportion) that faithfully matches '{size_text}'. "
-                f"Ultra-neat Amazon / TikTok Shop specification sheet layout. {typo_clause}"
+                f"annotated with ultra-clean thin dark-gray technical dimension arrows accurately presenting ONLY the real "
+                f"specification ({size_text}, never invent conflicting numbers). Include a subtle realistic scale cue "
+                f"(such as an adult hand silhouette or clean tabletop proportion) that faithfully matches ({size_text}). "
+                f"Ultra-neat Amazon / TikTok Shop specification sheet layout. {dim_lang_rule} {typo_clause}"
             )
         items.append(
             {
@@ -343,6 +440,7 @@ def build_ecommerce_image_plan(
                 "thinking": "高",
                 "status": "pending",
                 "output_rel": "",
+                "completed_at": "",
                 "width": 0,
                 "height": 0,
                 "error": "",
@@ -362,6 +460,7 @@ def build_ecommerce_image_plan(
                 "thinking": "中",
                 "status": "pending",
                 "output_rel": "",
+                "completed_at": "",
                 "width": 0,
                 "height": 0,
                 "error": "",
@@ -385,6 +484,7 @@ def build_ecommerce_image_plan(
                 "thinking": "中",
                 "status": "pending",
                 "output_rel": "",
+                "completed_at": "",
                 "width": 0,
                 "height": 0,
                 "error": "",
@@ -401,20 +501,25 @@ def build_ecommerce_image_plan(
     if "sku" in chosen_cats:
         sku_targets = skus if skus else ["标准单品装"]
         for idx, sku_name in enumerate(sku_targets, start=1):
-            label_clause = (
-                "Pure clean white-background SKU photo with strictly zero text or badges."
-                if lang == "none"
-                else (
-                    f"Add a clean minimalist corner SKU pill badge showing '{sku_name}'. {typo_clause}"
-                    if len(sku_targets) > 1 or sku_name != "标准单品装"
-                    else "Pure clean studio SKU catalog photo with zero clutter or text."
+            if lang == "none" or (len(sku_targets) == 1 and sku_name == "标准单品装"):
+                label_clause = (
+                    "Pure clean studio SKU catalog photograph with strictly ZERO text, ZERO badges, ZERO dimension lines, and ZERO bottom captions."
                 )
-            )
+            elif lang == "en":
+                label_clause = (
+                    f"Place ONLY one compact minimalist top-left corner pill badge translating '{sku_name}' into concise natural English "
+                    "(e.g., 'Blue · 1 Pack'); strictly NO dimension arrows, NO rulers, NO bottom product title text, and ZERO Chinese characters. "
+                    f"{typo_clause}"
+                )
+            else:
+                label_clause = (
+                    f"仅在左上角放置一枚极简清爽的规格胶囊角标「{sku_name}」，严禁保留或添加任何尺寸标尺线、箭头或底部多余文字。{typo_clause}"
+                )
             variant_instruction = (
-                f"Generate the exact '{sku_name}' variant/colorway/pack edition while keeping 100% identical product mold, "
-                "camera angle, scale, soft studio lighting, and seamless light-gray/white catalog backdrop as the reference product."
+                f"Generate the exact '{sku_name}' variant/colorway/pack edition while keeping 100% identical physical product mold, "
+                "camera angle, scale, soft studio lighting, and spotless seamless pure white/pearl-gray catalog backdrop."
                 if sku_name != "标准单品装"
-                else "Generate a spotless, centered e-commerce catalog SKU photo on a uniform light neutral studio backdrop with identical camera angle, scale, and soft contact shadow."
+                else "Generate a spotless, centered e-commerce catalog SKU photo on a uniform pure white/pearl-gray studio backdrop with clean contact shadow."
             )
             items.append(
                 {
@@ -424,16 +529,17 @@ def build_ecommerce_image_plan(
                     "title": f"{clean_name} · SKU（{sku_name}）",
                     "aspect_ratio": _pick_aspect("sku"),
                     "resolution": res,
-                    "thinking": "中",
+                    "thinking": "高",
                     "status": "pending",
                     "output_rel": "",
+                    "completed_at": "",
                     "width": 0,
                     "height": 0,
                     "error": "",
                     "prompt": (
                         f"Standardized e-commerce SKU catalog photograph for '{clean_name}' — variant: '{sku_name}'. "
                         f"{lock_clause} {variant_instruction} "
-                        f"Sharp studio detail, consistent framing with ~68% canvas occupancy. {label_clause}"
+                        f"Sharp studio detail, consistent centered framing with ~68% canvas occupancy. {label_clause}"
                     ),
                 }
             )
@@ -492,7 +598,7 @@ def create_image_studio_job(
         ext = ".png"
     orig_dest = root / "input" / f"product{ext}"
     shutil.copy2(source_image_src, orig_dest)
-    _prepare_flow_upload_jpeg(orig_dest, root / "input" / "product_flow.jpg")
+    _prepare_flow_upload_jpeg(orig_dest, root / "input" / _flow_ref_filename(job_id))
 
     clean_lang = target_language if target_language in ("en", "zh", "none") else "en"
     clean_aspect = aspect_ratio if aspect_ratio in VALID_ASPECT_RATIOS else "auto"
@@ -660,10 +766,18 @@ def retry_image_studio_job(job_id: str) -> dict[str, Any]:
     job = get_image_studio_job(job_id)
     if job["status"] == "generating":
         raise ValueError("该生图任务正在运行中，无需重试。")
+    root = image_studio_job_dir(job_id).resolve()
     items = list(job.get("items") or [])
     for it in items:
-        if it.get("status") != "done":
+        rel = str(it.get("output_rel") or "").strip()
+        file_ok = False
+        if rel:
+            p = (root / rel).resolve()
+            file_ok = root in p.parents and p.is_file() and p.stat().st_size >= 1024
+        if it.get("status") != "done" or not file_ok:
             it["status"] = "pending"
+            it["output_rel"] = ""
+            it["completed_at"] = ""
             it["error"] = ""
     return update_image_studio_job(
         job_id,
@@ -700,6 +814,7 @@ def regenerate_image_studio_item(
             old_p.unlink(missing_ok=True)
     target["status"] = "pending"
     target["output_rel"] = ""
+    target["completed_at"] = ""
     target["error"] = ""
     return update_image_studio_job(
         job_id,
@@ -792,6 +907,75 @@ def _path_to_file_uri(p: Path) -> str:
     return f"file:///{encoded.lstrip('/')}"
 
 
+def repair_existing_image_studio_jobs() -> int:
+    """启动时幂等校准历史生图记录：修正 JPEG-in-.png 扩展名错位、回填真实 2K 像素尺寸与单图 completed_at 缓存戳。"""
+    init_image_studio_db()
+    jobs = list_image_studio_jobs(limit=200)
+    repaired = 0
+    for job in jobs:
+        if job.get("status") == "generating":
+            continue
+        jid = str(job["job_id"])
+        root = image_studio_job_dir(jid).resolve()
+        if not root.exists():
+            continue
+        out_dir = root / "outputs"
+        items = list(job.get("items") or [])
+        changed = False
+        for it in items:
+            iid = str(it.get("item_id") or "")
+            rel = str(it.get("output_rel") or "").strip()
+            candidate: Path | None = None
+            if rel:
+                p = (root / rel).resolve()
+                if root in p.parents and p.is_file() and p.stat().st_size >= 1024:
+                    candidate = p
+            if candidate is None and it.get("status") == "done" and out_dir.exists() and iid:
+                for ext in (".jpg", ".png", ".webp", ".jpeg"):
+                    p = (out_dir / f"{iid}{ext}").resolve()
+                    if p.is_file() and p.stat().st_size >= 1024:
+                        candidate = p
+                        break
+            if it.get("status") == "done" and candidate is not None:
+                try:
+                    norm_p, real_w, real_h = _normalize_saved_image_extension(candidate)
+                    new_rel = norm_p.relative_to(root).as_posix()
+                    stamp = str(it.get("completed_at") or "") or str(int(norm_p.stat().st_mtime))
+                    if (
+                        it.get("output_rel") != new_rel
+                        or it.get("width") != real_w
+                        or it.get("height") != real_h
+                        or it.get("completed_at") != stamp
+                    ):
+                        it["output_rel"] = new_rel
+                        it["width"] = real_w
+                        it["height"] = real_h
+                        it["completed_at"] = stamp
+                        changed = True
+                except Exception:
+                    pass
+            elif it.get("status") != "done" and (it.get("output_rel") or it.get("completed_at")):
+                it["output_rel"] = ""
+                it["completed_at"] = ""
+                changed = True
+        if changed:
+            update_image_studio_job(jid, items=items)
+            repaired += 1
+    return repaired
+
+
+def _find_existing_item_output(outputs_dir: Path, item_id: str, output_rel: str, root: Path) -> Path | None:
+    if output_rel:
+        p = (root / output_rel).resolve()
+        if root in p.parents and p.is_file() and p.stat().st_size >= 1024:
+            return p
+    for ext in (".jpg", ".png", ".webp", ".jpeg"):
+        p = (outputs_dir / f"{item_id}{ext}").resolve()
+        if p.is_file() and p.stat().st_size >= 1024:
+            return p
+    return None
+
+
 def _sync_progress_file_into_db(job_id: str, progress_path: Path, root: Path) -> dict[str, Any] | None:
     if not progress_path.exists():
         return None
@@ -803,7 +987,8 @@ def _sync_progress_file_into_db(job_id: str, progress_path: Path, root: Path) ->
         return None
 
     job = get_image_studio_job(job_id)
-    items = list(job.get("items") or [])
+    prev_items_json = json.dumps(job.get("items") or [], ensure_ascii=False, sort_keys=True)
+    items = [dict(x) for x in (job.get("items") or []) if isinstance(x, dict)]
     res_map = raw.get("results") if isinstance(raw.get("results"), dict) else {}
     for it in items:
         iid = str(it.get("item_id") or "")
@@ -814,35 +999,59 @@ def _sync_progress_file_into_db(job_id: str, progress_path: Path, root: Path) ->
         if st:
             it["status"] = st
         out_p = str(info.get("output_path") or "").strip()
-        if out_p:
+        if st == "done" and out_p:
             try:
                 resolved_out = Path(out_p).resolve()
-                rel = resolved_out.relative_to(root.resolve()).as_posix()
-                it["output_rel"] = rel
-                # 读取实际落盘的 =s0 原图真实像素尺寸（而非前端网格 512px 缩略图尺寸）
-                if resolved_out.is_file():
+                if not resolved_out.is_file():
+                    existing_alt = _find_existing_item_output(root / "outputs", iid, str(it.get("output_rel") or ""), root.resolve())
+                    if existing_alt is not None:
+                        resolved_out = existing_alt
+                if resolved_out.is_file() and resolved_out.stat().st_size >= 1024:
                     try:
-                        with Image.open(resolved_out) as im_out:
-                            it["width"], it["height"] = im_out.size
+                        resolved_out, real_w, real_h = _normalize_saved_image_extension(resolved_out)
+                        if real_w and real_h:
+                            it["width"], it["height"] = real_w, real_h
                     except Exception:
                         pass
+                    rel = resolved_out.relative_to(root.resolve()).as_posix()
+                    it["output_rel"] = rel
+                    if not it.get("completed_at"):
+                        it["completed_at"] = str(int(resolved_out.stat().st_mtime))
+                else:
+                    # 文件不存在或为空，绝不允许虚假标记为 done 导致前端出现裂图
+                    it["status"] = "pending"
+                    it["output_rel"] = ""
+                    it["completed_at"] = ""
             except ValueError:
-                pass
+                it["output_rel"] = ""
+                it["completed_at"] = ""
+        elif st != "done":
+            it["output_rel"] = ""
+            it["completed_at"] = ""
         if not it.get("width") and info.get("width"):
             it["width"] = int(info["width"])
         if not it.get("height") and info.get("height"):
             it["height"] = int(info["height"])
         it["error"] = str(info.get("error") or "")
 
-    upd_fields: dict[str, Any] = {
-        "items": items,
-        "progress_text": str(raw.get("message") or job.get("progress_text") or ""),
-    }
+    next_progress_text = str(raw.get("message") or job.get("progress_text") or "")
     proj_url = str(raw.get("project_url") or "").strip()
-    if proj_url:
-        upd_fields["flow_project_url"] = proj_url
-        set_remake_meta(_META_FLOW_PROJECT_URL, proj_url)
-    update_image_studio_job(job_id, **upd_fields)
+    next_items_json = json.dumps(items, ensure_ascii=False, sort_keys=True)
+
+    # 仅当子项状态、进度文案或该任务专属 project_url 真实变化时才写库，彻底消灭每 2 秒无意义刷新 updated_at 引发的前端重下风暴
+    has_diff = (
+        next_items_json != prev_items_json
+        or next_progress_text != str(job.get("progress_text") or "")
+        or (bool(proj_url) and proj_url != str(job.get("flow_project_url") or ""))
+    )
+    if has_diff:
+        upd_fields: dict[str, Any] = {
+            "items": items,
+            "progress_text": next_progress_text,
+        }
+        if proj_url:
+            upd_fields["flow_project_url"] = proj_url
+        update_image_studio_job(job_id, **upd_fields)
     return raw
 
 
@@ -868,7 +1077,7 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
 
     job = get_image_studio_job(job_id)
     root = ensure_image_studio_job_dirs(job_id).resolve()
-    flow_ref = root / "input" / "product_flow.jpg"
+    flow_ref = root / "input" / _flow_ref_filename(job_id)
     if not flow_ref.exists():
         orig = root / str(job.get("source_image_rel") or "input/product.png")
         _prepare_flow_upload_jpeg(orig, flow_ref)
@@ -878,11 +1087,13 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
     outputs_dir = root / "outputs"
     outputs_dir.mkdir(parents=True, exist_ok=True)
 
-    saved_proj = get_remake_meta(_META_FLOW_PROJECT_URL, "") or config.FLOW_IMAGE_PROJECT_URL
+    # 严格按单任务隔离 Google Flow 项目：仅复用本任务已绑定的 flow_project_url（或管理员显式指定的环境变量），绝不跨不同产品任务串用同一项目
+    saved_proj = str(job.get("flow_project_url") or "").strip() or config.FLOW_IMAGE_PROJECT_URL
     spec_items: list[dict[str, Any]] = []
     for it in job.get("items") or []:
         iid = str(it.get("item_id") or "")
-        out_abs = (outputs_dir / f"{iid}.png").resolve()
+        existing_out = _find_existing_item_output(outputs_dir, iid, str(it.get("output_rel") or ""), root)
+        out_abs = existing_out if existing_out is not None else (outputs_dir / f"{iid}.jpg").resolve()
         spec_items.append(
             {
                 "item_id": iid,
@@ -894,7 +1105,7 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
                 "prompt": it.get("prompt", ""),
                 "output_abs": out_abs.as_posix(),
                 "output_rel": it.get("output_rel", ""),
-                "skip_existing": it.get("status") == "done" and out_abs.exists(),
+                "skip_existing": it.get("status") == "done" and existing_out is not None,
             }
         )
 
@@ -1051,6 +1262,10 @@ class ImageStudioWorkerManager:
             if self._lock_fh is None:
                 return
         recover_interrupted_image_studio_jobs()
+        try:
+            repair_existing_image_studio_jobs()
+        except Exception:
+            pass
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._loop,
@@ -1069,25 +1284,38 @@ class ImageStudioWorkerManager:
         self._lock_fh = None
 
     def trigger(self) -> None:
+        if self._lock_fh is not None and not self._stop_event.is_set():
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._loop,
+                    name="image-studio-flow-worker",
+                    daemon=True,
+                )
+                self._thread.start()
         self._wake.set()
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
-            job = claim_next_image_studio_job()
-            if job is not None:
-                try:
-                    run_image_studio_job(job["job_id"])
-                except Exception as exc:
+            try:
+                job = claim_next_image_studio_job()
+                if job is not None:
                     try:
-                        update_image_studio_job(
-                            job["job_id"],
-                            status="failed",
-                            progress_text="产品生图执行异常",
-                            error_text=str(exc)[:500],
-                        )
-                    except Exception:
-                        pass
-                continue
+                        run_image_studio_job(job["job_id"])
+                    except Exception as exc:
+                        try:
+                            update_image_studio_job(
+                                job["job_id"],
+                                status="failed",
+                                progress_text="产品生图执行异常",
+                                error_text=str(exc)[:500],
+                            )
+                        except FileNotFoundError:
+                            pass
+                        except Exception:
+                            pass
+                    continue
+            except Exception:
+                time.sleep(1.0)
             self._wake.wait(timeout=self.poll_interval_sec)
             self._wake.clear()
 

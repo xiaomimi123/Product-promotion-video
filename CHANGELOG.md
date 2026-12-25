@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-25（前端 v1.20.0 · 全项目深度体检升级：产品生图项目隔离/提示词精修/零闪烁分页 + 产品库尺寸快填 + 后台线程自愈与历史切片归档）
+- **产品生图工坊专项加固（`drama_studio/image_studio.py`、`drama_studio/config.py`、`scripts/ego_flow_image_runner.mjs`、`drama_studio/web/static/remake.{html,css,js}`）**：
+  - **单任务独立 Flow 项目与防串图**：移除跨任务共用的全局 Flow 项目 URL 默认值，每条新任务在 Google Flow 自动新建独立项目并以 `ref_<job_id>.jpg` 唯一命名参考图（仅单任务内重试/单张改词重抽复用本任务项目 URL），根绝多同事上传不同商品时的同名参考图串图隐患。
+  - **英文尺寸自动翻译 + 反原图标尺/底字残留**：新增 `format_size_spec_for_language()` 将英文模式下的中文尺寸词（如 `直径5.5cm`）自动转为标准英文（`Diameter 5.5cm`），全局锁模指令与 SKU 图升级为仅保留 3D 物理产品本体、彻底剥离原参考图自带的尺寸标尺与底部文字。
+  - **真实格式后缀落盘 + 零闪烁增量刷新 + 分页筛选**：下载后按魔数与 `PIL` 真实编码校准 `.jpg` / `.png` / `.webp` 后缀并启动自动修复历史记录；`_sync_progress_file_into_db()` 仅在状态真实变化时写库并记录单图 `completed_at`，前端改为 `job_id + item_id` 双层增量 DOM 更新，彻底消除每 4 秒全量重下 2K 大图与闪屏；补齐员工筛选、搜索、分页与排队取消。
+- **产品库与新建页极速补尺寸（`drama_studio/web/static/remake.{html,css,js}`）**：
+  - 产品库顶部新增「⚠️ 待补尺寸 (N)」一键筛选芯片，未填尺寸卡片直接在卡片内渲染单行快填框（回车即存）；新建复刻与产品生图选中缺尺寸旧产品时支持就地填写并自动同步回写共享产品库。
+- **后台线程防崩自愈、日志降噪与磁盘无损归档（`drama_studio/remake_worker.py`、`drama_studio/remake_store.py`、`drama_studio/remake_autofix.py`、`drama_studio/web/app.py`、`drama_studio/cli.py`）**：
+  - 修复员工删单与后台派单并发时的 `FileNotFoundError` 撞死 `remake-prep-agent-worker` 线程隐患：三大后台循环全量补齐顶层异常护栏、`FileNotFoundError` 静默收尾与 `trigger()` 线程自愈重拉起；`count_active_workbench_tasks()` 纳入活跃生图任务保护热重启。
+  - 启动时挂载 Windows Proactor `WinError 10054/10053` 静默异常过滤器，消除视频流拖动断连堆栈刷屏。
+  - 新增 `cleanup_old_remake_intermediates()`、`cleanup_expired_sessions()`、CLI `remake-cleanup`、管理员接口 `POST /api/remake/maintenance/cleanup` 及每日自动维护：对已完成超 7 天且无未结反馈的任务无损清理 `source_shots/`、`generated_shots/` 与单帧抽帧，100% 保留最终双母版成片、原片与质检拼图。
+
+## 2026-12-25（前端 v1.19.1 · 修复产品生图未出图卡片误显裂图/虚假已完成及多张连出稳定性）
+- **修复批量生图进度同步误写 `output_rel` 导致裂图（`scripts/ego_flow_image_runner.mjs`、`drama_studio/image_studio.py`、`drama_studio/web/static/remake.js`）**：
+  - `ego_flow_image_runner.mjs` 修正初始化逻辑：未跳过的 `pending` 子项 `output_path` 置空，避免被后端误写为已完成；多张连出时增强切张前残留提示词清空与「上传的内容」按文件名精准复用。
+  - `image_studio.py` 的 `_sync_progress_file_into_db()` 与 `retry_image_studio_job()` 强校验目标图片文件真实存在且体积 `≥1KB` 才允许记为 `done` 与写入 `output_rel`，彻底杜绝虚假完成与裂图；前端仅对 `status === "done"` 卡片展示图片与下载按钮。
+
 ## 2026-12-25（前端 v1.19.0 · 上线「产品生图工坊」：Ego Lite × Google Flow Nano Banana 3 电商套图自动化）
 - **新增电商产品套图生成系统（`drama_studio/image_studio.py`、`scripts/ego_flow_image_runner.mjs`、`drama_studio/web/app.py`、`drama_studio/config.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
   - **5 大电商套图智能规划**：支持基于产品库已有商品或上传产品图，按需勾选并生成「电商主图」「产品介绍 / 卖点图」「产品尺寸详情图」「适用场景实拍（2 张）」「SKU 规格变体图（按规格批量生成）」，支持英文（默认，适配 TikTok Shop / Amazon）、简体中文与纯无字底图 3 种文案模式，及智能/自定义画幅与 2K/1K 清晰度。

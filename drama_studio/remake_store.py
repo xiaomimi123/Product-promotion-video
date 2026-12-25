@@ -589,6 +589,16 @@ def delete_session(token: str) -> None:
         conn.commit()
 
 
+def cleanup_expired_sessions() -> int:
+    """定期清理已过期的登录会话记录，保持 remake_sessions 表轻量。"""
+    init_remake_db()
+    now_iso = utc_now_iso()
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM remake_sessions WHERE expires_at <= ?", (now_iso,))
+        conn.commit()
+        return cur.rowcount
+
+
 def list_users() -> list[dict[str, Any]]:
     """列出全部员工账号及各自提交任务数（供管理员管理面板使用）。"""
     init_remake_db()
@@ -1645,6 +1655,106 @@ def delete_remake_job(job_id: str) -> None:
         conn.execute("DELETE FROM remake_jobs WHERE job_id = ?", (job_id,))
         conn.commit()
     shutil.rmtree(remake_job_dir(job_id), ignore_errors=True)
+
+
+def cleanup_old_remake_intermediates(
+    retention_days: int = 7,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """无损归档清理历史已完成任务的中间渲染切片（source_shots / generated_shots / 单镜抽帧）：
+    - 仅处理 status='done'、完成时间早于 retention_days 天，且无排查中/待系统修复反馈工单的任务；
+    - 100% 永久保留 output/ 双母版成片、input/ 原片与产品图、assets/、plan.json 与 contact_sheet.jpg 质检拼图。
+    """
+    if int(retention_days) < 1:
+        raise ValueError("保留天数 retention_days 至少为 1 天。")
+    init_remake_db()
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=int(retention_days))
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT job_id, updated_at, created_at, output_clean_rel, output_subtitled_rel
+            FROM remake_jobs j
+            WHERE j.status = 'done'
+              AND NOT EXISTS (
+                  SELECT 1 FROM remake_feedbacks fb
+                  WHERE fb.job_id = j.job_id
+                    AND (fb.status IN ('queued_qa', 'investigating') OR (fb.needs_code_fix = 1 AND fb.is_fixed = 0))
+              )
+            """
+        ).fetchall()
+
+    jobs_matched = 0
+    files_removed = 0
+    bytes_freed = 0
+    cleaned_job_ids: list[str] = []
+
+    for r in rows:
+        ts_raw = str(r["updated_at"] or r["created_at"] or "").strip()
+        if not ts_raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(ts_raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if dt >= cutoff_dt:
+            continue
+
+        jid = str(r["job_id"])
+        root = remake_job_dir(jid)
+        if not root.exists():
+            continue
+        # 安全保护：确认至少存在 1 条最终成片文件才清理中间过程片
+        clean_rel = str(r["output_clean_rel"] or "").strip()
+        sub_rel = str(r["output_subtitled_rel"] or "").strip()
+        has_final = (bool(clean_rel) and (root / clean_rel).is_file()) or (bool(sub_rel) and (root / sub_rel).is_file())
+        if not has_final:
+            continue
+
+        job_bytes = 0
+        job_files = 0
+        for sub_name in ("source_shots", "generated_shots"):
+            sub_dir = root / sub_name
+            if not sub_dir.is_dir():
+                continue
+            for fp in list(sub_dir.iterdir()):
+                if fp.is_file():
+                    job_bytes += fp.stat().st_size
+                    job_files += 1
+                    if not dry_run:
+                        fp.unlink(missing_ok=True)
+            if not dry_run:
+                try:
+                    sub_dir.rmdir()
+                except OSError:
+                    pass
+
+        frames_dir = root / "frames"
+        if frames_dir.is_dir():
+            for fp in list(frames_dir.glob("S*.jpg")):
+                if fp.is_file():
+                    job_bytes += fp.stat().st_size
+                    job_files += 1
+                    if not dry_run:
+                        fp.unlink(missing_ok=True)
+
+        if job_files > 0:
+            jobs_matched += 1
+            files_removed += job_files
+            bytes_freed += job_bytes
+            cleaned_job_ids.append(jid)
+
+    return {
+        "retention_days": int(retention_days),
+        "dry_run": bool(dry_run),
+        "jobs_cleaned": jobs_matched,
+        "files_removed": files_removed,
+        "bytes_freed": bytes_freed,
+        "mb_freed": round(bytes_freed / (1024 * 1024), 2),
+        "sample_job_ids": cleaned_job_ids[:20],
+    }
 
 
 def _estimate_job_remaining_gpu_sec(job: dict[str, Any]) -> float:

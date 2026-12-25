@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
-  <link rel="stylesheet" href="/static/remake.css?v=1.19.0" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.20.0" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -66,7 +66,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.19.0</span>
+        <span id="authVersionLabel">版本 v1.20.0</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -213,7 +213,7 @@
             <line x1="12" y1="16" x2="12" y2="12"></line>
             <line x1="12" y1="8" x2="12.01" y2="8"></line>
           </svg>
-          <span id="frontendVersionText">版本 v1.19.0</span>
+          <span id="frontendVersionText">版本 v1.20.0</span>
           <span id="versionUpdateTag" class="version-pill">更新日志</span>
         </button>
       </div>
@@ -299,7 +299,17 @@
             <div id="createProductGrid" class="create-prod-grid"></div>
             <div id="createProductSizeBar" class="product-size-bar hidden">
               <span id="createProductSizeText"></span>
-              <button type="button" id="btnEditSelectedProdSize" class="link-btn hidden">去补充尺寸 →</button>
+              <div id="quickSelectedProdSizeRow" class="quick-prod-size-inline hidden">
+                <input
+                  id="inpQuickSelectedProdSize"
+                  class="text-input quick-size-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="直接补真实尺寸（填一次同步存回产品库）：如 直径约5.5cm"
+                />
+                <button type="button" id="btnSaveQuickSelectedProdSize" class="btn-secondary btn-xs">保存尺寸</button>
+              </div>
+              <button type="button" id="btnEditSelectedProdSize" class="link-btn hidden">完整编辑 →</button>
             </div>
             <div id="tempProductSpecBox" class="temp-prod-spec-box hidden">
               <div class="temp-prod-spec-hint">
@@ -621,12 +631,28 @@
 
         <div class="img-jobs-section">
           <div class="done-toolbar">
-            <div class="section-title">生图记录与套图画廊 <span id="imgStudioCountTag" class="soft-count">0</span></div>
+            <div class="done-toolbar-left">
+              <div class="section-title">生图记录与套图画廊 <span id="imgStudioCountTag" class="soft-count">0</span></div>
+              <div id="imgStudioScopeControl" class="seg-control hidden">
+                <button type="button" class="seg-btn img-seg-btn active" data-img-scope="all">全部员工</button>
+                <button type="button" class="seg-btn img-seg-btn" data-img-scope="mine">只看我的</button>
+              </div>
+              <input id="inpSearchImgStudio" class="search-input" type="search" placeholder="搜索产品名或提交人..." />
+            </div>
+            <div class="toolbar-right">
+              <span id="imgStudioRangeInfo" class="done-range-info"></span>
+              <select id="selImgStudioPageSize" class="filter-select done-pagesize-select" aria-label="每页显示套图批数">
+                <option value="6">每页 6 批</option>
+                <option value="12">每页 12 批</option>
+                <option value="24">每页 24 批</option>
+              </select>
+            </div>
           </div>
           <div id="imgStudioJobList" class="img-job-list"></div>
           <div id="imgStudioEmpty" class="empty-card hidden">
             暂无产品套图任务。在上方选择一款产品并点击「开始生成产品套图」，Ego Lite 将自动通过 Google Flow 生成全套电商高清图。
           </div>
+          <div id="imgStudioPagination" class="done-pagination hidden" aria-label="生图工坊分页"></div>
         </div>
       </section>
 
@@ -1103,7 +1129,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.19.0</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.20.0</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -1113,6 +1139,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/remake.js?v=1.19.0"></script>
+  <script src="/static/remake.js?v=1.20.0"></script>
 </body>
 </html>

@@ -6,6 +6,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -64,6 +65,8 @@ from drama_studio.remake_store import (
     FEEDBACK_CATEGORY_LABELS,
     RemakePlan,
     authenticate_user,
+    cleanup_expired_sessions,
+    cleanup_old_remake_intermediates,
     clear_product_sfx,
     count_users,
     create_product,
@@ -169,12 +172,41 @@ def _load_frontend_version() -> dict[str, Any]:
         pass
     return {"version": "0.0.0", "updated_at": "", "releases": []}
 
+def _install_windows_asyncio_exception_filter() -> None:
+    """静默过滤 Windows ProactorEventLoop 在浏览器拖动视频进度条或切页关闭连接时抛出的无害 WinError 10054/10053 堆栈噪音。"""
+    if sys.platform != "win32":
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    orig_handler = loop.get_exception_handler()
+
+    def _handler(lp: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        exc = context.get("exception")
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+            winerr = getattr(exc, "winerror", None)
+            if winerr in (10053, 10054) or "_ProactorBasePipeTransport" in str(context.get("handle") or ""):
+                return
+        if orig_handler is not None:
+            orig_handler(lp, context)
+        else:
+            lp.default_exception_handler(context)
+
+    loop.set_exception_handler(_handler)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    _install_windows_asyncio_exception_filter()
     ensure_base_dirs()
     ensure_builtin_audio_library()
     init_remake_db()
     init_image_studio_db()
+    try:
+        cleanup_expired_sessions()
+    except Exception:
+        pass
     worker_manager.start()
     image_studio_worker.start()
     try:
@@ -1135,6 +1167,29 @@ def api_remake_autofix_run(
             return {"started": False, "message": "当前没有待系统修复的问题反馈，无需启动自动修复。"}
         return {"started": True, "run": res}
     except RemakeAgentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class MaintenanceCleanupReq(BaseModel):
+    retention_days: int = 7
+    dry_run: bool = False
+
+
+@app.post("/api/remake/maintenance/cleanup")
+def api_remake_maintenance_cleanup(
+    req: MaintenanceCleanupReq,
+    _admin: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    """管理员执行历史已完成任务的中间切片无损归档清理（保留双母版成片、原片与质检拼图）。"""
+    try:
+        expired_sessions = 0 if req.dry_run else cleanup_expired_sessions()
+        res = cleanup_old_remake_intermediates(
+            retention_days=max(1, int(req.retention_days)),
+            dry_run=req.dry_run,
+        )
+        res["expired_sessions_removed"] = expired_sessions
+        return res
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
