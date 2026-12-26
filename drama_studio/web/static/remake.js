@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "1.21.0";
+const FRONTEND_VERSION = "1.22.0";
 
 function loadSavedDonePageSize() {
   try {
@@ -79,6 +79,8 @@ const state = {
   imgStudioStatus: null,
   imgStudioFile: null,
   imgStudioFileUrl: "",
+  imgStudioExtraFiles: [],
+  imgStudioExtraUrls: [],
   imgStudioCats: new Set(["main", "intro", "dimensions", "scenarios", "sku"]),
   imgStudioScope: "all", // all | mine
   imgStudioOwnerFilter: "",
@@ -201,6 +203,7 @@ function clearWorkspaceMedia() {
   state.feedbackFilterFixState = "";
   state.imgStudioJobs = [];
   state.imgStudioSubtab = "create";
+  clearImgStudioExtraFiles();
   state.imgStudioScope = "all";
   state.imgStudioOwnerFilter = "";
   state.imgStudioStatusFilter = "";
@@ -1617,6 +1620,49 @@ function renderImageStudioStatusBadge() {
   }
 }
 
+function clearImgStudioExtraFiles() {
+  for (const u of state.imgStudioExtraUrls || []) {
+    try {
+      URL.revokeObjectURL(u);
+    } catch {
+      // ignore
+    }
+  }
+  state.imgStudioExtraFiles = [];
+  state.imgStudioExtraUrls = [];
+  if ($("inpImgStudioExtraFiles")) $("inpImgStudioExtraFiles").value = "";
+  renderImgStudioExtraThumbs();
+}
+
+function renderImgStudioExtraThumbs() {
+  const wrap = $("imgStudioExtraThumbs");
+  if (!wrap) return;
+  const files = state.imgStudioExtraFiles || [];
+  const urls = state.imgStudioExtraUrls || [];
+  if (!files.length) {
+    wrap.innerHTML = "";
+    return;
+  }
+  wrap.innerHTML = files
+    .map(
+      (f, idx) => `
+      <div class="img-extra-thumb-item" title="${escapeHtml(f.name)}">
+        <img src="${escapeHtml(urls[idx] || "")}" alt="补充角度图" />
+        <button type="button" class="img-extra-thumb-del" data-extra-idx="${idx}" title="移除该图">×</button>
+      </div>
+    `
+    )
+    .join("");
+}
+
+function syncImgStudioCatUI() {
+  document.querySelectorAll("#imgStudioCatChips .fb-tag-btn[data-img-cat]").forEach((btn) => {
+    const cat = btn.dataset.imgCat || "";
+    btn.classList.toggle("active", state.imgStudioCats.has(cat));
+  });
+  $("imgStudioMultiviewBox")?.classList.toggle("hidden", !state.imgStudioCats.has("multiview"));
+}
+
 function switchImgStudioSubtab(subtab) {
   state.imgStudioSubtab = subtab === "gallery" ? "gallery" : "create";
   syncImgStudioSubtabUI();
@@ -1772,7 +1818,9 @@ function buildImgStudioItemViewModel(j, it) {
   const dlUrl = isDone
     ? `/image-studio-files/${j.job_id}/${it.output_rel}?download=1&name=${encodeURIComponent(dlName)}`
     : "";
-  const canRegen = j.status !== "generating";
+  const isSliced = Boolean(it.is_sliced || it.category === "multiview_slice");
+  const canRegen = j.status !== "generating" && !isSliced;
+  const canSplitMv = isDone && it.category === "multiview";
   const sig = JSON.stringify([
     it.status,
     it.output_rel || "",
@@ -1784,6 +1832,7 @@ function buildImgStudioItemViewModel(j, it) {
     it.aspect_ratio || "",
     it.resolution || j.resolution || "2K",
     canRegen,
+    canSplitMv,
   ]);
 
   let stageHtml = "";
@@ -1807,6 +1856,7 @@ function buildImgStudioItemViewModel(j, it) {
       <div class="img-item-sub">${it.width && it.height ? `${it.width}×${it.height} · ` : ""}${escapeHtml(it.resolution || j.resolution || "2K")}</div>
       <div class="img-item-actions">
         ${dlUrl ? `<a class="text-action" href="${escapeHtml(dlUrl)}">下载</a>` : ""}
+        ${canSplitMv ? `<button type="button" class="text-action btn-img-split-mv" style="color:#1d4ed8;font-weight:600;" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}" title="本地0.1秒无损切出正/左/背/右4张独立单视角白底图">切分4视角</button>` : ""}
         ${isDone && imgUrl ? `<button type="button" class="text-action btn-img-save-lib" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}">存产品库</button>` : ""}
         ${canRegen ? `<button type="button" class="text-action btn-img-regen" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}">改词重抽</button>` : ""}
       </div>
@@ -3954,10 +4004,49 @@ function bindEvents() {
         return;
       }
       state.imgStudioCats.delete(cat);
-      btn.classList.remove("active");
     } else {
       state.imgStudioCats.add(cat);
-      btn.classList.add("active");
+    }
+    syncImgStudioCatUI();
+  });
+  $("btnImgPresetOnlyMv")?.addEventListener("click", () => {
+    state.imgStudioCats = new Set(["multiview"]);
+    syncImgStudioCatUI();
+  });
+  $("btnImgPresetStd")?.addEventListener("click", () => {
+    state.imgStudioCats = new Set(["main", "intro", "dimensions", "scenarios", "sku"]);
+    syncImgStudioCatUI();
+  });
+  $("btnPickImgStudioExtra")?.addEventListener("click", () => $("inpImgStudioExtraFiles")?.click());
+  $("inpImgStudioExtraFiles")?.addEventListener("change", (e) => {
+    const picked = Array.from(e.target.files || []).filter((f) => f && f.type.startsWith("image/"));
+    e.target.value = "";
+    if (!picked.length) return;
+    for (const f of picked) {
+      if (state.imgStudioExtraFiles.length >= 2) {
+        showToast("最多补传 2 张侧面/背面参考图");
+        break;
+      }
+      state.imgStudioExtraFiles.push(f);
+      state.imgStudioExtraUrls.push(URL.createObjectURL(f));
+    }
+    renderImgStudioExtraThumbs();
+  });
+  $("imgStudioExtraThumbs")?.addEventListener("click", (e) => {
+    const delBtn = e.target.closest(".img-extra-thumb-del[data-extra-idx]");
+    if (!delBtn) return;
+    const idx = Number(delBtn.dataset.extraIdx);
+    if (Number.isFinite(idx) && idx >= 0 && idx < state.imgStudioExtraFiles.length) {
+      const [removedUrl] = state.imgStudioExtraUrls.splice(idx, 1);
+      state.imgStudioExtraFiles.splice(idx, 1);
+      if (removedUrl) {
+        try {
+          URL.revokeObjectURL(removedUrl);
+        } catch {
+          // ignore
+        }
+      }
+      renderImgStudioExtraThumbs();
     }
   });
   $("imgStudioForm")?.addEventListener("submit", async (e) => {
@@ -3983,6 +4072,13 @@ function bindEvents() {
     fd.append("target_language", $("selImgStudioLang")?.value || "en");
     fd.append("aspect_ratio", $("selImgStudioAspect")?.value || "auto");
     fd.append("resolution", $("selImgStudioRes")?.value || "2K");
+    if (state.imgStudioCats.has("multiview")) {
+      fd.append("multiview_style", $("selImgStudioMvStyle")?.value || "ortho_4");
+      fd.append("back_detail_notes", $("inpImgStudioBackNotes")?.value.trim() || "");
+      for (const exf of state.imgStudioExtraFiles.slice(0, 2)) {
+        fd.append("extra_images", exf);
+      }
+    }
 
     const btn = $("btnSubmitImgStudio");
     btn.disabled = true;
@@ -4160,6 +4256,26 @@ function bindEvents() {
         await loadImageStudioJobs();
       } catch (err) {
         showToast(err.message);
+      }
+      return;
+    }
+    const splitBtn = e.target.closest(".btn-img-split-mv");
+    if (splitBtn && !splitBtn.disabled) {
+      splitBtn.disabled = true;
+      const origTxt = splitBtn.textContent;
+      splitBtn.textContent = "切分中...";
+      try {
+        await fetchJson(
+          `/api/image-studio/jobs/${encodeURIComponent(splitBtn.dataset.jid)}/items/${encodeURIComponent(splitBtn.dataset.iid)}/split-views`,
+          { method: "POST" }
+        );
+        showToast("已无损切分为 4 张独立单视角高清白底图（支持单独下载或存入产品库）！");
+        await loadImageStudioJobs();
+      } catch (err) {
+        showToast(`切分失败：${err.message}`);
+      } finally {
+        splitBtn.disabled = false;
+        splitBtn.textContent = origTxt;
       }
       return;
     }

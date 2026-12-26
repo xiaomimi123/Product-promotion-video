@@ -4453,6 +4453,138 @@ def test_image_studio_prompt_localization_and_jpeg_extension_repair(monkeypatch,
     assert not misnamed_png.exists()
 
 
+def test_optional_multiview_turnaround_extra_refs_and_quadrant_split(monkeypatch, tmp_path):
+    """验证选配 3D 多角度四视图默认不开启、勾选后支持侧/背面多参考图按子项路由及一键无损切分 4 张单视角图。"""
+    from drama_studio import config as ds_config
+    from drama_studio import image_studio
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "projects" / "remake_jobs")
+    monkeypatch.setattr(ds_config, "IMAGE_STUDIO_DIR", tmp_path / "projects" / "image_studio_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(image_studio, "resolve_ego_browser_bin", lambda: "ego-browser.exe")
+
+    # 1. 默认不传 categories 时不包含 multiview（确保常规产品不被强塞四视图）
+    default_plan = image_studio.build_ecommerce_image_plan(product_name="常规水杯")
+    assert all(it["category"] != "multiview" for it in default_plan)
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    orig_img_start = image_studio.image_studio_worker.start
+    orig_img_trigger = image_studio.image_studio_worker.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.start = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.trigger = lambda: None  # type: ignore[method-assign]
+
+    front_png = tmp_path / "front.png"
+    back_png = tmp_path / "back.png"
+    Image.new("RGB", (600, 600), (220, 60, 60)).save(front_png)
+    Image.new("RGB", (600, 600), (240, 200, 40)).save(back_png)
+
+    try:
+        with TestClient(app) as client:
+            _register_and_login(client, "mv_user", "pass1234", "手办设计师")
+            with front_png.open("rb") as f_front, back_png.open("rb") as f_back:
+                resp = client.post(
+                    "/api/image-studio/jobs",
+                    data={
+                        "product_name": "金色光环手办",
+                        "categories": "main,multiview",
+                        "multiview_style": "ortho_4",
+                        "back_detail_notes": "背面为纯金色圆盘光环，白袍无图案",
+                    },
+                    files=[
+                        ("product_image", ("front.png", f_front, "image/png")),
+                        ("extra_images", ("back.png", f_back, "image/png")),
+                    ],
+                )
+            assert resp.status_code == 200, resp.text
+            job = resp.json()
+            jid = job["job_id"]
+            assert job["multiview_style"] == "ortho_4"
+            assert "纯金色圆盘光环" in job["back_detail_notes"]
+            assert len(job["extra_image_rels"]) == 1
+            by_cat = {it["category"]: it for it in job["items"]}
+            assert "2x2 four-view orthographic" in by_cat["multiview"]["prompt"]
+            assert "纯金色圆盘光环" in by_cat["multiview"]["prompt"]
+            assert "Multiple reference photos" in by_cat["multiview"]["prompt"]
+
+            # 2. 模拟运行落盘一张 2048x2048 四色象限四视图，校验 flow_run_spec.json 按项参考图路由
+            captured_spec: dict = {}
+
+            class FakeMvPopen:
+                def __init__(self, cmd, **kwargs):
+                    self.returncode = 0
+                    rdir = image_studio.image_studio_job_dir(jid)
+                    sp_data = json.loads((rdir / "flow_run_spec.json").read_text(encoding="utf-8"))
+                    captured_spec.update(sp_data)
+                    res_map = {}
+                    for it in sp_data["items"]:
+                        out_p = Path(it["output_abs"])
+                        out_p.parent.mkdir(parents=True, exist_ok=True)
+                        canvas = Image.new("RGB", (2048, 2048), (255, 255, 255))
+                        if it["category"] == "multiview":
+                            canvas.paste((220, 40, 40), (0, 0, 1024, 1024))      # 左上：正视（红）
+                            canvas.paste((40, 180, 60), (1024, 0, 2048, 1024))   # 右上：左视（绿）
+                            canvas.paste((40, 90, 220), (0, 1024, 1024, 2048))   # 左下：背视（蓝）
+                            canvas.paste((230, 180, 30), (1024, 1024, 2048, 2048))  # 右下：右视（黄）
+                        canvas.save(out_p, format="JPEG", quality=92)
+                        res_map[it["item_id"]] = {"status": "done", "output_path": out_p.as_posix(), "error": ""}
+                    Path(sp_data["progress_path"]).write_text(
+                        json.dumps({"phase": "done", "message": "ok", "results": res_map}),
+                        encoding="utf-8",
+                    )
+
+                def poll(self):
+                    return 0
+
+                def communicate(self, timeout=15):
+                    return ("", "")
+
+                def kill(self):
+                    pass
+
+            monkeypatch.setattr(image_studio.subprocess, "Popen", FakeMvPopen)
+            image_studio.run_image_studio_job(jid)
+            assert len(captured_spec["reference_images"]) == 2
+            spec_by_cat = {it["category"]: it for it in captured_spec["items"]}
+            assert spec_by_cat["main"]["use_all_refs"] is False
+            assert spec_by_cat["multiview"]["use_all_refs"] is True
+
+            # 3. 一键无损切分 4 张单视角白底图，校验 4 个象限中心像素颜色与分辨率 100% 准确
+            r_split = client.post(f"/api/image-studio/jobs/{jid}/items/multiview_01/split-views")
+            assert r_split.status_code == 200, r_split.text
+            split_job = r_split.json()
+            assert len(split_job["items"]) == 6  # main_01 + multiview_01 + 4 slices
+            slices = [it for it in split_job["items"] if it.get("is_sliced")]
+            assert len(slices) == 4
+            rdir = image_studio.image_studio_job_dir(jid)
+            expected_rgb = [(220, 40, 40), (40, 180, 60), (40, 90, 220), (230, 180, 30)]
+            for sl, want_rgb in zip(slices, expected_rgb):
+                sp_img = rdir / sl["output_rel"]
+                assert sp_img.is_file()
+                with Image.open(sp_img) as im:
+                    assert im.size == (1000, 1000) or (im.width > 950 and im.width == im.height)
+                    px = im.getpixel((im.width // 2, im.height // 2))
+                    assert all(abs(px[c] - want_rgb[c]) < 15 for c in range(3))
+
+            # 4. 重抽四视图母图时应自动清理旧切分子图，避免新旧视角混杂
+            r_regen = client.post(
+                f"/api/image-studio/jobs/{jid}/items/multiview_01/regenerate",
+                json={"prompt": ""},
+            )
+            assert r_regen.status_code == 200
+            assert all(not it.get("is_sliced") for it in r_regen.json()["items"])
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+        image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
+        image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
+
+
 def test_deleted_job_race_during_dispatch_and_intermediate_cleanup(monkeypatch, tmp_path):
     """验证删单竞态不会撞死派单逻辑，以及历史已完成任务中间切片无损归档清理（保留双母版与待修工单）。"""
     from datetime import datetime, timedelta, timezone

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-26（前端 v1.22.0 · 产品生图新增选配「3D多角度四视图」+ 侧/背面参考图补传 + 一键无损切分4单视角）
+- **产品生图工坊新增选配 3D 多角度四视图全链路能力（`drama_studio/image_studio.py`、`scripts/ego_flow_image_runner.mjs`、`drama_studio/web/app.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
+  - **按需选配零打扰**：新增 `multiview`（「3D多角度四视图（选配）」，默认不勾选，常规商品保持原有 5 项；支持点「仅生 3D 四视图」一键单出），勾选时按需展开四视图样式选择（`ortho_4` 正/左/背/右标准正交四视图 vs `iso_4` 含 45° 立体斜视四视图）、侧面/背面结构文字补充说明与最多 2 张侧/背面参考图补传。
+  - **多参考图按子项智能路由**：`ego_flow_image_runner.mjs` 支持按文件名追踪并同时附着多张参考图（`multiview` 挂全量正+侧/背参考图还原真实背面，其余常规主图/SKU 仅挂主正面参考图防正反混淆）。
+  - **一键无损切分 4 张单视角白底图**：新增 `POST /api/image-studio/jobs/{job_id}/items/{item_id}/split-views` 与卡片「切分4视角」按钮，本地将 `2×2` 四视图母图无损裁切居中为 4 张独立纯白底正方形高清图，支持单张下载、整套 ZIP 打包与一键存入产品库。
+
 ## 2026-12-26（前端 v1.21.0 · 产品生图双子页签分栏 + 管理员按员工人员分类筛选 + 2000 批海量跳页分页）
 - **产品生图工坊多人海量排版升级（`drama_studio/web/static/remake.{html,css,js}`、`drama_studio/web/app.py`、`drama_studio/image_studio.py`）**：
   - **内部双子页签分栏**：将「新建产品套图」表单与「套图队列与画廊」拆为独立子页签（新建页顶部同步显示活跃出图快捷入口，提交后自动切入画廊，且 `generating / queued` 活跃或重抽批次自动置顶第 1 页）。

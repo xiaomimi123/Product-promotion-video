@@ -45,6 +45,7 @@ from drama_studio.image_studio import (
     regenerate_image_studio_item,
     retry_image_studio_job,
     save_image_item_to_library,
+    split_multiview_image_item,
 )
 from drama_studio.models import RenderSettings, Shot
 from drama_studio.remake_agent import (
@@ -1278,6 +1279,7 @@ def api_image_studio_list_jobs(
 @app.post("/api/image-studio/jobs")
 async def api_image_studio_create_job(
     product_image: UploadFile | None = File(default=None),
+    extra_images: list[UploadFile] = File(default=[]),
     product_id: str = Form(""),
     product_name: str = Form(""),
     size_spec: str = Form(""),
@@ -1287,9 +1289,12 @@ async def api_image_studio_create_job(
     target_language: str = Form("en"),
     aspect_ratio: str = Form("auto"),
     resolution: str = Form("2K"),
+    multiview_style: str = Form("ortho_4"),
+    back_detail_notes: str = Form(""),
     user: dict[str, Any] = Depends(_require_user),
 ) -> dict[str, Any]:
     tmp_img: Path | None = None
+    tmp_extras: list[Path] = []
     try:
         src_path: Path | None = None
         clean_pid = (product_id or "").strip()
@@ -1310,6 +1315,10 @@ async def api_image_studio_create_job(
         if src_path is None or not src_path.exists():
             raise HTTPException(status_code=400, detail="请从产品库选择一款产品，或上传一张产品参考图。")
 
+        for ex_up in (extra_images or [])[:2]:
+            if ex_up is not None and ex_up.filename:
+                tmp_extras.append(await _save_upload_to_temp(ex_up))
+
         cat_list = [c.strip() for c in (categories or "").split(",") if c.strip()]
         submitter = user.get("display_name") or user.get("username") or "同事"
         created = create_image_studio_job(
@@ -1325,6 +1334,9 @@ async def api_image_studio_create_job(
             target_language=target_language,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
+            multiview_style=multiview_style,
+            back_detail_notes=back_detail_notes,
+            extra_reference_images=tmp_extras,
         )
         image_studio_worker.trigger()
         return created
@@ -1337,6 +1349,8 @@ async def api_image_studio_create_job(
     finally:
         if tmp_img is not None:
             tmp_img.unlink(missing_ok=True)
+        for p in tmp_extras:
+            p.unlink(missing_ok=True)
 
 
 @app.post("/api/image-studio/jobs/{job_id}/retry")
@@ -1374,6 +1388,23 @@ def api_image_studio_regenerate_item(
         )
         image_studio_worker.trigger()
         return updated
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/image-studio/jobs/{job_id}/items/{item_id}/split-views")
+def api_image_studio_split_multiview(
+    job_id: str,
+    item_id: str,
+    user: dict[str, Any] = Depends(_require_user),
+) -> dict[str, Any]:
+    """将已完成生成的 2×2 3D 多角度四视图本地无损切分为 4 张独立正方形白底单视角高清图。"""
+    try:
+        job = get_image_studio_job(job_id)
+        _assert_image_job_access(job, user)
+        return split_multiview_image_item(job_id, item_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
-  <link rel="stylesheet" href="/static/remake.css?v=1.21.0" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.22.0" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -66,7 +66,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.21.0</span>
+        <span id="authVersionLabel">版本 v1.22.0</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -213,7 +213,7 @@
             <line x1="12" y1="16" x2="12" y2="12"></line>
             <line x1="12" y1="8" x2="12.01" y2="8"></line>
           </svg>
-          <span id="frontendVersionText">版本 v1.21.0</span>
+          <span id="frontendVersionText">版本 v1.22.0</span>
           <span id="versionUpdateTag" class="version-pill">更新日志</span>
         </button>
       </div>
@@ -587,13 +587,56 @@
                 </div>
 
                 <div class="modal-field">
-                  <label>4. 选择要生成的电商套图模块（可多选）</label>
+                  <div class="img-cat-label-row">
+                    <label>4. 选择要生成的电商套图模块（可多选，3D 四视图按需勾选）</label>
+                    <div class="img-cat-presets">
+                      <button type="button" id="btnImgPresetOnlyMv" class="link-btn">仅生 3D 四视图</button>
+                      <span class="muted-small">·</span>
+                      <button type="button" id="btnImgPresetStd" class="link-btn">常规 5 项</button>
+                    </div>
+                  </div>
                   <div id="imgStudioCatChips" class="feedback-tag-chips">
                     <button type="button" class="fb-tag-btn active" data-img-cat="main">电商主图</button>
+                    <button type="button" class="fb-tag-btn" data-img-cat="multiview" title="选配：按需生成纯白底正视/左视/背视/右视 2×2 四视图主图">3D多角度四视图（选配）</button>
                     <button type="button" class="fb-tag-btn active" data-img-cat="intro">产品介绍 / 卖点图</button>
                     <button type="button" class="fb-tag-btn active" data-img-cat="dimensions">产品尺寸详情图</button>
                     <button type="button" class="fb-tag-btn active" data-img-cat="scenarios">适用场景实拍（2张）</button>
                     <button type="button" class="fb-tag-btn active" data-img-cat="sku">SKU 规格变体图</button>
+                  </div>
+                </div>
+
+                <!-- 仅在勾选「3D多角度四视图」时按需展开，常规产品默认收起不干扰 -->
+                <div id="imgStudioMultiviewBox" class="img-multiview-box hidden">
+                  <div class="img-multiview-head">
+                    <strong>🧊 3D 多角度四视图专属配置</strong>
+                    <span class="muted-small">出图后还支持一键无损切分为 4 张独立单视角白底图</span>
+                  </div>
+                  <div class="img-two-col">
+                    <div class="modal-field">
+                      <label for="selImgStudioMvStyle">四视图排布样式</label>
+                      <select id="selImgStudioMvStyle" class="text-input">
+                        <option value="ortho_4" selected>标准正交四视图（正视 0° / 左侧视 90° / 背视 180° / 右侧视 270°）</option>
+                        <option value="iso_4">含立体斜视四视图（正视 0° / 45°立体斜视 / 侧视 90° / 背视 180°）</option>
+                      </select>
+                    </div>
+                    <div class="modal-field">
+                      <label for="inpImgStudioBackNotes">侧面 / 背面结构补充说明（选填，防背面瞎猜）</label>
+                      <input
+                        id="inpImgStudioBackNotes"
+                        class="text-input"
+                        type="text"
+                        maxlength="240"
+                        placeholder="如：背面为纯金圆盘无图案，或背面底部有Type-C口"
+                      />
+                    </div>
+                  </div>
+                  <div class="img-extra-ref-row">
+                    <div class="img-extra-ref-left">
+                      <button type="button" id="btnPickImgStudioExtra" class="btn-secondary btn-xs">+ 补传侧面/背面实拍图（选填，最多2张）</button>
+                      <input id="inpImgStudioExtraFiles" type="file" accept="image/*" multiple class="hidden" />
+                      <span class="muted-small">手头若有手机拍的背面/侧面草图可补传，背面细节 100% 真实还原</span>
+                    </div>
+                    <div id="imgStudioExtraThumbs" class="img-extra-thumbs"></div>
                   </div>
                 </div>
 
@@ -1176,7 +1219,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.21.0</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.22.0</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -1186,6 +1229,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/remake.js?v=1.21.0"></script>
+  <script src="/static/remake.js?v=1.22.0"></script>
 </body>
 </html>

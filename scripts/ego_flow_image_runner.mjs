@@ -507,9 +507,8 @@ export async function runFlowImageBatch(specPath, egoCtx) {
   const spec = JSON.parse(await fs.readFile(specPath, "utf8"));
   const progressPath = spec.progress_path;
   const outputDir = spec.output_dir;
-  const refImages = Array.isArray(spec.reference_images) ? spec.reference_images : [];
+  const refImages = Array.isArray(spec.reference_images) ? spec.reference_images.filter(Boolean) : [];
   const primaryRef = refImages[0] || "";
-  const primaryRefName = primaryRef ? path.basename(primaryRef) : "";
   const items = Array.isArray(spec.items) ? spec.items : [];
 
   await fs.mkdir(outputDir, { recursive: true });
@@ -556,7 +555,7 @@ export async function runFlowImageBatch(specPath, egoCtx) {
       throw new Error("未能切换到 Google Flow 的 /image 直接生图模式，请确认页面未改版或已登录。");
     }
 
-    let refUploaded = false;
+    const uploadedFiles = new Set();
     const uploadedUrls = new Set();
 
     for (let i = 0; i < items.length; i += 1) {
@@ -594,14 +593,19 @@ export async function runFlowImageBatch(specPath, egoCtx) {
           count: 1,
         });
 
-        // 再附着产品参考图，并等待上传图在网格中稳定后再记录 baseline（按去掉 =s512-rw 后缀的 base URL 精确去重，绝不误下上传参考图！）
-        if (primaryRef) {
+        // 按子项策略附着参考图：3D多角度四视图可同时挂入主图+侧面/背面多张参考图，其余常规主图/SKU仅挂主正面参考图防正反混淆
+        const itemRefs = it.use_all_refs ? refImages : (primaryRef ? [primaryRef] : []);
+        if (itemRefs.length > 0) {
           const preAttachImgs = await collectGridAsbImages(page, { minLongEdge: 256 });
-          await attachReferenceImage(page, primaryRef, {
-            isFirstUpload: !refUploaded,
-            uploadedFilename: primaryRefName,
-          });
-          refUploaded = true;
+          for (const refPath of itemRefs) {
+            const refName = path.basename(refPath);
+            const firstTime = !uploadedFiles.has(refName);
+            await attachReferenceImage(page, refPath, {
+              isFirstUpload: firstTime,
+              uploadedFilename: refName,
+            });
+            uploadedFiles.add(refName);
+          }
           await page.waitForTimeout(3000);
           const postAttachImgs = await collectGridAsbImages(page, { minLongEdge: 256 });
           const preSet = new Set(preAttachImgs.map((x) => x.base));

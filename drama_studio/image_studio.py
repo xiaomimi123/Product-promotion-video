@@ -34,9 +34,12 @@ from drama_studio.remake_store import (
     utc_now_iso,
 )
 
-ImageStudioCategory = Literal["main", "intro", "dimensions", "scenarios", "sku"]
+ImageStudioCategory = Literal["main", "multiview", "intro", "dimensions", "scenarios", "sku"]
+MultiviewStyle = Literal["ortho_4", "iso_4"]
 ImageStudioLanguage = Literal["en", "zh", "none"]
 ImageStudioStatus = Literal["queued", "generating", "done", "failed", "needs_login"]
+
+DEFAULT_SELECTED_IMAGE_CATEGORIES: tuple[str, ...] = ("main", "intro", "dimensions", "scenarios", "sku")
 
 IMAGE_STUDIO_CATEGORY_META: dict[str, dict[str, str]] = {
     "main": {
@@ -45,6 +48,13 @@ IMAGE_STUDIO_CATEGORY_META: dict[str, dict[str, str]] = {
         "default_aspect": "1:1",
         "default_thinking": "高",
         "desc": "高点击率影棚纯净主图，100% 锁死原产品模具与质感",
+    },
+    "multiview": {
+        "label": "3D多角度四视图（选配）",
+        "short": "3D四视图",
+        "default_aspect": "1:1",
+        "default_thinking": "高",
+        "desc": "纯白底 2×2 正交多角度主图（正视/左视/背视/右视），可选一键切分 4 张单视角",
     },
     "intro": {
         "label": "产品介绍 / 卖点图",
@@ -77,6 +87,7 @@ IMAGE_STUDIO_CATEGORY_META: dict[str, dict[str, str]] = {
 }
 
 VALID_IMAGE_CATEGORIES = tuple(IMAGE_STUDIO_CATEGORY_META.keys())
+VALID_MULTIVIEW_STYLES = ("ortho_4", "iso_4")
 VALID_ASPECT_RATIOS = ("auto", "1:1", "3:4", "4:5", "9:16", "16:9", "4:3")
 _PIL_FORMAT_TO_EXT = {
     "JPEG": ".jpg",
@@ -86,9 +97,11 @@ _PIL_FORMAT_TO_EXT = {
 }
 
 
-def _flow_ref_filename(job_id: str) -> str:
+def _flow_ref_filename(job_id: str, extra_idx: int = 0) -> str:
     """为每个生图任务生成全局唯一的参考图上传文件名，彻底杜绝 Google Flow 素材库同名串图。"""
     safe = re.sub(r"[^a-zA-Z0-9_-]", "", job_id) or "job"
+    if extra_idx > 0:
+        return f"ref_{safe}_extra{int(extra_idx)}.jpg"
     return f"ref_{safe}.jpg"
 
 
@@ -238,6 +251,17 @@ def init_image_studio_db() -> None:
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_img_studio_owner ON image_studio_jobs(owner_user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_img_studio_status ON image_studio_jobs(status)")
+        existing_cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(image_studio_jobs)").fetchall()
+        }
+        for col_name, col_def in (
+            ("multiview_style", "TEXT NOT NULL DEFAULT 'ortho_4'"),
+            ("back_detail_notes", "TEXT NOT NULL DEFAULT ''"),
+            ("extra_images_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE image_studio_jobs ADD COLUMN {col_name} {col_def}")
         conn.commit()
 
 
@@ -309,15 +333,20 @@ def build_ecommerce_image_plan(
     target_language: str = "en",
     aspect_ratio: str = "auto",
     resolution: str = "2K",
+    multiview_style: str = "ortho_4",
+    back_detail_notes: str = "",
+    extra_ref_count: int = 0,
 ) -> list[dict[str, Any]]:
-    """根据产品信息与所选类目，生成 5 大电商套图（主图/产品介绍/尺寸详情/适用场景/SKU）的结构化生图方案。"""
+    """根据产品信息与所选类目，生成电商套图（主图 / 可选3D多角度四视图 / 产品介绍 / 尺寸详情 / 适用场景 / SKU）的结构化生图方案。"""
     clean_name = (product_name or "").strip() or "Featured Product"
     clean_size = (size_spec or "").strip()
+    clean_back_notes = (back_detail_notes or "").strip()[:300]
+    mv_style: MultiviewStyle = "iso_4" if multiview_style == "iso_4" else "ortho_4"
     points = _parse_list_lines(selling_points, max_items=5)
     skus = _parse_list_lines(sku_specs, max_items=6)
     lang: ImageStudioLanguage = target_language if target_language in ("en", "zh", "none") else "en"  # type: ignore[assignment]
     res = "1K" if str(resolution or "2K").upper() == "1K" else "2K"
-    chosen_cats = [c for c in (categories or list(VALID_IMAGE_CATEGORIES)) if c in IMAGE_STUDIO_CATEGORY_META]
+    chosen_cats = [c for c in (categories or list(DEFAULT_SELECTED_IMAGE_CATEGORIES)) if c in IMAGE_STUDIO_CATEGORY_META]
     if not chosen_cats:
         chosen_cats = ["main"]
 
@@ -362,6 +391,68 @@ def build_ecommerce_image_plan(
                     "pure white to soft pearl-gray studio cyclorama backdrop. Crisp commercial softbox rim lighting, "
                     "authentic material sheen, realistic subtle contact shadow underneath. Ultra-sharp 85mm studio macro lens clarity, "
                     "pure product showcase, strictly zero text, zero dimension lines, zero badges, zero watermarks."
+                ),
+            }
+        )
+
+    if "multiview" in chosen_cats:
+        multi_ref_clause = (
+            "Multiple reference photos of this exact same product from different angles are attached — combine them faithfully "
+            "so the front, side profiles, and rear view accurately reflect the true physical 3D object. "
+            if extra_ref_count > 0
+            else ""
+        )
+        back_notes_clause = (
+            f"For the side and rear/back views, strictly follow these real physical structure details: {clean_back_notes}. "
+            if clean_back_notes
+            else ""
+        )
+        if mv_style == "iso_4":
+            quadrant_layout = (
+                "Arrange a clean, balanced 2x2 four-angle 3D product turnaround sheet on a single pure solid white (#FFFFFF) canvas: "
+                "Top-Left quadrant: straight-on 0° Front View; "
+                "Top-Right quadrant: elevated 45° three-quarter 3D isometric hero view clearly revealing top and side dimensionality; "
+                "Bottom-Left quadrant: straight-on 90° Side Profile View showing exact side thickness and contour; "
+                "Bottom-Right quadrant: straight-on 180° Rear / Back View showing the authentic back structure."
+            )
+            mv_title = f"{clean_name} · 3D多角度立体四视图"
+        else:
+            quadrant_layout = (
+                "Arrange a precision e-commerce 2x2 four-view orthographic 3D turnaround product sheet on a single pure solid white (#FFFFFF) canvas: "
+                "Top-Left quadrant: straight-on 0° Front View facing directly forward; "
+                "Top-Right quadrant: straight-on 90° Left Side Profile View showing exact side depth, thickness, and base contour; "
+                "Bottom-Left quadrant: straight-on 180° Rear / Back View facing directly away, showing the true back of the product; "
+                "Bottom-Right quadrant: straight-on 270° Right Side Profile View (exact opposite side profile matching the left profile in height and proportions)."
+            )
+            mv_title = f"{clean_name} · 3D正交多角度四视图"
+
+        items.append(
+            {
+                "item_id": "multiview_01",
+                "category": "multiview",
+                "category_label": "3D四视图",
+                "multiview_style": mv_style,
+                "use_all_refs": True,
+                "title": mv_title,
+                "aspect_ratio": "1:1",
+                "resolution": res,
+                "thinking": "高",
+                "status": "pending",
+                "output_rel": "",
+                "completed_at": "",
+                "width": 0,
+                "height": 0,
+                "error": "",
+                "prompt": (
+                    f"Commercial 3D multi-angle orthographic turnaround product showcase main image of '{clean_name}'. "
+                    f"{lock_clause} {multi_ref_clause}{back_notes_clause}"
+                    f"{quadrant_layout} "
+                    "All 4 views MUST share the exact same orthographic focal length, camera elevation, studio softbox lighting, "
+                    "material color, and 100% identical physical scale — top edges and bottom bases aligned horizontally across each row, "
+                    "centered cleanly in each of the 4 quadrants with generous pure-white (#FFFFFF) open spacing and soft natural contact shadows underneath. "
+                    "In the 180° rear/back view, render the authentic back side of the physical 3D object (NEVER duplicate front faces, front eyes, "
+                    "or front-only buttons onto the back). Strictly ZERO dividing grid lines, ZERO box borders, ZERO text labels, "
+                    "ZERO dimension arrows, and ZERO watermarks."
                 ),
             }
         )
@@ -549,13 +640,19 @@ def build_ecommerce_image_plan(
 
 def _job_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
-    for col, key in (("categories_json", "categories"), ("items_json", "items")):
+    for col, key in (
+        ("categories_json", "categories"),
+        ("items_json", "items"),
+        ("extra_images_json", "extra_image_rels"),
+    ):
         raw = d.pop(col, "[]") or "[]"
         try:
             parsed = json.loads(raw)
             d[key] = parsed if isinstance(parsed, list) else []
         except json.JSONDecodeError:
             d[key] = []
+    d["multiview_style"] = str(d.get("multiview_style") or "ortho_4")
+    d["back_detail_notes"] = str(d.get("back_detail_notes") or "")
     items = d["items"]
     d["items_total"] = len(items)
     d["items_done"] = sum(1 for it in items if isinstance(it, dict) and it.get("status") == "done")
@@ -576,6 +673,9 @@ def create_image_studio_job(
     target_language: str = "en",
     aspect_ratio: str = "auto",
     resolution: str = "2K",
+    multiview_style: str = "ortho_4",
+    back_detail_notes: str = "",
+    extra_reference_images: list[Path] | None = None,
 ) -> dict[str, Any]:
     """创建一条产品套图生图任务并写入 SQLite 队列。"""
     init_image_studio_db()
@@ -585,7 +685,7 @@ def create_image_studio_job(
     if not source_image_src.exists() or not source_image_src.is_file():
         raise ValueError("找不到产品参考图文件。")
 
-    chosen_cats = [c for c in (categories or list(VALID_IMAGE_CATEGORIES)) if c in IMAGE_STUDIO_CATEGORY_META]
+    chosen_cats = [c for c in (categories or list(DEFAULT_SELECTED_IMAGE_CATEGORIES)) if c in IMAGE_STUDIO_CATEGORY_META]
     if not chosen_cats:
         raise ValueError("请至少勾选 1 种要生成的电商套图类型。")
 
@@ -600,9 +700,22 @@ def create_image_studio_job(
     shutil.copy2(source_image_src, orig_dest)
     _prepare_flow_upload_jpeg(orig_dest, root / "input" / _flow_ref_filename(job_id))
 
+    extra_rels: list[str] = []
+    valid_extras = [p for p in (extra_reference_images or []) if p is not None and p.exists() and p.is_file()][:2]
+    for idx, ex_src in enumerate(valid_extras, start=1):
+        ex_ext = ex_src.suffix.lower()
+        if ex_ext not in IMAGE_EXTS:
+            ex_ext = ".png"
+        ex_dest = root / "input" / f"extra_{idx}{ex_ext}"
+        shutil.copy2(ex_src, ex_dest)
+        _prepare_flow_upload_jpeg(ex_dest, root / "input" / _flow_ref_filename(job_id, extra_idx=idx))
+        extra_rels.append(f"input/{ex_dest.name}")
+
     clean_lang = target_language if target_language in ("en", "zh", "none") else "en"
     clean_aspect = aspect_ratio if aspect_ratio in VALID_ASPECT_RATIOS else "auto"
     clean_res = "1K" if str(resolution or "2K").upper() == "1K" else "2K"
+    clean_mv_style = "iso_4" if multiview_style == "iso_4" else "ortho_4"
+    clean_back_notes = (back_detail_notes or "").strip()[:300]
 
     items = build_ecommerce_image_plan(
         product_name=clean_name,
@@ -613,6 +726,9 @@ def create_image_studio_job(
         target_language=clean_lang,
         aspect_ratio=clean_aspect,
         resolution=clean_res,
+        multiview_style=clean_mv_style,
+        back_detail_notes=clean_back_notes,
+        extra_ref_count=len(extra_rels),
     )
 
     now = utc_now_iso()
@@ -622,10 +738,11 @@ def create_image_studio_job(
             INSERT INTO image_studio_jobs (
                 job_id, owner_user_id, submitter, product_id, product_name,
                 size_spec, selling_points, sku_specs, target_language,
-                aspect_ratio, resolution, categories_json, status,
-                progress_text, error_text, source_image_rel, flow_project_url,
+                aspect_ratio, resolution, categories_json,
+                multiview_style, back_detail_notes, extra_images_json,
+                status, progress_text, error_text, source_image_rel, flow_project_url,
                 items_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?, ?)
             """,
             (
                 job_id,
@@ -640,6 +757,9 @@ def create_image_studio_job(
                 clean_aspect,
                 clean_res,
                 json.dumps(chosen_cats, ensure_ascii=False),
+                clean_mv_style,
+                clean_back_notes,
+                json.dumps(extra_rels, ensure_ascii=False),
                 "queued",
                 f"已提交（共 {len(items)} 张），排队等待 Ego Lite 调用 Google Flow...",
                 f"input/{orig_dest.name}",
@@ -816,13 +936,113 @@ def regenerate_image_studio_item(
     target["output_rel"] = ""
     target["completed_at"] = ""
     target["error"] = ""
+    # 若重抽的是 3D 四视图母图，同步清理该母图之前切分出的旧单视角子图，待新图出完可重新切分
+    cleaned_items: list[dict[str, Any]] = []
+    root_resolved = image_studio_job_dir(job_id).resolve()
+    for it in items:
+        if it.get("parent_item_id") == item_id:
+            s_rel = str(it.get("output_rel") or "").strip()
+            if s_rel:
+                sp = (root_resolved / s_rel).resolve()
+                if root_resolved in sp.parents and sp.exists():
+                    sp.unlink(missing_ok=True)
+            continue
+        cleaned_items.append(it)
     return update_image_studio_job(
         job_id,
         status="queued",
         progress_text=f"已排队重生成「{target.get('title') or item_id}」...",
         error_text="",
-        items=items,
+        items=cleaned_items,
     )
+
+
+def split_multiview_image_item(job_id: str, item_id: str) -> dict[str, Any]:
+    """将 2×2 的 3D 多角度四视图母图本地无损切分为 4 张独立正方形白底单视角高清图（幂等覆盖，0 额外等待）。"""
+    job = get_image_studio_job(job_id)
+    items = [dict(x) for x in (job.get("items") or []) if isinstance(x, dict)]
+    parent_idx = next((i for i, it in enumerate(items) if it.get("item_id") == item_id), -1)
+    if parent_idx < 0:
+        raise FileNotFoundError(f"找不到四视图子项: {item_id}")
+    parent = items[parent_idx]
+    out_rel = str(parent.get("output_rel") or "").strip()
+    if parent.get("status") != "done" or not out_rel:
+        raise ValueError("该四视图尚未生成完成，暂不可切分。")
+
+    root = image_studio_job_dir(job_id).resolve()
+    src_path = (root / out_rel).resolve()
+    if root not in src_path.parents or not src_path.is_file():
+        raise FileNotFoundError("找不到四视图原图文件。")
+
+    mv_style = str(parent.get("multiview_style") or job.get("multiview_style") or "ortho_4")
+    if mv_style == "iso_4":
+        view_defs = [
+            ("v1", "正视图 0°"),
+            ("v2", "45°立体斜视图"),
+            ("v3", "侧视图 90°"),
+            ("v4", "背视图 180°"),
+        ]
+    else:
+        view_defs = [
+            ("v1", "正视图 0°"),
+            ("v2", "左侧视图 90°"),
+            ("v3", "背视图 180°"),
+            ("v4", "右侧视图 270°"),
+        ]
+
+    outputs_dir = root / "outputs"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    prod_name = str(job.get("product_name") or "产品").strip()
+    res_label = str(parent.get("resolution") or job.get("resolution") or "2K")
+
+    sliced_cards: list[dict[str, Any]] = []
+    with Image.open(src_path) as raw_im:
+        rgb = ImageOps.exif_transpose(raw_im).convert("RGB")
+        w, h = rgb.size
+        mid_x, mid_y = max(1, w // 2), max(1, h // 2)
+        quads = [
+            (0, 0, mid_x, mid_y),
+            (mid_x, 0, w, mid_y),
+            (0, mid_y, mid_x, h),
+            (mid_x, mid_y, w, h),
+        ]
+        for (suffix, view_label), (x0, y0, x1, y1) in zip(view_defs, quads):
+            qw, qh = max(1, x1 - x0), max(1, y1 - y0)
+            inset_x = max(0, int(round(qw * 0.012)))
+            inset_y = max(0, int(round(qh * 0.012)))
+            crop = rgb.crop((x0 + inset_x, y0 + inset_y, max(x0 + inset_x + 1, x1 - inset_x), max(y0 + inset_y + 1, y1 - inset_y)))
+            side = max(crop.width, crop.height)
+            canvas = Image.new("RGB", (side, side), (255, 255, 255))
+            canvas.paste(crop, ((side - crop.width) // 2, (side - crop.height) // 2))
+            slice_id = f"{item_id}_{suffix}"
+            slice_path = (outputs_dir / f"{slice_id}.jpg").resolve()
+            canvas.save(slice_path, format="JPEG", quality=95, optimize=True)
+            sliced_cards.append(
+                {
+                    "item_id": slice_id,
+                    "parent_item_id": item_id,
+                    "is_sliced": True,
+                    "category": "multiview_slice",
+                    "category_label": f"3D单视角 · {view_label}",
+                    "title": f"{prod_name} · {view_label}",
+                    "aspect_ratio": "1:1",
+                    "resolution": res_label,
+                    "thinking": "高",
+                    "status": "done",
+                    "output_rel": slice_path.relative_to(root).as_posix(),
+                    "completed_at": str(int(time.time())),
+                    "width": side,
+                    "height": side,
+                    "error": "",
+                    "prompt": "",
+                }
+            )
+
+    # 移除旧同源切分子项并紧跟在四视图母图后面插入最新 4 张单视角图
+    without_old = [it for it in items if it.get("parent_item_id") != item_id]
+    new_parent_idx = next((i for i, it in enumerate(without_old) if it.get("item_id") == item_id), len(without_old) - 1)
+    final_items = without_old[: new_parent_idx + 1] + sliced_cards + without_old[new_parent_idx + 1 :]
+    return update_image_studio_job(job_id, items=final_items)
 
 
 def save_image_item_to_library(
@@ -1082,6 +1302,16 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
         orig = root / str(job.get("source_image_rel") or "input/product.png")
         _prepare_flow_upload_jpeg(orig, flow_ref)
 
+    all_flow_refs: list[str] = [flow_ref.as_posix()]
+    for idx, ex_rel in enumerate(job.get("extra_image_rels") or [], start=1):
+        ex_flow = root / "input" / _flow_ref_filename(job_id, extra_idx=idx)
+        if not ex_flow.exists():
+            ex_orig = root / str(ex_rel)
+            if ex_orig.exists():
+                _prepare_flow_upload_jpeg(ex_orig, ex_flow)
+        if ex_flow.exists():
+            all_flow_refs.append(ex_flow.as_posix())
+
     progress_path = root / "flow_progress.json"
     progress_path.unlink(missing_ok=True)
     outputs_dir = root / "outputs"
@@ -1094,6 +1324,7 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
         iid = str(it.get("item_id") or "")
         existing_out = _find_existing_item_output(outputs_dir, iid, str(it.get("output_rel") or ""), root)
         out_abs = existing_out if existing_out is not None else (outputs_dir / f"{iid}.jpg").resolve()
+        use_all = bool(it.get("use_all_refs") or it.get("category") == "multiview")
         spec_items.append(
             {
                 "item_id": iid,
@@ -1103,9 +1334,10 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
                 "resolution": it.get("resolution", job.get("resolution", "2K")),
                 "thinking": it.get("thinking", "中"),
                 "prompt": it.get("prompt", ""),
+                "use_all_refs": use_all,
                 "output_abs": out_abs.as_posix(),
                 "output_rel": it.get("output_rel", ""),
-                "skip_existing": it.get("status") == "done" and existing_out is not None,
+                "skip_existing": (it.get("status") == "done" and existing_out is not None) or bool(it.get("is_sliced")),
             }
         )
 
@@ -1116,7 +1348,7 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
         "progress_path": progress_path.as_posix(),
         "output_dir": outputs_dir.as_posix(),
         "resolution": job.get("resolution", "2K"),
-        "reference_images": [flow_ref.as_posix()],
+        "reference_images": all_flow_refs,
         "items": spec_items,
     }
     spec_path.write_text(json.dumps(spec_payload, ensure_ascii=False, indent=2), encoding="utf-8")
