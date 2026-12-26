@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "1.20.0";
+const FRONTEND_VERSION = "1.21.0";
 
 function loadSavedDonePageSize() {
   try {
@@ -8,6 +8,16 @@ function loadSavedDonePageSize() {
     // ignore storage error
   }
   return 12;
+}
+
+function loadSavedImgStudioPageSize() {
+  try {
+    const raw = Number(localStorage.getItem("remake_img_studio_page_size") || "6");
+    if ([6, 12, 24].includes(raw)) return raw;
+  } catch {
+    // ignore storage error
+  }
+  return 6;
 }
 
 const state = {
@@ -64,15 +74,19 @@ const state = {
   modalHasExistingSfx: false,
 
   // 产品生图工坊状态
+  imgStudioSubtab: "create", // create | gallery
   imgStudioJobs: [],
   imgStudioStatus: null,
   imgStudioFile: null,
   imgStudioFileUrl: "",
   imgStudioCats: new Set(["main", "intro", "dimensions", "scenarios", "sku"]),
   imgStudioScope: "all", // all | mine
+  imgStudioOwnerFilter: "",
+  imgStudioStatusFilter: "", // "" | "active" | "done" | "failed"
+  imgStudioLangFilter: "", // "" | "en" | "zh" | "none"
   imgStudioQuery: "",
   imgStudioPage: 1,
-  imgStudioPageSize: 6,
+  imgStudioPageSize: loadSavedImgStudioPageSize(),
 
   // 问题反馈与 AI 质检状态
   feedbacks: [],
@@ -186,7 +200,11 @@ function clearWorkspaceMedia() {
   state.feedbackFilterCat = "";
   state.feedbackFilterFixState = "";
   state.imgStudioJobs = [];
+  state.imgStudioSubtab = "create";
   state.imgStudioScope = "all";
+  state.imgStudioOwnerFilter = "";
+  state.imgStudioStatusFilter = "";
+  state.imgStudioLangFilter = "";
   state.imgStudioQuery = "";
   state.imgStudioPage = 1;
   const imgList = $("imgStudioJobList");
@@ -235,7 +253,11 @@ function switchView(view) {
     renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
   }
   if (view === "imageStudio" && state.user) {
+    syncImgStudioSubtabUI();
     renderImageStudioProductOptions();
+    if (isAdmin() && !state.users.length) {
+      loadUsers();
+    }
     loadImageStudioJobs();
   }
   if ((view === "create" || view === "products") && state.user) {
@@ -269,6 +291,8 @@ function syncUserDisplay() {
   $("btnToggleIntake")?.classList.toggle("hidden", !admin);
   $("doneScopeControl")?.classList.toggle("hidden", !admin);
   $("imgStudioScopeControl")?.classList.toggle("hidden", !admin);
+  $("selImgStudioOwner")?.classList.toggle("hidden", !admin);
+  $("imgStudioOwnerChips")?.classList.toggle("hidden", !admin);
   $("selDoneOwner")?.classList.toggle("hidden", !admin);
   $("feedbackStatsBar")?.classList.toggle("hidden", !admin);
   $("feedbackAdminToolbar")?.classList.toggle("hidden", !admin);
@@ -290,6 +314,12 @@ function syncUserDisplay() {
     doneSub.textContent = admin
       ? "管理员视角：分页浏览全员已生成成片，支持按员工、模式与关键词筛选，也可切换「只看我的」。"
       : "分页浏览你生成的全部成片（按员工账号隔离），支持贴字 / 纯净 / 原片一键切换预览与下载。";
+  }
+  const imgSub = $("imgStudioViewSubtitle");
+  if (imgSub) {
+    imgSub.textContent = admin
+      ? "管理员视角：基于 Ego Lite 自动驱动 Google Flow 生成 5 大电商套图，可在「套图队列与画廊」按员工分类、状态与分页查看全员成图。"
+      : "基于 Ego Lite 自动驱动 Google Flow 生成主图、介绍、尺寸、场景与 SKU 套图（按员工账号隔离，仅本人可见，支持一键存入公共产品库）。";
   }
   $("submitterHint").textContent = user
     ? `当前登录：${displayName}（@${user.username}），提交后仅本人${admin ? "" : "及管理员"}可见`
@@ -1587,13 +1617,117 @@ function renderImageStudioStatusBadge() {
   }
 }
 
+function switchImgStudioSubtab(subtab) {
+  state.imgStudioSubtab = subtab === "gallery" ? "gallery" : "create";
+  syncImgStudioSubtabUI();
+  if (state.imgStudioSubtab === "gallery") {
+    renderImageStudioJobs();
+  }
+}
+
+function syncImgStudioSubtabUI() {
+  const cur = state.imgStudioSubtab === "gallery" ? "gallery" : "create";
+  document.querySelectorAll(".img-subtab").forEach((btn) => {
+    const isAct = btn.dataset.imgSubtab === cur;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+  });
+  $("imgStudioCreatePane")?.classList.toggle("hidden", cur !== "create");
+  $("imgStudioGalleryPane")?.classList.toggle("hidden", cur !== "gallery");
+}
+
+function syncImgStudioOwnerControls(allJobs) {
+  const sel = $("selImgStudioOwner");
+  const chipsWrap = $("imgStudioOwnerChips");
+  if (!isAdmin()) {
+    sel?.classList.add("hidden");
+    chipsWrap?.classList.add("hidden");
+    return;
+  }
+  sel?.classList.remove("hidden");
+
+  const myUid = state.user?.user_id || "";
+  const countByOwner = new Map();
+  const nameByOwner = new Map();
+  let legacyCount = 0;
+
+  for (const u of state.users) {
+    if (u.user_id) {
+      nameByOwner.set(u.user_id, u.display_name || u.username || u.user_id);
+      countByOwner.set(u.user_id, 0);
+    }
+  }
+  for (const j of allJobs) {
+    const oid = (j.owner_user_id || "").trim();
+    if (!oid) {
+      legacyCount += 1;
+      continue;
+    }
+    countByOwner.set(oid, (countByOwner.get(oid) || 0) + 1);
+    if (!nameByOwner.has(oid)) {
+      nameByOwner.set(oid, j.submitter || "同事");
+    }
+  }
+
+  const ownerEntries = Array.from(nameByOwner.entries())
+    .map(([uid, name]) => ({ uid, name, count: countByOwner.get(uid) || 0 }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh-CN"));
+
+  if (sel) {
+    const opts = [
+      { value: "", label: `全部员工 (${allJobs.length})` },
+      ...ownerEntries.map((e) => ({ value: e.uid, label: `${e.name} (${e.count}批)` })),
+    ];
+    if (legacyCount > 0) {
+      opts.push({ value: "__legacy__", label: `历史未归属 (${legacyCount}批)` });
+    }
+    const sig = opts.map((o) => `${o.value}:${o.label}`).join("|");
+    if (sel.dataset.optSig !== sig) {
+      sel.dataset.optSig = sig;
+      sel.innerHTML = opts.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("");
+    }
+    if (state.imgStudioOwnerFilter && !opts.some((o) => o.value === state.imgStudioOwnerFilter)) {
+      state.imgStudioOwnerFilter = "";
+    }
+    sel.value = state.imgStudioOwnerFilter;
+  }
+
+  if (chipsWrap) {
+    const myCount = myUid ? countByOwner.get(myUid) || 0 : 0;
+    const activeSubmitters = ownerEntries.filter((e) => e.count > 0 && e.uid !== myUid).slice(0, 10);
+    const isAllActive = state.imgStudioScope === "all" && !state.imgStudioOwnerFilter;
+    const isMineActive = state.imgStudioScope === "mine" || (myUid && state.imgStudioOwnerFilter === myUid);
+
+    const pills = [
+      `<button type="button" class="img-owner-chip ${isAllActive ? "active" : ""}" data-owner-chip="__all__"><span>全部员工</span><span class="img-owner-chip-num">${allJobs.length}</span></button>`,
+      `<button type="button" class="img-owner-chip ${isMineActive ? "active" : ""}" data-owner-chip="__mine__"><span>只看我的</span><span class="img-owner-chip-num">${myCount}</span></button>`,
+      ...activeSubmitters.map((e) => {
+        const isPicked = state.imgStudioOwnerFilter === e.uid && state.imgStudioScope !== "mine";
+        return `<button type="button" class="img-owner-chip ${isPicked ? "active" : ""}" data-owner-chip="${escapeHtml(e.uid)}"><span>${escapeHtml(e.name)}</span><span class="img-owner-chip-num">${e.count}</span></button>`;
+      }),
+    ];
+    if (legacyCount > 0) {
+      const isLeg = state.imgStudioOwnerFilter === "__legacy__";
+      pills.push(
+        `<button type="button" class="img-owner-chip ${isLeg ? "active" : ""}" data-owner-chip="__legacy__"><span>未归属</span><span class="img-owner-chip-num">${legacyCount}</span></button>`
+      );
+    }
+    const chipSig = `${state.imgStudioScope}|${state.imgStudioOwnerFilter}|` + pills.join("");
+    if (chipsWrap.dataset.chipSig !== chipSig) {
+      chipsWrap.dataset.chipSig = chipSig;
+      chipsWrap.innerHTML = pills.join("");
+    }
+    chipsWrap.classList.remove("hidden");
+  }
+}
+
 function renderImageStudioPagination(totalItems, totalPages, startIdx, endIdx) {
   const wrap = $("imgStudioPagination");
   const rangeEl = $("imgStudioRangeInfo");
   if (rangeEl) {
     rangeEl.textContent =
       totalItems > 0
-        ? `显示第 ${startIdx + 1}~${endIdx} 批 · 共 ${totalItems} 批`
+        ? `显示第 ${startIdx + 1}~${endIdx} 批 · 共 ${totalItems} 批（第 ${state.imgStudioPage}/${totalPages} 页）`
         : "共 0 批";
   }
   if (!wrap) return;
@@ -1617,6 +1751,11 @@ function renderImageStudioPagination(totalItems, totalPages, startIdx, endIdx) {
       <button type="button" class="page-btn" data-img-page="${state.imgStudioPage - 1}" ${state.imgStudioPage <= 1 ? "disabled" : ""}>上一页</button>
       ${btnsHtml}
       <button type="button" class="page-btn" data-img-page="${state.imgStudioPage + 1}" ${state.imgStudioPage >= totalPages ? "disabled" : ""}>下一页</button>
+      <span class="page-jump">
+        <span>跳至</span>
+        <input id="inpImgStudioPageJump" class="page-jump-input" type="number" min="1" max="${totalPages}" value="${state.imgStudioPage}" aria-label="生图跳转页码" />
+        <button type="button" id="btnImgStudioPageJump" class="page-btn">跳转</button>
+      </span>
     </div>
   `;
 }
@@ -1685,6 +1824,7 @@ function renderImageStudioJobs() {
 
   const allJobs = state.imgStudioJobs || [];
   const activeCount = allJobs.filter((j) => j.status === "queued" || j.status === "generating").length;
+  const doneCount = allJobs.filter((j) => j.status === "done").length;
   if (navBadge) {
     if (activeCount > 0) {
       navBadge.textContent = String(activeCount);
@@ -1693,24 +1833,97 @@ function renderImageStudioJobs() {
       navBadge.classList.add("hidden");
     }
   }
+  if ($("imgSubtabTotalCount")) $("imgSubtabTotalCount").textContent = String(allJobs.length);
+  const liveTag = $("imgSubtabActiveTag");
+  if (liveTag) {
+    if (activeCount > 0) {
+      liveTag.textContent = `生图中 ${activeCount}`;
+      liveTag.classList.remove("hidden");
+    } else {
+      liveTag.classList.add("hidden");
+    }
+  }
+  const subSummary = $("imgSubtabSummary");
+  if (subSummary) {
+    subSummary.textContent =
+      activeCount > 0
+        ? `当前 ${activeCount} 批正在排队/出图中 · 累计已完成 ${doneCount} 批`
+        : allJobs.length > 0
+          ? `累计已生成 ${doneCount} 批产品套图`
+          : "零本地显卡占用 · 自动生成 5 大电商高清套图";
+  }
+  const activeStrip = $("imgStudioActiveStrip");
+  const activeStripTxt = $("imgStudioActiveStripText");
+  if (activeStrip) {
+    if (activeCount > 0) {
+      const runningJob = allJobs.find((j) => j.status === "generating") || allJobs.find((j) => j.status === "queued");
+      if (activeStripTxt) {
+        activeStripTxt.textContent = runningJob
+          ? `正在处理「${runningJob.product_name}」等 ${activeCount} 批生图任务：${runningJob.progress_text || "排队中..."}`
+          : `当前有 ${activeCount} 批产品套图正在排队/生成中`;
+      }
+      activeStrip.classList.remove("hidden");
+    } else {
+      activeStrip.classList.add("hidden");
+    }
+  }
+
+  const pageSizeSel = $("selImgStudioPageSize");
+  if (pageSizeSel && String(pageSizeSel.value) !== String(state.imgStudioPageSize)) {
+    pageSizeSel.value = String(state.imgStudioPageSize);
+  }
+  syncImgStudioOwnerControls(allJobs);
 
   const myUid = state.user?.user_id || "";
   const q = (state.imgStudioQuery || "").trim().toLowerCase();
-  const filteredJobs = allJobs.filter((j) => {
-    if (isAdmin() && state.imgStudioScope === "mine" && myUid && j.owner_user_id !== myUid) {
-      return false;
-    }
-    if (q) {
-      const hay = `${j.product_name || ""} ${j.submitter || ""} ${j.size_spec || ""} ${j.sku_specs || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  const filteredJobs = allJobs
+    .filter((j) => {
+      if (isAdmin()) {
+        if (state.imgStudioScope === "mine" && myUid && j.owner_user_id !== myUid) {
+          return false;
+        }
+        if (state.imgStudioOwnerFilter === "__legacy__" && j.owner_user_id) {
+          return false;
+        }
+        if (
+          state.imgStudioOwnerFilter &&
+          state.imgStudioOwnerFilter !== "__legacy__" &&
+          j.owner_user_id !== state.imgStudioOwnerFilter
+        ) {
+          return false;
+        }
+      }
+      if (state.imgStudioStatusFilter === "active" && j.status !== "queued" && j.status !== "generating") {
+        return false;
+      }
+      if (state.imgStudioStatusFilter === "done" && j.status !== "done") {
+        return false;
+      }
+      if (state.imgStudioStatusFilter === "failed" && j.status !== "failed" && j.status !== "needs_login") {
+        return false;
+      }
+      if (state.imgStudioLangFilter && (j.target_language || "en") !== state.imgStudioLangFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${j.product_name || ""} ${j.submitter || ""} ${j.size_spec || ""} ${j.selling_points || ""} ${j.sku_specs || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      // 将正在生图 / 排队中的批次（含对旧套图发起单张改词重抽的任务）自动置顶到第 1 页，其余按创建时间倒序
+      const rank = (st) => (st === "generating" ? 0 : st === "queued" ? 1 : st === "needs_login" ? 2 : 3);
+      const ra = rank(a.status);
+      const rb = rank(b.status);
+      if (ra !== rb) return ra - rb;
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    });
 
   if (cntTag) cntTag.textContent = String(filteredJobs.length);
 
-  // 非「产品生图」页签时仅维护角标与计数，不渲染多套 2K 大图 DOM
-  if (state.view !== "imageStudio") {
+  // 非「产品生图 -> 套图队列与画廊」视图时仅更新顶部计数与提示条，不挂载大图 DOM
+  if (state.view !== "imageStudio" || state.imgStudioSubtab !== "gallery") {
     return;
   }
 
@@ -1722,6 +1935,10 @@ function renderImageStudioJobs() {
 
   if (!totalItems) {
     list.innerHTML = "";
+    const emptyTxt = $("imgStudioEmptyText");
+    if (emptyTxt) {
+      emptyTxt.textContent = allJobs.length > 0 ? "没有符合当前人员/状态筛选条件的产品套图。" : "暂无产品套图任务，点击下方按钮即可创建第一套产品电商图。";
+    }
     empty.classList.remove("hidden");
     renderImageStudioPagination(0, 1, 0, 0);
     return;
@@ -1872,8 +2089,11 @@ function renderImageStudioJobs() {
 async function loadImageStudioJobs() {
   if (!state.user) return;
   try {
+    const jobsPromise = fetchJson("/api/image-studio/jobs?limit=2000").catch(() =>
+      fetchJson("/api/image-studio/jobs?limit=500")
+    );
     const [jobs, st] = await Promise.all([
-      fetchJson("/api/image-studio/jobs?limit=100"),
+      jobsPromise,
       fetchJson("/api/image-studio/status"),
     ]);
     state.imgStudioJobs = Array.isArray(jobs) ? jobs : [];
@@ -2814,6 +3034,7 @@ async function loadUsers() {
     state.users = await fetchJson("/api/auth/users");
     renderUsersList();
     syncDoneOwnerOptions();
+    syncImgStudioOwnerControls(state.imgStudioJobs || []);
   } catch (err) {
     showToast(err.message);
   }
@@ -3491,7 +3712,7 @@ function bindEvents() {
   });
 
   // 成片库筛选、搜索与分页（管理员可切换全部员工 / 只看我的 / 指定员工）
-  document.querySelectorAll(".seg-btn").forEach((btn) => {
+  document.querySelectorAll("#doneScopeControl .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.doneScope = btn.dataset.scope || "all";
       state.donePage = 1;
@@ -3499,7 +3720,7 @@ function bindEvents() {
         state.doneOwnerFilter = "";
         if ($("selDoneOwner")) $("selDoneOwner").value = "";
       }
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll("#doneScopeControl .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
       renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
     });
   });
@@ -3508,7 +3729,7 @@ function bindEvents() {
     state.donePage = 1;
     if (state.doneOwnerFilter) {
       state.doneScope = "all";
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.scope === "all"));
+      document.querySelectorAll("#doneScopeControl .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.scope === "all"));
     }
     renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
   });
@@ -3782,8 +4003,11 @@ function bindEvents() {
       }
       await fetchJson("/api/image-studio/jobs", { method: "POST", body: fd });
       state.imgStudioPage = 1;
-      showToast("已提交至 Ego Lite · Google Flow 生图队列，稍后逐张自动回传！");
+      state.imgStudioStatusFilter = "";
+      if ($("selImgStudioStatus")) $("selImgStudioStatus").value = "";
       await loadImageStudioJobs();
+      switchImgStudioSubtab("gallery");
+      showToast("已提交至 Ego Lite · Google Flow 生图队列，正在实时跟踪出图！");
     } catch (err) {
       showToast(`提交失败：${err.message}`);
     } finally {
@@ -3791,13 +4015,65 @@ function bindEvents() {
       btn.textContent = "开始生成产品套图";
     }
   });
+  document.querySelectorAll(".img-subtab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchImgStudioSubtab(btn.dataset.imgSubtab || "create");
+    });
+  });
+  $("imgStudioActiveStrip")?.addEventListener("click", () => switchImgStudioSubtab("gallery"));
+  $("btnGoImgCreate")?.addEventListener("click", () => switchImgStudioSubtab("create"));
+  $("btnEmptyGoImgCreate")?.addEventListener("click", () => switchImgStudioSubtab("create"));
   document.querySelectorAll(".img-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.imgStudioScope = btn.dataset.imgScope || "all";
       state.imgStudioPage = 1;
+      if (state.imgStudioScope === "mine") {
+        state.imgStudioOwnerFilter = "";
+        if ($("selImgStudioOwner")) $("selImgStudioOwner").value = "";
+      }
       document.querySelectorAll(".img-seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
       renderImageStudioJobs();
     });
+  });
+  $("selImgStudioOwner")?.addEventListener("change", (e) => {
+    state.imgStudioOwnerFilter = e.target.value || "";
+    state.imgStudioPage = 1;
+    if (state.imgStudioOwnerFilter) {
+      state.imgStudioScope = "all";
+      document.querySelectorAll(".img-seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.imgScope === "all"));
+    }
+    renderImageStudioJobs();
+  });
+  $("imgStudioOwnerChips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest(".img-owner-chip[data-owner-chip]");
+    if (!chip) return;
+    const key = chip.dataset.ownerChip || "__all__";
+    state.imgStudioPage = 1;
+    if (key === "__all__") {
+      state.imgStudioScope = "all";
+      state.imgStudioOwnerFilter = "";
+    } else if (key === "__mine__") {
+      state.imgStudioScope = "mine";
+      state.imgStudioOwnerFilter = "";
+    } else {
+      state.imgStudioScope = "all";
+      state.imgStudioOwnerFilter = key;
+    }
+    document.querySelectorAll(".img-seg-btn").forEach((b) =>
+      b.classList.toggle("active", b.dataset.imgScope === state.imgStudioScope)
+    );
+    if ($("selImgStudioOwner")) $("selImgStudioOwner").value = state.imgStudioOwnerFilter;
+    renderImageStudioJobs();
+  });
+  $("selImgStudioStatus")?.addEventListener("change", (e) => {
+    state.imgStudioStatusFilter = e.target.value || "";
+    state.imgStudioPage = 1;
+    renderImageStudioJobs();
+  });
+  $("selImgStudioLangFilter")?.addEventListener("change", (e) => {
+    state.imgStudioLangFilter = e.target.value || "";
+    state.imgStudioPage = 1;
+    renderImageStudioJobs();
   });
   $("inpSearchImgStudio")?.addEventListener("input", (e) => {
     state.imgStudioQuery = e.target.value || "";
@@ -3809,17 +4085,35 @@ function bindEvents() {
     if ([6, 12, 24].includes(val)) {
       state.imgStudioPageSize = val;
       state.imgStudioPage = 1;
+      try {
+        localStorage.setItem("remake_img_studio_page_size", String(val));
+      } catch {
+        // ignore
+      }
       renderImageStudioJobs();
     }
   });
+  const jumpImgStudioPage = (nextPage) => {
+    const n = Number(nextPage);
+    if (!Number.isFinite(n) || n < 1) return;
+    state.imgStudioPage = Math.floor(n);
+    renderImageStudioJobs();
+    $("imgStudioGalleryPane")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   $("imgStudioPagination")?.addEventListener("click", (e) => {
+    const jumpBtn = e.target.closest("#btnImgStudioPageJump");
+    if (jumpBtn) {
+      jumpImgStudioPage($("inpImgStudioPageJump")?.value);
+      return;
+    }
     const pageBtn = e.target.closest(".page-btn[data-img-page]");
     if (!pageBtn || pageBtn.disabled) return;
-    const n = Number(pageBtn.dataset.imgPage);
-    if (Number.isFinite(n) && n >= 1) {
-      state.imgStudioPage = Math.floor(n);
-      renderImageStudioJobs();
-      $("imgStudioJobList")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    jumpImgStudioPage(pageBtn.dataset.imgPage);
+  });
+  $("imgStudioPagination")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target?.id === "inpImgStudioPageJump") {
+      e.preventDefault();
+      jumpImgStudioPage(e.target.value);
     }
   });
   $("imgStudioJobList")?.addEventListener("click", async (e) => {

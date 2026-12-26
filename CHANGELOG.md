@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-26（前端 v1.21.0 · 产品生图双子页签分栏 + 管理员按员工人员分类筛选 + 2000 批海量跳页分页）
+- **产品生图工坊多人海量排版升级（`drama_studio/web/static/remake.{html,css,js}`、`drama_studio/web/app.py`、`drama_studio/image_studio.py`）**：
+  - **内部双子页签分栏**：将「新建产品套图」表单与「套图队列与画廊」拆为独立子页签（新建页顶部同步显示活跃出图快捷入口，提交后自动切入画廊，且 `generating / queued` 活跃或重抽批次自动置顶第 1 页）。
+  - **管理员人员分类筛选与多维过滤**：`GET /api/image-studio/jobs` 新增 `owner_user_id` 与 `status` 参数（严格保留普通员工本人隔离）；前端为管理员新增「按员工分类快捷胶囊（显示每人生成批数）」与员工下拉框联动，并新增状态（排队与生图中 / 已完成 / 异常）及文案语言筛选。
+  - **海量分页扩容**：接口与存储层查询上限由 `100 / 500` 扩容至 `2000` 批，分页栏新增输入页码一键直跳与 `localStorage` 每页批数偏好记忆，同时修复 `#doneScopeControl .seg-btn` 选择器作用域防止与生图分栏按钮互相干扰。
+
 ## 2026-12-25（前端 v1.20.0 · 全项目深度体检升级：产品生图项目隔离/提示词精修/零闪烁分页 + 产品库尺寸快填 + 后台线程自愈与历史切片归档）
 - **产品生图工坊专项加固（`drama_studio/image_studio.py`、`drama_studio/config.py`、`scripts/ego_flow_image_runner.mjs`、`drama_studio/web/static/remake.{html,css,js}`）**：
   - **单任务独立 Flow 项目与防串图**：移除跨任务共用的全局 Flow 项目 URL 默认值，每条新任务在 Google Flow 自动新建独立项目并以 `ref_<job_id>.jpg` 唯一命名参考图（仅单任务内重试/单张改词重抽复用本任务项目 URL），根绝多同事上传不同商品时的同名参考图串图隐患。

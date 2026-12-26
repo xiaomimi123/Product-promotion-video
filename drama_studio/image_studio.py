@@ -680,7 +680,7 @@ def list_image_studio_jobs(
         clauses.append("status = ?")
         params.append(status)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    params.append(max(1, min(500, int(limit))))
+    params.append(max(1, min(2000, int(limit))))
     with _connect() as conn:
         rows = conn.execute(
             f"SELECT * FROM image_studio_jobs {where} ORDER BY created_at DESC LIMIT ?",

@@ -4226,10 +4226,14 @@ def test_image_studio_planner_ego_runner_and_api_lifecycle(tmp_path: Path, monke
             assert job["items_total"] == 2
             assert (image_studio.image_studio_job_dir(jid) / "input" / f"ref_{jid}.jpg").exists()
 
-            # 隔离验证：设计师乙看不到且访问被 403，管理员可见
-            assert len(emp2_c.get("/api/image-studio/jobs").json()) == 0
+            # 隔离与人员分类筛选验证：设计师乙传 limit=2000 或伪造 owner_user_id 也看不到甲的任务；管理员可按员工 ID 与状态精准筛选
+            emp1_uid = job["owner_user_id"]
+            assert len(emp2_c.get(f"/api/image-studio/jobs?limit=2000&owner_user_id={emp1_uid}").json()) == 0
             assert emp2_c.post(f"/api/image-studio/jobs/{jid}/retry").status_code == 403
-            assert len(admin_c.get("/api/image-studio/jobs").json()) == 1
+            assert len(admin_c.get("/api/image-studio/jobs?limit=2000").json()) == 1
+            assert len(admin_c.get(f"/api/image-studio/jobs?owner_user_id={emp1_uid}&status=queued").json()) == 1
+            assert len(admin_c.get(f"/api/image-studio/jobs?owner_user_id={emp1_uid}&status=done").json()) == 0
+            assert len(admin_c.get("/api/image-studio/jobs?scope=mine").json()) == 0
 
             # 模拟 Ego Lite 子进程完成两张出图并写 flow_progress.json
             class FakePopen:

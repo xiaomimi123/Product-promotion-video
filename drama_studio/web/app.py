@@ -1254,14 +1254,25 @@ def api_image_studio_status(_user: dict[str, Any] = Depends(_require_user)) -> d
 @app.get("/api/image-studio/jobs")
 def api_image_studio_list_jobs(
     scope: str = Query(default="all"),
-    limit: int = Query(default=100, ge=1, le=500),
+    owner_user_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=500, ge=1, le=2000),
     user: dict[str, Any] = Depends(_require_user),
 ) -> list[dict[str, Any]]:
-    if user.get("role") != "admin" or scope == "mine":
+    # 严格账号隔离：普通员工永远只能看本人提交的套图；管理员可看全员，也支持按 mine 或指定员工 owner_user_id 分类筛选
+    if user.get("role") != "admin":
         effective_owner: str | None = user["user_id"]
+    elif scope == "mine":
+        effective_owner = user["user_id"]
+    elif owner_user_id:
+        effective_owner = owner_user_id
     else:
         effective_owner = None
-    return list_image_studio_jobs(owner_user_id=effective_owner, limit=limit)
+    return list_image_studio_jobs(
+        owner_user_id=effective_owner,
+        status=status or None,
+        limit=limit,
+    )
 
 
 @app.post("/api/image-studio/jobs")
