@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-27（自动修复批次 `af_20261227_023001_5ce734` · 根治变形玩具单图开头坍缩与超短碎切镜 39 帧膨胀重复问题）
+- **根治质检工单 `fb_20261226_094256_74c7d0` & `fb_20261226_092752_f025fd`（关联任务 `rm_20261225_174536_bc3e23`，变形机器人开头球体过渡镜被单张站立机器人图锁死坍缩 + 24 段 `<1.15s` 快切短镜强拉 39 帧导致画面重复膨胀）**：
+  - **沿用原片产品模式与变形闭合镜防坍缩护栏（`drama_studio/remake_store.py`、`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`）**：新增 `note_keeps_reference_product()` 精准识别「沿用参考/原片产品、不换产品」语义（不误伤「保留原声/保留原片宠物/运镜沿用原片」），预处理生成 `plan_draft.json` 时自动默认 `reference_images: []` 走 H3 原生 `v2v` 完整保留原片全阶段物理变形过程；同步升级接单提示词与 `save_remake_plan()` 代码级硬校验，自动拦截「沿用原片产品却强挂静态产品图」以及「变形玩具闭合球壳过渡镜同时强挂展开态机器人图并堆砌头盔/四肢词」的矛盾方案。
+  - **快切短镜 `22` 帧网格对齐 + 合成期无引导尾帧精准裁切（`drama_studio/remake_worker.py`）**：`H3_GRID_FRAMES` 补齐 `22` 帧（`0.92s`）档位供 `<1.15s` 短切镜使用（省去 43% 冗余算力并保持 `≥1.2s` 原有网格不变）；`composite_remake_masters()` 在生成镜头长于源切镜底片（如 `0.5s~0.8s` 快切镜）时自动执行 `trim=0:<src_dur>` 音画同步裁掉无底片动作引导的尾帧停滞微动，1:1 还原原片紧凑节奏。
+  - 新增针对性回归测试 `test_transforming_product_v2v_guard_and_micro_shot_pacing`（`tests/test_remake_workbench.py`），并将根因避坑规则记入 `docs/LESSONS.md`。
+
 ## 2026-12-26（前端 v1.22.0 · 产品生图新增选配「3D多角度四视图」+ 侧/背面参考图补传 + 一键无损切分4单视角）
 - **产品生图工坊新增选配 3D 多角度四视图全链路能力（`drama_studio/image_studio.py`、`scripts/ego_flow_image_runner.mjs`、`drama_studio/web/app.py`、`drama_studio/web/static/remake.{html,css,js}`）**：
   - **按需选配零打扰**：新增 `multiview`（「3D多角度四视图（选配）」，默认不勾选，常规商品保持原有 5 项；支持点「仅生 3D 四视图」一键单出），勾选时按需展开四视图样式选择（`ortho_4` 正/左/背/右标准正交四视图 vs `iso_4` 含 45° 立体斜视四视图）、侧面/背面结构文字补充说明与最多 2 张侧/背面参考图补传。

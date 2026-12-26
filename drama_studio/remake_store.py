@@ -1506,18 +1506,95 @@ _SUBJECT1_PICTURE1_LINE_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+_NOTE_EXPLICIT_SWAP_PRODUCT_RE = re.compile(
+    r"(?:产品|玩具|商品)\s*(?:换成|改为|替换成|替换为|改成)",
+    re.IGNORECASE,
+)
+
+_NOTE_KEEP_REF_PRODUCT_PATTERNS = (
+    re.compile(
+        r"沿用\s*(?:参考|原片|原视频)(?!(?:视频|片中|里|中|的)*\s*(?:动作|运镜|节奏|镜头|切镜|音乐|音效|原声|声音|配音|音轨|字幕|文案|构图|卡点|背景|场景|环境|宠物|狗狗|猫咪|人物|模特))",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:保留|保持|使用|用回)\s*(?:参考|原片|原视频)(?:视频|片中|里|中|的)*\s*(?:产品|玩具|商品|机器人|变形\S{0,8}|主体|同款|原物)(?!\s*(?:原声|音效|声音|配音|音轨|音乐|节奏|动作|运镜))",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:不换|不更换|不替换|无需更换|不用换)\s*(?:产品|玩具|商品)",
+        re.IGNORECASE,
+    ),
+)
+
+_UNFOLDED_ROBOT_ANATOMY_WORDS = frozenset(
+    {
+        "helmet",
+        "visor",
+        "torso",
+        "chest",
+        "waist",
+        "forearm",
+        "forearms",
+        "fists",
+        "thigh",
+        "thighs",
+        "shin",
+        "shins",
+        "knee",
+        "knees",
+        "feet",
+        "bipedal",
+        "humanoid",
+    }
+)
+
+_CLOSED_SHELL_STAGE_RE = re.compile(
+    r"\b(?:"
+    r"(?:mostly|nearly|fully|completely|entirely|still|intact|unopened)\s+closed\s+(?:[a-z0-9-]+\s+){0,4}(?:basketball|soccer|football|ball|sphere|spherical|egg|capsule|cube|shell|form|mode)"
+    r"|closed\s+(?:[a-z0-9-]+\s+){0,3}(?:basketball|soccer|football|ball|sphere|spherical|egg|capsule|shell)\s+(?:form|mode|state|stage|halves|seams?)"
+    r"|hold(?:s|ing)?\s+the\s+(?:(?:nearly|mostly|fully)\s+)?closed\s+(?:[a-z0-9-]+\s+){0,3}(?:basketball|soccer|football|ball|sphere|egg|capsule|shell)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_UNFOLDED_ACTION_STAGE_RE = re.compile(
+    r"\b(?:fully\s+transformed|upright\s+robot|standing\s+(?:robot|stance)|superhero\s+stance)\b",
+    re.IGNORECASE,
+)
+
+
+def note_keeps_reference_product(note: str) -> bool:
+    """判定提单备注是否明确要求沿用参考原片中的产品本体（仅换背景/人物/钩子，不换产品外观颜色）。"""
+    text = (note or "").strip()
+    if not text:
+        return False
+    if _NOTE_EXPLICIT_SWAP_PRODUCT_RE.search(text):
+        return False
+    return any(pat.search(text) for pat in _NOTE_KEEP_REF_PRODUCT_PATTERNS)
+
 
 def _validate_product_appearance_consistency(
     enabled_shots: list[RemakeShotPlan],
     planned_t2i_rel: str = "",
+    *,
+    keep_ref_product: bool = False,
 ) -> None:
-    """拦截将产品降级写成纯轮廓剪影或在部分镜头阉割 <Subject 1> 模具/发光结构特征的写词失误。"""
+    """拦截将产品降级写成纯轮廓剪影、跨镜阉割模具特征、以及沿用原片产品/变形闭合镜强塞展开态单图的写词失误。"""
     subj1_by_product_ref: dict[str, list[tuple[str, int, set[str]]]] = {}
 
     for shot in enabled_shots:
         if not shot.reference_images:
             continue
         norm_refs = [str(r or "").replace("\\", "/").lstrip("./") for r in shot.reference_images]
+        if keep_ref_product:
+            non_char_refs = [r for r in norm_refs if not (planned_t2i_rel and r == planned_t2i_rel)]
+            if non_char_refs:
+                raise ValueError(
+                    f"当前任务备注明确要求沿用原片产品/不换产品，镜头 {shot.shot_id} 不得将静态产品参考图（{non_char_refs[0]}）挂入 reference_images，"
+                    "否则 H3 rv2v 会用单张静态姿态覆盖原片连续变形或互动过程；无新增替换角色的镜头请设 reference_images=[] 走原生 v2v"
+                    "（有替换角色镜仅保留 assets/character_clean.png），并在提示词中移除 <Picture 1> 产品图引用、改为锁定保留原片前景物体的当前形态阶段与动作。"
+                )
+
         first_ref = norm_refs[0]
         # 纯角色/宠物反应镜（产品已出画，仅挂了角色定妆照作为 <Picture 1>）跳过产品外观剪影检查
         if planned_t2i_rel and first_ref == planned_t2i_rel and len(norm_refs) == 1:
@@ -1535,6 +1612,19 @@ def _validate_product_appearance_consistency(
         if subj_match:
             line = subj_match.group(0)
             words = re.findall(r"[a-z0-9]+", line.lower())
+            robot_parts = set(words) & _UNFOLDED_ROBOT_ANATOMY_WORDS
+            if len(robot_parts) >= 3:
+                summary_split = re.split(r"^\s*summary\s*:", shot.prompt, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)
+                action_body = summary_split[1] if len(summary_split) > 1 else ""
+                closed_match = _CLOSED_SHELL_STAGE_RE.search(action_body) if action_body else None
+                if closed_match and not _UNFOLDED_ACTION_STAGE_RE.search(action_body):
+                    closed_phrase = closed_match.group(0).strip()
+                    parts_preview = ", ".join(sorted(robot_parts)[:5])
+                    raise ValueError(
+                        f"镜头 {shot.shot_id} 处于闭合球体/外壳初始过渡阶段（“{closed_phrase}”），但同时挂靠了展开态产品参考图并在 <Subject 1> 中堆砌了展开态机器人肢体结构（{parts_preview}），"
+                        "会导致 H3 从开头就直接坍缩渲染出完整站立机器人；请将该闭合过渡镜的展开态产品图从 reference_images 移除（无角色镜设 [] 走 v2v），"
+                        "且提示词仅描述当前镜头真实可见的闭合外壳颜色、纹理与分缝动作（严禁提前描写尚未露出的头部与四肢）。"
+                    )
             mold_feats = set(words) & _PRODUCT_MOLD_STRUCTURE_WORDS
             subj1_by_product_ref.setdefault(first_ref, []).append((shot.shot_id, len(words), mold_feats))
 
@@ -1588,7 +1678,11 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
                 if not ref_path.exists() and (not planned_t2i_rel or norm_rel != planned_t2i_rel):
                     raise FileNotFoundError(f"镜头 {shot.shot_id} 的参考图不存在: {rel}")
 
-    _validate_product_appearance_consistency(enabled_shots, planned_t2i_rel=planned_t2i_rel)
+    _validate_product_appearance_consistency(
+        enabled_shots,
+        planned_t2i_rel=planned_t2i_rel,
+        keep_ref_product=note_keeps_reference_product(str(job.get("note") or "")),
+    )
 
     plan_path = root / "plan.json"
     tmp = plan_path.with_suffix(".json.tmp")

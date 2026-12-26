@@ -4690,6 +4690,236 @@ def test_deleted_job_race_during_dispatch_and_intermediate_cleanup(monkeypatch, 
     assert cleanup_expired_sessions() == 1
 
 
+def test_transforming_product_v2v_guard_and_micro_shot_pacing(monkeypatch, tmp_path):
+    """回归验证工单 fb_20261226_094256_74c7d0 & fb_20261226_092752_f025fd（变形玩具单图坍缩 + 超短碎切镜 39 帧重复拖沓）：
+    1. note_keeps_reference_product 精准识别「沿用参考变形机器人/原片产品」，不误伤「保留原声/保留原片金毛狗/运镜沿用原片」；
+    2. <1.15s 快切短镜对齐 22 帧（0.92s）而非一律强拉 39 帧（1.625s），且 >=1.2s 原有帧网格断言 100% 保持不变；
+    3. 沿用原片产品任务的 plan_draft.json 默认 reference_images=[]，save_remake_plan 拦截误挂静态产品图，放行原生 v2v / 纯替换角色图；
+    4. 换品模式下变形玩具的闭合球壳过渡镜若同时挂展开态机器人单图并堆砌头盔/四肢词会被精准拦截，分阶段（闭合镜 v2v + 展开镜 rv2v）正常放行；
+    5. composite_remake_masters 自动按底片真实时长裁掉超短镜尾帧冗余微动，成片总时长贴合原片节奏不膨胀。
+    """
+    from drama_studio import config as ds_config
+    from drama_studio.remake_agent import build_remake_analysis_prompt
+    from drama_studio.remake_store import create_remake_job, note_keeps_reference_product
+    from drama_studio.remake_worker import _choose_h3_grid_frames, composite_remake_masters
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    # 1. 备注语义判定精准性校验
+    assert note_keeps_reference_product("顶部加英文钩子，换卧室背景，沿用参考变形机器人、外观颜色不变") is True
+    assert note_keeps_reference_product("保留参考视频里的玩具，只换室外草坪场景") is True
+    assert note_keeps_reference_product("不换产品，只换卧室背景") is True
+    assert note_keeps_reference_product("保留发声玩具原声") is False
+    assert note_keeps_reference_product("沿用原片运镜和节奏，产品换成橙色跳跳球") is False
+    assert note_keeps_reference_product("只换客厅背景，保留原片金毛狗") is False
+    assert note_keeps_reference_product("按上传的产品图，外观颜色不变，换室外背景") is False
+
+    # 2. <1.15s 短镜对齐 22 帧网格校验
+    for short_d in (0.50, 0.70, 0.97, 1.10):
+        assert _choose_h3_grid_frames(short_d) == 22
+    assert _choose_h3_grid_frames(1.20) == 39
+
+    # 3. 构造「0.85s + 0.90s」两段高反差超短切镜参考视频与「沿用参考变形机器人」任务
+    s1_short = tmp_path / "short_s1.mp4"
+    s2_short = tmp_path / "short_s2.mp4"
+    _make_demo_clip(s1_short, "#0f172a", 720, 1280, 0.85, 24)
+    _make_demo_clip(s2_short, "#f8fafc", 720, 1280, 0.90, 24)
+    micro_ref = tmp_path / "micro_ref.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(s1_short),
+            "-i",
+            str(s2_short),
+            "-f",
+            "lavfi",
+            "-t",
+            "1.75",
+            "-i",
+            "sine=frequency=440:sample_rate=44100",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(micro_ref),
+        ],
+        check=True,
+    )
+    prod_png = tmp_path / "robot_expanded.png"
+    Image.new("RGB", (256, 256), (235, 110, 40)).save(prod_png)
+
+    keep_job = create_remake_job(
+        micro_ref,
+        prod_png,
+        title="篮球变形机器人换背景",
+        submitter="洪丽敏",
+        mode="remix",
+        note="顶部加英文钩子，换卧室背景，沿用参考变形机器人、外观颜色不变",
+    )
+    keep_jid = keep_job["job_id"]
+    keep_pre = preprocess_remake_job(keep_jid)
+    keep_root = remake_job_dir(keep_jid)
+
+    prompt_txt = build_remake_analysis_prompt(keep_pre, keep_root)
+    assert "原片产品保留模式" in prompt_txt
+    assert "total_frames: 22" in prompt_txt
+    brief_txt = (keep_root / "analysis_brief.md").read_text(encoding="utf-8")
+    assert "原片产品保留模式" in brief_txt
+
+    keep_draft = json.loads((keep_root / "plan_draft.json").read_text(encoding="utf-8"))
+    assert len(keep_draft["shots"]) == 2
+    assert all(s["total_frames"] == 22 for s in keep_draft["shots"])
+    assert all(s["reference_images"] == [] for s in keep_draft["shots"])
+
+    # 沿用原片产品模式下，若误把静态产品图塞入 reference_images 必须拦截
+    bad_keep_plan = RemakePlan(
+        job_id=keep_jid,
+        mode="remix",
+        shots=[
+            RemakeShotPlan(
+                shot_id="S01",
+                source_video="source_shots/S01.mp4",
+                total_frames=22,
+                prompt="subject_definitions: <Subject 1> from <Picture 1> is a robot.\nsummary: Hands hold robot.",
+                reference_images=["assets/product_clean.png"],
+            )
+        ],
+    )
+    with pytest.raises(ValueError) as keep_exc:
+        save_remake_plan(keep_jid, bad_keep_plan, queue_render=False)
+    assert "沿用原片产品" in str(keep_exc.value)
+
+    # 原生 v2v（reference_images=[]）正常通过校验
+    good_keep_plan = RemakePlan(
+        job_id=keep_jid,
+        mode="remix",
+        shots=[
+            RemakeShotPlan(
+                shot_id=s["shot_id"],
+                source_video=s["source_video"],
+                total_frames=s["total_frames"],
+                prompt=(
+                    "subject_definitions: N/A (preserve original foreground hands and transforming toy from source video).\n"
+                    "summary: First-person shot in a sunlit bedroom.\n"
+                    "retention_analysis: Strictly preserve original foreground object transformation stage and replace background.\n"
+                    "detailed_description: Cozy warm sunlit bedroom nightstand background.\n"
+                    "overall_soundscape: Crisp plastic clicks.\n"
+                    "non_diegetic_music: N/A"
+                ),
+                reference_images=[],
+            )
+            for s in keep_draft["shots"]
+        ],
+        subtitle=SubtitleOverlayPlan(enabled=False, bgm_volume=0.0, native_audio_volume=1.0),
+    )
+    save_remake_plan(keep_jid, good_keep_plan, queue_render=True)
+
+    # 4. 换品模式下：变形玩具在闭合球体初始镜强绑展开态机器人图 + 堆砌全身机器人肢体词 -> 必须拦截；分阶段挂图放行
+    swap_job = create_remake_job(
+        micro_ref,
+        prod_png,
+        title="换蓝色篮球变形机器人",
+        submitter="洪丽敏",
+        mode="remix",
+        note="换成蓝色篮球变形机器人，换卧室背景",
+    )
+    swap_jid = swap_job["job_id"]
+    preprocess_remake_job(swap_jid)
+
+    robot_subj1 = (
+        "<Subject 1> from <Picture 1> is a compact palm-sized blue basketball transforming robot toy featuring "
+        "molded pebbled blue shell panels, metallic grey chest, lime-green head with helmet crest and white visor eyes, "
+        "articulated forearms, waist joints, knee guards, fists, silver thighs, and curved shin shells with feet."
+    )
+    bad_transform_plan = RemakePlan(
+        job_id=swap_jid,
+        mode="remix",
+        shots=[
+            RemakeShotPlan(
+                shot_id="S01",
+                source_video="source_shots/S01.mp4",
+                total_frames=22,
+                prompt=(
+                    f"subject_definitions: {robot_subj1}\n"
+                    "summary: Two adult hands hold the mostly closed basketball form of <Subject 1> and pry the seam.\n"
+                    "detailed_description: Hands hold the nearly closed blue basketball sphere of <Subject 1>."
+                ),
+                reference_images=["assets/product_clean.png"],
+            ),
+            RemakeShotPlan(
+                shot_id="S02",
+                source_video="source_shots/S02.mp4",
+                total_frames=22,
+                prompt=(
+                    f"subject_definitions: {robot_subj1}\n"
+                    "summary: Hands present the fully transformed upright robot mode of <Subject 1>."
+                ),
+                reference_images=["assets/product_clean.png"],
+            ),
+        ],
+    )
+    with pytest.raises(ValueError) as tf_exc:
+        save_remake_plan(swap_jid, bad_transform_plan, queue_render=False)
+    assert "S01" in str(tf_exc.value)
+    assert "闭合球体/外壳" in str(tf_exc.value)
+
+    good_transform_plan = RemakePlan(
+        job_id=swap_jid,
+        mode="remix",
+        shots=[
+            RemakeShotPlan(
+                shot_id="S01",
+                source_video="source_shots/S01.mp4",
+                total_frames=22,
+                prompt=(
+                    "subject_definitions: N/A (closed matte blue pebbled basketball shell toy held in hands).\n"
+                    "summary: Two adult hands hold the closed blue pebbled basketball shell and pry the seam slightly.\n"
+                    "detailed_description: Remains in its closed shell form with zero robot head or limbs exposed yet."
+                ),
+                reference_images=[],
+            ),
+            RemakeShotPlan(
+                shot_id="S02",
+                source_video="source_shots/S02.mp4",
+                total_frames=22,
+                prompt=(
+                    f"subject_definitions: {robot_subj1}\n"
+                    "summary: Hands present the fully transformed upright robot mode of <Subject 1>.\n"
+                    "detailed_description: Fully transformed upright robot held over a warm bedroom nightstand."
+                ),
+                reference_images=["assets/product_clean.png"],
+            ),
+        ],
+    )
+    assert save_remake_plan(swap_jid, good_transform_plan, queue_render=True)["status"] == "queued_render"
+
+    # 5. 模拟副机返回 1.625s（39 帧）长切片时，composite_remake_masters 自动按源切镜真实时长（~0.85s+0.90s=1.75s）裁掉无引导尾帧
+    for sid, col in (("S01", "#0f766e"), ("S02", "#7c2d12")):
+        _make_demo_clip(keep_root / "generated_shots" / f"{sid}.mp4", col, 736, 1280, 1.625, 24)
+    clean_rel, _ = composite_remake_masters(keep_jid, good_keep_plan)
+    out_meta = probe_media(keep_root / clean_rel)
+    assert out_meta["has_audio"] is True
+    assert 1.55 <= out_meta["duration_sec"] <= 1.95, f"超短镜合成后应贴合原片 ~1.75s 而非膨胀到 3.25s，实测 {out_meta['duration_sec']:.3f}s"
+
+
+
 
 
 

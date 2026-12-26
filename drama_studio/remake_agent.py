@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from drama_studio import config
-from drama_studio.remake_store import get_remake_job, remake_job_dir, utc_now_iso
+from drama_studio.remake_store import (
+    get_remake_job,
+    note_keeps_reference_product,
+    remake_job_dir,
+    utc_now_iso,
+)
 
 
 class RemakeAgentError(RuntimeError):
@@ -333,7 +338,9 @@ def build_remake_analysis_prompt(
         "ai_generated": "AI 全新拟音+轻BGM (ai_generated：全片采用 H3 生成拟音 + 轻 BGM)",
     }
     audio_desc = audio_mode_map.get(audio_mode, audio_mode)
-    note = (job.get("note") or "").strip() or "无额外备注"
+    raw_note = (job.get("note") or "").strip()
+    note = raw_note or "无额外备注"
+    keep_ref_product = note_keeps_reference_product(raw_note)
     product_size_spec = str(job.get("product_size_spec") or "").strip()
     size_anchor_display = product_size_spec or "未单独填写（请严格按原片中物体与成年人手掌/宠物的真实比例锁死尺寸）"
 
@@ -414,14 +421,26 @@ def build_remake_analysis_prompt(
         f"- 产品专属音效干声: `{product_sfx_path}`（已绑定，相对路径 `assets/product_sfx.wav`）" if has_product_sfx else "- 产品专属音效干声: 未绑定",
         f"- 产品真实尺寸锚点: {size_anchor_display}",
         f"- 提单备注: {note}",
+        *(
+            [
+                "- 原片产品保留模式: **已开启**（备注明确要求沿用原片产品/不换产品 → 无替换角色镜必须设 `reference_images: []` 走原生 `v2v`，严禁把单张静态产品图挂入 `reference_images` 锁死原片连续变形或互动过程）"
+            ]
+            if keep_ref_product
+            else []
+        ),
         "",
         "## 极速 4 步执行流程",
         f"1. **单轮并行读取**：一次性并行调用 `read_file` 读取 {read_list}。",
-        f"2. **产品图洁净判定**：若 `{product_path}` 已干净（无中英文水印、促销文字、价格角标、箭头或杂乱背景），**直接复用** `{clean_prod_rel}`，不要重绘、不要拉起子智能体、不要重复读图；仅当存在明显文字水印或杂乱背景时，去字去杂底并保持原模具外形与配色 100% 一致，保存到 `{clean_prod_target_path}` 并将各镜产品图引用改为 `assets/product_clean.png`。",
-        f"3. **一次性写入 `{plan_path}`**（严格遵循下方精简 `RemakePlan` Schema 与 6 段 `Ref2VA` 规则，保留 `plan_draft.json` 中每个镜头的 `shot_id` / `source_video` / `total_frames`，严禁残留 `TODO`）：",
+        (
+            "2. **原片产品直留判定**：当前提单备注明确要求沿用参考原片中的产品本体（不换产品），**无需清洗或挂靠静态产品图**，直接进入下一步编写 `plan.json`。"
+            if keep_ref_product
+            else f"2. **产品图洁净判定**：若 `{product_path}` 已干净（无中英文水印、促销文字、价格角标、箭头或杂乱背景），**直接复用** `{clean_prod_rel}`，不要重绘、不要拉起子智能体、不要重复读图；仅当存在明显文字水印或杂乱背景时，去字去杂底并保持原模具外形与配色 100% 一致，保存到 `{clean_prod_target_path}` 并将各镜产品图引用改为 `assets/product_clean.png`。"
+        ),
+        f"3. **一次性写入 `{plan_path}`**（严格遵循下方精简 `RemakePlan` Schema 与 6 段 `Ref2VA` 规则，保留 `plan_draft.json` 中每个镜头的 `shot_id` / `source_video` / `total_frames`——尤其 `<1.15s` 快切短镜必须保持 `total_frames: 22` 贴合原片节奏，严禁擅自改大到 `39` 帧导致画面重复拖沓，严禁残留 `TODO`）：",
         "   - **6 段纯英文 `Ref2VA` 提示词结构（按序）**：`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music: N/A`；",
-        "   - `<Picture 1>` 严格对应产品图；`remix` 模式填写 `character_t2i`（浅灰 `#E6E6E6` 纯净棚拍底角色/宠物定妆照，`output_path: \"assets/character_clean.png\"`, `width: 1024, height: 1024, steps: 9, cfg: 1.0`），并在出现主角/宠物的镜头 `reference_images` 中加入 `assets/character_clean.png` 作为 `<Picture 2>`；**所有镜头（包括近景与手持特写镜）必须 100% 统一应用新背景、不得漏改原片背景**，替换原片中带卡通眼/人脸/贴纸的背景道具时须显式写 `plain unbranded minimalist props with zero cartoon eyes, zero faces, zero decals`；**替换宠物/主角体型必须与原片同量级（禁止跨体型换宠拉偏产品比例）**；",
-        "   - **产品尺寸与景别细节分级铁律（严防小件中远景膨胀 2 倍，同时严防产品退化为无纹理光面纯色剪影）**：① **跨镜 `<Subject 1>` 模具与尺寸 100% 恒定**：所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须**逐字复用完全一致的完整定义 = 英文物理尺寸锚点 + 产品标志性模具结构/表面凹槽纹理/花瓣棱面/发光灯环特征**（优先忠实转译上方「产品真实尺寸锚点」；对于 ≤8cm 小件如 5.5cm 弹力球，**严禁**用「半张猫脸/大半手掌」等宽泛易放大类比，必须用紧凑参照物如 `ping-pong-ball sized, smaller than a cat's paw, fits easily inside a closed fist`；形变产品需同时写清两种形态尺寸；**严禁**只在特写镜写模具纹理/灯环而在中远景镜的 `<Subject 1>` 中删减模具外观特征）；② **景别细节分级**：近景/手持特写与宠物低头贴近嗅闻的中近景，自然呈现产品的模具凹槽、纹理与灯环特征；中远景与远景快速运动镜保持与 `<Picture 1>` 一致的模具表面结构与远距自然柔和质感（如 `retaining its signature molded surface pattern and subtle LED accent naturally at distance without artificial zoom`），**严禁**写 `clearly visible` / `crisp macro detail` 强迫模型为画清微细节把小件放大 2 倍，同时**绝对严禁**写 `sphere silhouette` / `purely as a ... silhouette` / `strictly as a ... silhouette` / `plain smooth featureless` 等纯轮廓无纹理剪影词（否则会直接抹除 `<Picture 1>` 模具特征退化成光面纯色假球，`remake-submit-plan` 会直接拦截报错）；③ 每镜 `detailed_description` 显式写死 `strictly match the exact physical scale and screen footprint of the original object in the source video, keeping rigid consistent product proportions across every frame and shot without shrinking or enlarging`；",
+        "   - `<Picture 1>` 严格对应产品图（原生 `v2v` 无图镜除外）；`remix` 模式仅当需要替换宠物/人物主角时填写 `character_t2i`（浅灰 `#E6E6E6` 纯净棚拍底角色/宠物定妆照，`output_path: \"assets/character_clean.png\"`, `width: 1024, height: 1024, steps: 9, cfg: 1.0`），并在出现主角/宠物的镜头 `reference_images` 中加入 `assets/character_clean.png`；**所有镜头（包括近景与手持特写镜）必须 100% 统一应用新背景、不得漏改原片背景**，替换原片中带卡通眼/人脸/贴纸的背景道具时须显式写 `plain unbranded minimalist props with zero cartoon eyes, zero faces, zero decals`；**替换宠物/主角体型必须与原片同量级（禁止跨体型换宠拉偏产品比例）**；",
+        "   - **沿用原片产品 & 多形态/变形玩具防开头坍缩铁律（严禁单张展开态参考图锁死变形过程）**：① **沿用原片产品模式**：若提单备注明确要求沿用参考原片中的产品/不换产品（仅换背景/人物/加钩子），**严禁**将 `assets/product_clean.*` 或 `input/product.*` 挂入任何镜头的 `reference_images`（否则 `remake-submit-plan` 会直接拦截报错，且 H3 `rv2v` 会用静态单图把开头闭合球体直接覆盖成站立机器人）；无替换角色镜必须设 `reference_images: []` 自动走 H3 原生 `v2v`（有替换角色镜仅挂 `[\"assets/character_clean.png\"]`），提示词不写 `<Picture 1>` 产品引用，改为在 `retention_analysis` 与 `detailed_description` 中锁定保留原片前景手部与原物体在当前镜头的精确变形阶段、几何形态、配色纹理与动作（`strictly preserve the original foreground hands and the exact current transformation stage, geometry, color, and motion of the object from the source video`），仅彻底替换背景环境；② **变形/折叠/拆封多形态玩具换品**：即便需换新产品，若产品具有闭合/展开双形态（如篮球变形机器人、蛋形变形恐龙、折叠展开玩具）且单张 `product_clean` 仅展示**完全展开形态**（如站立机器人），逐镜核对 `contact_sheet.jpg`——凡原片处于**闭合球体/外壳初始或收拢过渡阶段**（尚未露出展开后的机器人头部与四肢内部结构）的镜头，**必须**从该镜 `reference_images` 移除展开态产品图（设 `[]` 走 `v2v` 或仅挂角色图），且提示词**严禁**提前堆砌头盔/护目镜/手臂/大腿/脚掌等展开态肢体词（否则 `remake-submit-plan` 会直接拦截），仅按目标产品外壳主色与纹理描述当前可见闭合外壳与分缝动作并显式加锁 `remains in its closed shell form with zero robot head or limbs exposed yet`；仅在原片已展开露出对应主体结构的镜头才挂靠展开态 `product_clean` 图并复用完整 `<Subject 1>` 定义；",
+        "   - **产品尺寸与景别细节分级铁律（严防小件中远景膨胀 2 倍，同时严防产品退化为无纹理光面纯色剪影）**：① **跨镜 `<Subject 1>` 模具与尺寸 100% 恒定**：所有挂靠了产品图（含 `<Picture 1>`）的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须**逐字复用完全一致的完整定义 = 英文物理尺寸锚点 + 产品标志性模具结构/表面凹槽纹理/花瓣棱面/发光灯环特征**（优先忠实转译上方「产品真实尺寸锚点」；对于 ≤8cm 小件如 5.5cm 弹力球，**严禁**用「半张猫脸/大半手掌」等宽泛易放大类比，必须用紧凑参照物如 `ping-pong-ball sized, smaller than a cat's paw, fits easily inside a closed fist`；**严禁**只在特写镜写模具纹理/灯环而在中远景镜的 `<Subject 1>` 中删减模具外观特征）；② **景别细节分级**：近景/手持特写与宠物低头贴近嗅闻的中近景，自然呈现产品的模具凹槽、纹理与灯环特征；中远景与远景快速运动镜保持与 `<Picture 1>` 一致的模具表面结构与远距自然柔和质感（如 `retaining its signature molded surface pattern and subtle LED accent naturally at distance without artificial zoom`），**严禁**写 `clearly visible` / `crisp macro detail` 强迫模型为画清微细节把小件放大 2 倍，同时**绝对严禁**写 `sphere silhouette` / `purely as a ... silhouette` / `strictly as a ... silhouette` / `plain smooth featureless` 等纯轮廓无纹理剪影词（否则会直接抹除 `<Picture 1>` 模具特征退化成光面纯色假球，`remake-submit-plan` 会直接拦截报错）；③ 每镜 `detailed_description` 显式写死 `strictly match the exact physical scale and screen footprint of the original object in the source video, keeping rigid consistent product proportions across every frame and shot without shrinking or enlarging`；",
         "   - **空镜/产品出画镜防脑补铁律**：逐镜核对 `contact_sheet.jpg`，若某镜原片中**产品已完全出画或从未出现**（如纯空地板过渡、纯环境镜、纯宠物/人物反应镜），① 必须将产品图从该镜 `reference_images` 移除（若该镜也无替换主角/宠物，直接设 `reference_images: []`，后端自动路由至 H3 原生无图 `v2v` 模式）；② 该镜 `prompt` 中**严禁**出现 `<Picture 1>`、`<Subject 1>`、产品名或「弹飞/出画后飞碟」等词汇，仅描述真实在画场景并显式写 `empty floor with no toy or product visible in frame`；",
         "   - 每镜固定 `steps: 25, width: 736, height: 1280, enabled: true`，忠实还原原片动作节奏与手部交互，末尾加去 AI 质感后缀：`Authentic raw unedited iPhone natural low-saturation tones, crisp realistic texture, subtle smartphone camera grain, zero over-saturated AI look, zero text, zero watermarks.`；",
         f"   - {audio_rule_line}",

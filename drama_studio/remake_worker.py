@@ -69,6 +69,7 @@ from drama_studio.remake_store import (
     load_remake_plan,
     mark_remake_job_failed,
     normalize_audio_to_wav,
+    note_keeps_reference_product,
     recover_interrupted_jobs,
     remake_job_dir,
     set_remake_meta,
@@ -76,7 +77,7 @@ from drama_studio.remake_store import (
 )
 from drama_studio.storage import probe_media
 
-H3_GRID_FRAMES = (39, 56, 73, 90, 107, 124)
+H3_GRID_FRAMES = (22, 39, 56, 73, 90, 107, 124)
 TIKTOK_OPTICAL_VF = (
     "scale=1080:1920:flags=lanczos:force_original_aspect_ratio=increase,"
     "crop=1080:1920,fps=30,setsar=1,"
@@ -192,10 +193,12 @@ def _analyze_reference_audio_shots(
 
 
 def _choose_h3_grid_frames(duration_sec: float) -> int:
-    """将镜头时长对齐到 H3 24fps 的 17k+5 黄金帧数网格（39~124 帧），避免向上多凑冗余帧。"""
-    target_frames = max(H3_GRID_FRAMES[0], round(duration_sec * 24.0))
-    candidates = [g for g in H3_GRID_FRAMES if g <= target_frames + 4]
-    return max(candidates) if candidates else H3_GRID_FRAMES[0]
+    """将镜头时长对齐到 H3 24fps 的 17k+5 黄金帧数网格（22~124 帧），避免 <1.15s 快切短镜强拉 39 帧造成尾帧停滞重复。"""
+    if duration_sec < 1.15:
+        return 22
+    target_frames = max(39, round(duration_sec * 24.0))
+    candidates = [g for g in H3_GRID_FRAMES if g >= 39 and g <= target_frames + 4]
+    return max(candidates) if candidates else 39
 
 
 def _split_long_scenes(
@@ -285,6 +288,7 @@ def _write_analysis_brief(
     }
     audio_mode_label = audio_mode_labels.get(audio_mode, audio_mode)
     audio_summary_text = (audio_summary or {}).get("summary") or ("存在音轨" if ref_audio_rel else "原视频无音轨")
+    keep_ref_product = note_keeps_reference_product(str(job.get("note") or ""))
 
     lines = [
         f"# 局域网复刻任务拉片简报：{job['title']} (`{job['job_id']}`)",
@@ -296,15 +300,23 @@ def _write_analysis_brief(
         f"- **绑定产品专属音效干声**：`{root / product_sfx_rel}`（已就绪，可用于 `audio_source: \"product_sfx\"` 零中文穿帮融入）" if has_product_sfx else "- **绑定产品专属音效干声**：无",
         f"- **产品真实尺寸锚点**：{str(job.get('product_size_spec') or '').strip() or '未填（请严格按原片中物体与人手/宠物的真实比例锁死尺寸，严禁跨镜忽大忽小）'}",
         f"- **同事备注**：{job['note'] or '（无额外备注）'}",
-        f"- **参考视频（仅底片元数据，严禁 read_file 读取整条 mp4）**：`{root / job['reference_video_rel']}` ({meta['width']}x{meta['height']} @ {meta['fps']:.1f}fps, {meta['duration_sec']:.2f}s)",
-        f"- **参考原声音频（必听）**：`{root / ref_audio_rel}`（{audio_summary_text}）" if ref_audio_rel else f"- **参考原声音频**：无音轨（{audio_summary_text}）",
-        f"- **上传产品图**：`{root / prod_rel}`",
-        f"- **默认产品纯净图位置**：`{root / default_prod_ref}`（若原图带文字/杂乱背景，请先去字抠底覆盖到此路径）",
-        f"- **全片总览拼图**：`{root / contact_sheet_rel}`",
-        "",
-        "## 已切分并对齐 H3 帧网格的镜头列表",
-        "",
     ]
+    if keep_ref_product:
+        lines.append(
+            "- **原片产品保留模式**：已开启（备注明确要求沿用原片产品/不换产品 → 各镜默认设 `reference_images: []` 走 H3 原生 `v2v` 完整保留原片全阶段形态与变形过程，严禁强塞单张静态产品图锁死姿态）"
+        )
+    lines.extend(
+        [
+            f"- **参考视频（仅底片元数据，严禁 read_file 读取整条 mp4）**：`{root / job['reference_video_rel']}` ({meta['width']}x{meta['height']} @ {meta['fps']:.1f}fps, {meta['duration_sec']:.2f}s)",
+            f"- **参考原声音频（必听）**：`{root / ref_audio_rel}`（{audio_summary_text}）" if ref_audio_rel else f"- **参考原声音频**：无音轨（{audio_summary_text}）",
+            f"- **上传产品图**：`{root / prod_rel}`",
+            f"- **默认产品纯净图位置**：`{root / default_prod_ref}`（若原图带文字/杂乱背景，请先去字抠底覆盖到此路径）",
+            f"- **全片总览拼图**：`{root / contact_sheet_rel}`",
+            "",
+            "## 已切分并对齐 H3 帧网格的镜头列表",
+            "",
+        ]
+    )
     for row in shot_rows:
         audio_tag = row.get("audio_hint") or "无音轨"
         if row.get("audio_rms_db") is not None:
@@ -333,6 +345,7 @@ def _write_analysis_brief(
             f"3. 参考 `{root / 'plan_draft.json'}` 编写最终 `{root / 'plan.json'}`：",
             "   - 每镜补全 6 段英文 `Ref2VA` 提示词；若为 `remix` 模式可填写 `character_t2i` 让副机自动先出浅灰底宠物/主角定妆照，并在出现主角/宠物的镜头 `reference_images` 中加入 `assets/character_clean.png`；",
             "   - **空镜/产品出画镜**：若原片某镜产品已出画或未出现，必须将该镜 `reference_images` 移除产品图（纯空镜可设 `[]` 自动走 H3 原生 `v2v`），且提示词严禁引用 `<Picture 1>` / `<Subject 1>` 或产品名称；",
+            "   - **沿用原片产品与多形态/变形玩具防坍缩铁律**：① 若备注明确要求「沿用参考/原片产品、不换产品」（仅换背景/人物），无替换角色镜必须设 `reference_images: []` 走原生 `v2v`（有替换角色镜仅挂 `[\"assets/character_clean.png\"]`），严禁挂靠单张静态产品图锁死原片连续变形或互动过程；② 即便需换新产品，若属于变形/折叠/拆封多形态玩具且单张 `product_clean` 仅展示完全展开态（如站立机器人），对原片处于闭合球壳/收拢初始态的过渡镜必须移除展开态产品图（设 `[]` 走 `v2v` 或仅挂角色图），提示词仅描述当前可见闭合外壳颜色纹理与分缝动作，严禁提前堆砌尚未露出的机器人头部与四肢词；③ 严格保留 `plan_draft.json` 中 `<1.15s` 快切短镜对齐的 `total_frames: 22`，严禁擅自拉大到 `39` 帧造成画面停滞重复；",
             "   - **小件防放大与模具保真平衡**：所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须逐字复用完整的「尺寸锚点 + 模具凹槽/花瓣/纹理/灯环特征」（严禁跨镜删减）；中远景 `detailed_description` 保持远距自然模具质感，严禁写 `clearly visible` 强迫放大画微细节，也严禁写 `purely/strictly as a ... silhouette`、`sphere silhouette` 或 `plain smooth featureless` 等纯轮廓剪影词抹除产品模具结构；",
             "   - **音频保留策略（防产品专属声音丢失）**：",
             "     - 若提单选了 `product_sfx`（且存在 `assets/product_sfx.wav`）：保持 `plan.audio_source = \"product_sfx\"`、`plan.product_sfx_path = \"assets/product_sfx.wav\"`、`plan.audio_dedupe` 按提单设置、`subtitle.bgm_volume = 0.0`、`subtitle.native_audio_volume = 1.0`；非产品发声的纯过渡/对话镜头可在单镜设 `audio_source = \"generated\"`；",
@@ -363,9 +376,12 @@ def _write_analysis_brief(
 
     draft_shots: list[RemakeShotPlan] = []
     for row in shot_rows:
-        refs = [default_prod_ref]
-        if job["mode"] == "remix":
-            refs.append("assets/character_clean.png")
+        if keep_ref_product:
+            refs: list[str] = []
+        else:
+            refs = [default_prod_ref]
+            if job["mode"] == "remix":
+                refs.append("assets/character_clean.png")
         draft_shots.append(
             RemakeShotPlan(
                 shot_id=row["shot_id"],
@@ -801,25 +817,35 @@ def composite_remake_masters(job_id: str, plan: RemakePlan) -> tuple[str, str]:
 
     for idx, (shot, gen_clip) in enumerate(shot_items):
         gen_info = probe_media(gen_clip)
-        dur = max(0.3, float(gen_info["duration_sec"] or 2.0))
+        gen_dur = max(0.3, float(gen_info["duration_sec"] or 2.0))
+        src_clip = (root / shot.source_video).resolve()
+        src_info: dict[str, Any] | None = None
+        if src_clip.exists():
+            try:
+                src_info = probe_media(src_clip)
+            except Exception:
+                src_info = None
+        src_dur = float((src_info or {}).get("duration_sec") or 0.0)
+        need_trim_tail = bool(src_info and src_dur >= 0.35 and (gen_dur - src_dur) > 0.06)
+        dur = round(src_dur, 3) if need_trim_tail else gen_dur
         total_est_dur += dur
 
         gen_in = input_idx
         cmd.extend(["-i", str(gen_clip)])
         input_idx += 1
-        filter_parts.append(f"[{gen_in}:v]{TIKTOK_OPTICAL_VF}[v{idx}]")
+        if need_trim_tail:
+            filter_parts.append(f"[{gen_in}:v]trim=0:{dur:.3f},setpts=PTS-STARTPTS,{TIKTOK_OPTICAL_VF}[v{idx}]")
+        else:
+            filter_parts.append(f"[{gen_in}:v]{TIKTOK_OPTICAL_VF}[v{idx}]")
 
         eff_source = plan.audio_source if shot.audio_source == "inherit" else shot.audio_source
-        src_clip = (root / shot.source_video).resolve()
         src_in: int | None = None
         src_has_audio = False
-        if eff_source in ("source", "mix") and src_clip.exists():
-            src_info = probe_media(src_clip)
-            if src_info.get("has_audio"):
-                src_in = input_idx
-                cmd.extend(["-i", str(src_clip)])
-                input_idx += 1
-                src_has_audio = True
+        if eff_source in ("source", "mix") and src_info and src_info.get("has_audio"):
+            src_in = input_idx
+            cmd.extend(["-i", str(src_clip)])
+            input_idx += 1
+            src_has_audio = True
 
         gen_has_audio = bool(gen_info.get("has_audio"))
         use_dedupe = bool(plan.audio_dedupe)
