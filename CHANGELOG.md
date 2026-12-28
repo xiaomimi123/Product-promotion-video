@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-29（自动修复批次 `af_20261229_023001_a351f6` · 根治仅换鞋衣配饰诉求误走 `rv2v` 与同款多色同框展开/折叠错位串色问题）
+- **根治质检工单 `fb_20261228_091432_01b1ce`（关联任务 `rm_20261226_143012_58c85d`，员工备注「换一个鞋子，其他都保持不变」，原片红/绿/玫粉 3 个同款异色飞碟球同框时 S01 脚踩红色展开飞碟被单张玫粉色展开态参考图错染成玫粉色、S02/S04 又变回红色）**：
+  - **仅换鞋衣配饰且其他不变自动路由原生 `v2v`（`drama_studio/remake_store.py`）**：扩充 `note_keeps_reference_product()` 精准识别「换一个鞋子/衣服/字幕，其他都保持不变」及「保留原片三个球各自颜色 / 勿改玩具颜色」等局部非产品修改诉求（严格排除「只换产品/按上传产品图」等正常换品备注零误伤），预处理生成 `plan_draft.json` 时自动默认 `reference_images: []` 走 H3 原生 `v2v` 完整保留原片各色玩具原貌。
+  - **同款异色多件同框 & 折叠/展开错位防串色双层护栏（`drama_studio/remake_store.py`、`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`）**：升级接单提示词与拉片简报规则，并在 `save_remake_plan()` 新增两项静态硬校验——① 拦截提示词写 `Swap only the person's footwear/clothing...`（不换产品）却仍挂载静态产品参考图的矛盾方案；② 拦截同款异色双形态玩具同框时，目标色 `<Subject 1>` 在本镜处于折叠圆球态而同框存在另一颜色展开飞碟却强挂单色展开态参考图的串色高危方案。
+  - 新增针对性回归测试 `test_multicolor_cooccurrence_and_wardrobe_only_v2v_guard`（`tests/test_remake_workbench.py`），并将根因避坑规则记入 `docs/LESSONS.md`。
+
 ## 2026-12-28（前端 v1.24.0 · 全栈架构规范化升级：P0~P3 静态/真浏览器双门禁 + Orca 统一派单器 + 前后端与单测模块化 + SQLite 热备份）
 - **P0 前端静态硬门禁与真浏览器冒烟验收（`scripts/check_frontend_static.mjs`、`scripts/smoke_check_8767.mjs`、`drama_studio/cli.py` `smoke-web`、`AGENTS.md`）**：
   - 新增零依赖 JS 静态检查器，在 `pytest` 阶段自动拦截语法错误、ES Module 导入符号/版本号不一致、未定义裸函数调用以及 HTML/JS 间拼错的 `$("id")`（首轮即揪出并修复 `remake.js` 切离配音页时的 `dubGalleryList -> dubJobList` 拼写偏差）。

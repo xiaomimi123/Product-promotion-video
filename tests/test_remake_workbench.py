@@ -2495,3 +2495,216 @@ def test_transforming_product_v2v_guard_and_micro_shot_pacing(monkeypatch, tmp_p
     out_meta = probe_media(keep_root / clean_rel)
     assert out_meta["has_audio"] is True
     assert 1.55 <= out_meta["duration_sec"] <= 1.95, f"超短镜合成后应贴合原片 ~1.75s 而非膨胀到 3.25s，实测 {out_meta['duration_sec']:.3f}s"
+
+
+def test_multicolor_cooccurrence_and_wardrobe_only_v2v_guard(monkeypatch, tmp_path):
+    """回归验证工单 fb_20261228_091432_01b1ce（rm_20261226_143012_58c85d ·「换一个鞋子，其他都保持不变」+ 红绿玫粉三球同框 S01 串色）：
+    1. note_keeps_reference_product 精准识别「换一个鞋子，其他都保持不变」及「仅换鞋子，保留原片红绿粉三个球各自颜色，勿改玩具颜色」，不误伤正常换品备注；
+    2. 仅换鞋衣配饰且其他不变的任务在 plan_draft.json 默认 reference_images=[] 走 v2v，save_remake_plan 拦截误挂静态产品图；
+    3. 即使备注简写为「换白色运动鞋」（未触发全局 keep_ref_product），save_remake_plan 也会静态拦截：
+       (a) 提示词写 Swap only the person's footwear/clothing 却仍挂载静态产品参考图；
+       (b) 同款异色多件同框时，<Subject 1>（如玫粉色展开飞碟参考图）在本镜处于折叠圆球态，而同框存在另一颜色展开飞碟（如 red flat flower-shaped saucer），防止 H3 按展开形状把参考图颜色错染到异色飞碟上；
+    4. 单品正常替换、目标颜色自身已展开为飞碟的多色同框镜及纯 v2v 镜正常放行零误伤。
+    """
+    from drama_studio import config as ds_config
+    from drama_studio.remake_agent import build_remake_analysis_prompt
+    from drama_studio.remake_store import create_remake_job, note_keeps_reference_product
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    # 1. 备注语义识别与边界防误伤校验
+    assert note_keeps_reference_product("换一个鞋子，其他都保持不变") is True
+    assert note_keeps_reference_product("只换鞋子，其他不变") is True
+    assert note_keeps_reference_product("除了换一双白色运动鞋，其余都保持不变") is True
+    assert note_keeps_reference_product("仅换鞋子，保留原片红绿粉三个球各自颜色，勿改玩具颜色") is True
+    assert note_keeps_reference_product("换件衣服，不要改玩具") is True
+    assert note_keeps_reference_product("原片三个球颜色保持不变") is True
+
+    assert note_keeps_reference_product("只换产品，其他都保持不变") is False
+    assert note_keeps_reference_product("换一个鞋子，产品换成蓝色飞碟球") is False
+    assert note_keeps_reference_product("按上传的产品图，外观颜色不变，换室外背景") is False
+    assert note_keeps_reference_product("换室外草坪背景，不要改产品颜色") is False
+    assert note_keeps_reference_product("保留原片球的弹跳动作") is False
+    assert note_keeps_reference_product("只换客厅背景，保留原片金毛狗") is False
+
+    # 2. 还原工单现场备注「换一个鞋子，其他都保持不变」全链路路由校验
+    ref_mp4 = tmp_path / "ref_three_balls.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_jpg = tmp_path / "pink_saucer_open.jpg"
+    Image.new("RGB", (256, 256), (245, 70, 165)).save(prod_jpg, format="JPEG")
+
+    shoe_job = create_remake_job(
+        ref_mp4,
+        prod_jpg,
+        title="主图09 · 纯换品 · 1226-1430",
+        submitter="洪丽敏",
+        mode="swap",
+        audio_mode="preserve_source",
+        note="换一个鞋子，其他都保持不变",
+    )
+    shoe_jid = shoe_job["job_id"]
+    shoe_pre = preprocess_remake_job(shoe_jid)
+    shoe_root = remake_job_dir(shoe_jid)
+
+    prompt_txt = build_remake_analysis_prompt(shoe_pre, shoe_root)
+    assert "原片产品保留模式: **已开启**" in prompt_txt
+    assert "同款多色同框防串色" in prompt_txt
+    brief_txt = (shoe_root / "analysis_brief.md").read_text(encoding="utf-8")
+    assert "原片产品保留模式" in brief_txt
+    assert "同款多色同框防串色" in brief_txt
+
+    shoe_draft = json.loads((shoe_root / "plan_draft.json").read_text(encoding="utf-8"))
+    assert all(s["reference_images"] == [] for s in shoe_draft["shots"])
+    s0 = shoe_draft["shots"][0]
+
+    pink_saucer_subj1 = (
+        "<Subject 1> is the hot-pink six-petal transforming pop-up ball-to-saucer toy shown in <Picture 1>, "
+        "adult-palm-sized when folded into a compact round sphere (about 14cm diameter) and flat disc-sized when pressed open "
+        "into a flower-shaped saucer (about 22cm across), featuring a hexagonal hot-pink center cap with a bright circular yellow button, "
+        "six curved hot-pink petals with molded diagonal parallel rib grooves, black outer edge bumpers, and bright yellow inner rim accents."
+    )
+
+    with pytest.raises(ValueError) as keep_exc:
+        save_remake_plan(
+            shoe_jid,
+            RemakePlan(
+                job_id=shoe_jid,
+                mode="swap",
+                shots=[
+                    RemakeShotPlan(
+                        shot_id=s0["shot_id"],
+                        source_video=s0["source_video"],
+                        total_frames=s0["total_frames"],
+                        prompt=f"subject_definitions:\n{pink_saucer_subj1}\nsummary:\nSwap footwear.\ndetailed_description:\nSneaker steps on saucer.",
+                        reference_images=["assets/product_clean.jpg"],
+                    )
+                ],
+            ),
+            queue_render=False,
+        )
+    assert "沿用原片产品" in str(keep_exc.value)
+
+    good_v2v_plan = RemakePlan(
+        job_id=shoe_jid,
+        mode="swap",
+        audio_source="source",
+        shots=[
+            RemakeShotPlan(
+                shot_id=s["shot_id"],
+                source_video=s["source_video"],
+                total_frames=s["total_frames"],
+                prompt=(
+                    "subject_definitions:\nNo product reference image is used; preserve all original toys and their exact colors from the source video.\n"
+                    "summary:\nSwap only the person's footwear to a white-and-navy low-top leather sneaker while keeping the red flat saucer, neon green ball, and hot-pink ball unchanged.\n"
+                    "retention_analysis:\nStrictly preserve all three toys' exact colors, folding stages, and bounce timing from the source video.\n"
+                    "detailed_description:\nA foot in light blue jeans wearing a clean white-and-navy sneaker presses the red flat flower-shaped saucer while the hot-pink and neon green folded balls stay unchanged on the beige carpet.\n"
+                    "overall_soundscape:\nSoft indoor footstep on carpet.\n"
+                    "non_diegetic_music: N/A"
+                ),
+                reference_images=[],
+            )
+            for s in shoe_draft["shots"]
+        ],
+    )
+    assert save_remake_plan(shoe_jid, good_v2v_plan, queue_render=True)["status"] == "queued_render"
+
+    # 3. 即使备注仅写「换白色运动鞋」（未触发全局 keep_ref_product），静态护栏依然精准拦截两类串色方案
+    partial_job = create_remake_job(
+        ref_mp4,
+        prod_jpg,
+        title="简短换鞋备注多色同框",
+        submitter="洪丽敏",
+        mode="swap",
+        note="换白色运动鞋",
+    )
+    partial_jid = partial_job["job_id"]
+    preprocess_remake_job(partial_jid)
+    partial_draft = json.loads((remake_job_dir(partial_jid) / "plan_draft.json").read_text(encoding="utf-8"))
+    ps0, ps1 = partial_draft["shots"][0], partial_draft["shots"][1]
+
+    # 3a. 拦截「Swap only the person's footwear ...」却仍挂载静态产品参考图
+    with pytest.raises(ValueError) as wardrobe_exc:
+        save_remake_plan(
+            partial_jid,
+            RemakePlan(
+                job_id=partial_jid,
+                mode="swap",
+                shots=[
+                    RemakeShotPlan(
+                        shot_id=ps0["shot_id"],
+                        source_video=ps0["source_video"],
+                        total_frames=ps0["total_frames"],
+                        prompt=(
+                            f"subject_definitions:\n{pink_saucer_subj1}\n"
+                            "summary:\nSwap only the person's footwear from the beige boot to a white sneaker while keeping all three pop-up toys identical to the source video.\n"
+                            "detailed_description:\nThe white sneaker presses <Subject 1> flat open into its six-petal saucer form."
+                        ),
+                        reference_images=["assets/product_clean.jpg"],
+                    )
+                ],
+            ),
+            queue_render=False,
+        )
+    assert "仅替换鞋子/服饰配件" in str(wardrobe_exc.value)
+
+    # 3b. 拦截同款异色多件同框串色：<Subject 1>（玫粉色展开参考图）处于折叠圆球态，而同框存在红色展开飞碟
+    with pytest.raises(ValueError) as cross_dye_exc:
+        save_remake_plan(
+            partial_jid,
+            RemakePlan(
+                job_id=partial_jid,
+                mode="swap",
+                shots=[
+                    RemakeShotPlan(
+                        shot_id=ps0["shot_id"],
+                        source_video=ps0["source_video"],
+                        total_frames=ps0["total_frames"],
+                        prompt=(
+                            f"subject_definitions:\n{pink_saucer_subj1}\n"
+                            "summary:\nTop-down living room view with a white sneaker stepping onto the red saucer next to <Subject 1>.\n"
+                            "retention_analysis:\nPreserve top-down camera framing and foot press timing.\n"
+                            "detailed_description:\nA person's right leg wearing a white sneaker steps down onto the red flat flower-shaped saucer toy, "
+                            "while just above it sit the neon green pop-up ball and <Subject 1> in its compact folded round ball state on the beige carpet."
+                        ),
+                        reference_images=["assets/product_clean.jpg"],
+                    )
+                ],
+            ),
+            queue_render=False,
+        )
+    assert "另一颜色的展开态飞碟" in str(cross_dye_exc.value)
+    assert "red flat flower-shaped saucer toy" in str(cross_dye_exc.value)
+
+    # 4. 合法正例零误伤校验：S01 异色展开冲突镜走 v2v，S02 目标色自身已展开为飞碟（或单品替换掉 original red flat saucer）正常走 rv2v
+    mixed_valid_plan = RemakePlan(
+        job_id=partial_jid,
+        mode="swap",
+        shots=[
+            RemakeShotPlan(
+                shot_id=ps0["shot_id"],
+                source_video=ps0["source_video"],
+                total_frames=ps0["total_frames"],
+                prompt=(
+                    "subject_definitions:\nNo product reference image is used in this shot.\n"
+                    "summary:\nWhite sneaker steps onto the red flat saucer while the hot-pink and green folded balls stay unchanged.\n"
+                    "detailed_description:\nA white sneaker presses the red flat flower-shaped saucer toy on the beige carpet."
+                ),
+                reference_images=[],
+            ),
+            RemakeShotPlan(
+                shot_id=ps1["shot_id"],
+                source_video=ps1["source_video"],
+                total_frames=ps1["total_frames"],
+                prompt=(
+                    f"subject_definitions:\n{pink_saucer_subj1}\n"
+                    "summary:\nKeep indoor physics identical while preserving <Subject 1> flattened open on the carpet.\n"
+                    "retention_analysis:\nReplace the original red flat saucer toy if needed while keeping <Subject 1> faithful to <Picture 1>.\n"
+                    "detailed_description:\n<Subject 1> lies flattened open in its full six-petal flower-shaped saucer form in the lower foreground next to the neon green flat saucer."
+                ),
+                reference_images=["assets/product_clean.jpg"],
+            ),
+        ],
+    )
+    assert save_remake_plan(partial_jid, mixed_valid_plan, queue_render=True)["status"] == "queued_render"

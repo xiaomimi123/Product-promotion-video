@@ -1507,7 +1507,12 @@ _SUBJECT1_PICTURE1_LINE_RE = re.compile(
 )
 
 _NOTE_EXPLICIT_SWAP_PRODUCT_RE = re.compile(
-    r"(?:产品|玩具|商品)\s*(?:换成|改为|替换成|替换为|改成)",
+    r"(?:"
+    r"(?:产品|玩具|商品)\s*(?:换成|改为|替换成|替换为|改成)"
+    r"|(?:按|照|根据|参考)\s*(?:上传的?|所选的?|这张)\s*(?:产品图|商品图|主图|白底图)"
+    r"|(?<!不)(?<!不用)(?<!不要)(?<!勿)(?<!别)(?<!无需)(?:只\s*|仅\s*)?(?<!不)(?<!不用)(?<!不要)(?<!勿)(?<!别)(?<!无需)(?:换|替换|更换)\s*(?:产品|玩具|商品)"
+    r"|(?:换成|替换成|改为|改成)\s*(?:上传的?|所选的?|我们的?|新)\s*(?:产品|玩具|商品)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -1517,13 +1522,86 @@ _NOTE_KEEP_REF_PRODUCT_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:保留|保持|使用|用回)\s*(?:参考|原片|原视频)(?:视频|片中|里|中|的)*\s*(?:产品|玩具|商品|机器人|变形\S{0,8}|主体|同款|原物)(?!\s*(?:原声|音效|声音|配音|音轨|音乐|节奏|动作|运镜))",
+        r"(?:保留|保持|使用|用回)\s*(?:参考|原片|原视频)(?:视频|片中|里|中|的)*\s*(?:[^，,。；;\n]{0,10})?(?:产品|玩具|商品|机器人|变形\S{0,8}|飞碟\S{0,4}|球|主体|同款|原物)(?!\s*(?:的)?\s*(?:[a-zA-Z0-9\u4e00-\u9fff]{0,4})?(?:原声|音效|声音|配音|音轨|音乐|节奏|动作|运镜|轨迹|物理))",
         re.IGNORECASE,
     ),
     re.compile(
         r"(?:不换|不更换|不替换|无需更换|不用换)\s*(?:产品|玩具|商品)",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"(?:勿改|不改|不要改|别改|不用改)\s*(?:(?:原片|原视频|参考|片中|画面里)(?:的)?\s*(?:[^，,。；;\n]{0,8})?(?:产品|玩具|商品|球)|(?:玩具|各色球|三个球)(?:的)?(?:各自)?(?:颜色|外观|原色)?)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:只|仅)?\s*(?:换|改)[^。；;\n]{0,10}(?:鞋子|鞋|运动鞋|拖鞋|靴子|衣服|上衣|裤子|穿搭|袖子)[，,、\s]+(?:勿改|不改|不要改|别改|不用改)\s*(?:产品|玩具|商品|球)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:原片|原视频|参考|片中|画面里)(?:的)?\s*(?:[^，,。；;\n]{0,8})?(?:产品|玩具|商品|球)(?!图)(?:本体|本身|外观|颜色|各自颜色|款式)?\s*(?:全部|全都|都|均|一律)?\s*(?:保持不变|不变|不改|不动|保留原色|保留原样)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:[，,。；;\s]*)(?:除了)?\s*(?:只|仅|只要|只需)?\s*(?:换|改|替换|更换)(?:一个|一下|一双|一件|一条|一套|个|双|件|条)?\s*"
+        r"(?:(?!(?:产品|玩具|商品|球|飞碟|机器人))[a-zA-Z0-9\u4e00-\u9fff]{0,6})?"
+        r"(?:鞋子|鞋|运动鞋|球鞋|拖鞋|靴子|衣服|上衣|裤子|穿搭|服装|袖子|袜子|手套|美甲|指甲|钩子|字幕|文案|贴字)"
+        r"\s*[，,。；;\s]+"
+        r"(?:其他|其余|别的|剩下的?)(?:东西|地方|部分|内容|元素|画面|物体|玩具|产品)?\s*(?:全部|全都|都|均|一律)?\s*(?:保持不变|不变|不动|不要变|不要动|别动|不用变|不用改|原样|照旧|保留)(?:[，,。；;！!\s]*)$",
+        re.IGNORECASE,
+    ),
+)
+
+_NON_PRODUCT_ONLY_SWAP_PROMPT_RE = re.compile(
+    r"\b(?:swap|replace|change|modify)\s+only\s+(?:the\s+)?(?:person'?s\s+|model'?s\s+|wearer'?s\s+|human'?s\s+|user'?s\s+)?(?:original\s+)?"
+    r"(?:footwear|shoes?|sneakers?|boots?|slippers?|sandals?|socks?|clothing|clothes|outfit|shirt|top|pants|jeans|trousers|sleeves?|gloves?|nails?|manicure)\b",
+    re.IGNORECASE,
+)
+
+_UNFOLDED_SAUCER_MOLD_WORDS = frozenset({"saucer", "saucers", "disc", "petal", "petals"})
+
+_COLOR_FAMILY_MAP: dict[str, str] = {
+    "pink": "pink",
+    "magenta": "pink",
+    "rose": "pink",
+    "fuchsia": "pink",
+    "red": "red",
+    "crimson": "red",
+    "scarlet": "red",
+    "green": "green",
+    "lime": "green",
+    "blue": "blue",
+    "navy": "blue",
+    "cyan": "blue",
+    "teal": "blue",
+    "yellow": "yellow",
+    "gold": "yellow",
+    "orange": "orange",
+    "purple": "purple",
+    "violet": "purple",
+}
+
+_SUBJECT1_FOLDED_BALL_STATE_RE = re.compile(
+    r"<Subject\s+1>[^.\n]{0,90}\b(?:"
+    r"(?:in\s+(?:its\s+)?)?(?:compact\s+|closed\s+|folded\s+|unopened\s+){1,3}(?:round\s+|spherical\s+)?(?:ball|sphere)\s*(?:state|form|mode)?"
+    r"|(?:folded|closed)\s+into\s+a\s+(?:[a-z0-9-]+\s+){0,3}(?:ball|sphere)"
+    r")",
+    re.IGNORECASE,
+)
+
+_SUBJECT1_UNFOLDED_SAUCER_STATE_RE = re.compile(
+    r"<Subject\s+1>[^.\n]{0,90}\b(?:"
+    r"(?:flattened|pressed|popped|opened)\s+(?:flat\s+|open\s+)*(?:into|as)\b[^.\n]{0,50}\b(?:saucer|disc)"
+    r"|(?:lies?|rests?|sits?|visible)\s+(?:flattened|flat|open)\b[^.\n]{0,50}\b(?:saucer|disc)"
+    r"|as\s+a\s+(?:flat|flattened|open|six-petal|flower-shaped)\b[^.\n]{0,40}\b(?:saucer|disc)"
+    r")",
+    re.IGNORECASE,
+)
+
+_COLORED_UNFOLDED_SAUCER_RE = re.compile(
+    r"\b(?<!original\s)(?P<color>hot-pink|pink|magenta|rose|fuchsia|red|crimson|scarlet|neon\s+green|lime\s+green|green|lime|royal\s+blue|sky\s+blue|blue|cyan|yellow|orange|purple|violet)"
+    r"\s+(?:flat|flattened|open|unfolded|pressed-open|expanded|six-petal|flower-shaped)"
+    r"(?:\s+[a-z0-9-]+){0,4}\s+(?:saucer|disc)(?:\s+toy)?\b",
+    re.IGNORECASE,
 )
 
 _UNFOLDED_ROBOT_ANATOMY_WORDS = frozenset(
@@ -1586,19 +1664,28 @@ def _validate_product_appearance_consistency(
         if not shot.reference_images:
             continue
         norm_refs = [str(r or "").replace("\\", "/").lstrip("./") for r in shot.reference_images]
-        if keep_ref_product:
-            non_char_refs = [r for r in norm_refs if not (planned_t2i_rel and r == planned_t2i_rel)]
-            if non_char_refs:
-                raise ValueError(
-                    f"当前任务备注明确要求沿用原片产品/不换产品，镜头 {shot.shot_id} 不得将静态产品参考图（{non_char_refs[0]}）挂入 reference_images，"
-                    "否则 H3 rv2v 会用单张静态姿态覆盖原片连续变形或互动过程；无新增替换角色的镜头请设 reference_images=[] 走原生 v2v"
-                    "（有替换角色镜仅保留 assets/character_clean.png），并在提示词中移除 <Picture 1> 产品图引用、改为锁定保留原片前景物体的当前形态阶段与动作。"
-                )
+        non_char_refs = [r for r in norm_refs if not (planned_t2i_rel and r == planned_t2i_rel)]
+        if keep_ref_product and non_char_refs:
+            raise ValueError(
+                f"当前任务备注明确要求沿用原片产品/不换产品，镜头 {shot.shot_id} 不得将静态产品参考图（{non_char_refs[0]}）挂入 reference_images，"
+                "否则 H3 rv2v 会用单张静态姿态覆盖原片连续变形或互动过程；无新增替换角色的镜头请设 reference_images=[] 走原生 v2v"
+                "（有替换角色镜仅保留 assets/character_clean.png），并在提示词中移除 <Picture 1> 产品图引用、改为锁定保留原片前景物体的当前形态阶段与动作。"
+            )
 
         first_ref = norm_refs[0]
         # 纯角色/宠物反应镜（产品已出画，仅挂了角色定妆照作为 <Picture 1>）跳过产品外观剪影检查
-        if planned_t2i_rel and first_ref == planned_t2i_rel and len(norm_refs) == 1:
+        if not non_char_refs:
             continue
+        prod_ref = non_char_refs[0]
+
+        non_prod_swap_match = _NON_PRODUCT_ONLY_SWAP_PROMPT_RE.search(shot.prompt)
+        if non_prod_swap_match:
+            bad_clause = non_prod_swap_match.group(0).strip()
+            raise ValueError(
+                f"镜头 {shot.shot_id} 的提示词声明仅替换鞋子/服饰配件（“{bad_clause}”）而不更换原片产品，但 reference_images 仍挂载了静态产品图（{prod_ref}），"
+                "会导致 H3 rv2v 将单张参考图的颜色或展开形态强行套染到原片同款异色或不同姿态产品上造成串色；"
+                "请将该镜静态产品图从 reference_images 移除（无角色定妆图时设 [] 走原生 v2v）并移除 <Picture 1> 产品图引用。"
+            )
 
         sil_match = _PRODUCT_SILHOUETTE_RE.search(shot.prompt)
         if sil_match:
@@ -1612,10 +1699,10 @@ def _validate_product_appearance_consistency(
         if subj_match:
             line = subj_match.group(0)
             words = re.findall(r"[a-z0-9]+", line.lower())
+            summary_split = re.split(r"^\s*summary\s*:", shot.prompt, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)
+            action_body = summary_split[1] if len(summary_split) > 1 else ""
             robot_parts = set(words) & _UNFOLDED_ROBOT_ANATOMY_WORDS
             if len(robot_parts) >= 3:
-                summary_split = re.split(r"^\s*summary\s*:", shot.prompt, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)
-                action_body = summary_split[1] if len(summary_split) > 1 else ""
                 closed_match = _CLOSED_SHELL_STAGE_RE.search(action_body) if action_body else None
                 if closed_match and not _UNFOLDED_ACTION_STAGE_RE.search(action_body):
                     closed_phrase = closed_match.group(0).strip()
@@ -1625,8 +1712,35 @@ def _validate_product_appearance_consistency(
                         "会导致 H3 从开头就直接坍缩渲染出完整站立机器人；请将该闭合过渡镜的展开态产品图从 reference_images 移除（无角色镜设 [] 走 v2v），"
                         "且提示词仅描述当前镜头真实可见的闭合外壳颜色、纹理与分缝动作（严禁提前描写尚未露出的头部与四肢）。"
                     )
+            if (set(words) & _UNFOLDED_SAUCER_MOLD_WORDS) and action_body:
+                detailed_split = re.split(
+                    r"^\s*detailed_description\s*:",
+                    shot.prompt,
+                    maxsplit=1,
+                    flags=re.IGNORECASE | re.MULTILINE,
+                )
+                scene_body = detailed_split[1] if len(detailed_split) > 1 else action_body
+                if _SUBJECT1_FOLDED_BALL_STATE_RE.search(scene_body) and not _SUBJECT1_UNFOLDED_SAUCER_STATE_RE.search(scene_body):
+                    subj_head = re.split(
+                        r"\b(?:featuring|with\s+a|accented\s+with)\b",
+                        line,
+                        maxsplit=1,
+                        flags=re.IGNORECASE,
+                    )[0]
+                    subj_head_tokens = re.findall(r"[a-z]+", subj_head.lower())
+                    subj_color_families = {_COLOR_FAMILY_MAP[t] for t in subj_head_tokens if t in _COLOR_FAMILY_MAP}
+                    for cm in _COLORED_UNFOLDED_SAUCER_RE.finditer(scene_body):
+                        other_tokens = re.findall(r"[a-z]+", cm.group("color").lower())
+                        other_families = {_COLOR_FAMILY_MAP[t] for t in other_tokens if t in _COLOR_FAMILY_MAP}
+                        if other_families and (not subj_color_families or not (other_families <= subj_color_families)):
+                            other_phrase = cm.group(0).strip()
+                            raise ValueError(
+                                f"镜头 {shot.shot_id} 同框存在另一颜色的展开态飞碟/产品（“{other_phrase}”），而目标颜色 <Subject 1> 在本镜处于折叠圆球态；"
+                                f"此时挂载单色展开态参考图（{prod_ref}）会导致 H3 rv2v 按 2D 展开花瓣形状匹配并把参考图颜色错染到“{other_phrase}”上造成产品自己换色。"
+                                "请移除本镜静态产品参考图（无角色定妆图时设 reference_images=[] 走原生 v2v），并在提示词中锁定原片各色玩具各自颜色与折叠/展开形态不变。"
+                            )
             mold_feats = set(words) & _PRODUCT_MOLD_STRUCTURE_WORDS
-            subj1_by_product_ref.setdefault(first_ref, []).append((shot.shot_id, len(words), mold_feats))
+            subj1_by_product_ref.setdefault(prod_ref, []).append((shot.shot_id, len(words), mold_feats))
 
     for rows in subj1_by_product_ref.values():
         rich_rows = [r for r in rows if len(r[2]) >= 2 and r[1] >= 18]
