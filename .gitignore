@@ -30,6 +30,7 @@ logs/
 projects/*
 !projects/.gitkeep
 assets/products/
+assets/models/
 tk带货视频/
 公司产品/
 参考视频/

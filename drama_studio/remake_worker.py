@@ -21,6 +21,11 @@ import numpy as np
 
 from drama_studio import config
 from drama_studio.analyzer import _build_contact_sheet, _detect_scenes, _extract_frame
+from drama_studio.dubbing import (
+    check_generating_dubbing_scripts_fast,
+    cleanup_finished_dubbing_sessions,
+    fail_stale_generating_dubbing_scripts,
+)
 from drama_studio.h3_client import (
     H3WorkerNode,
     MiniMaxH3Client,
@@ -2226,6 +2231,7 @@ class RemakeWorkerManager:
         self._agent_terminal_hits: dict[str, int] = {}
         self._qa_terminal_hits: dict[str, int] = {}
         self._autofix_terminal_hits: dict[str, int] = {}
+        self._dub_terminal_hits: dict[str, int] = {}
 
     def start(self) -> None:
         prep_alive = self._prep_thread is not None and self._prep_thread.is_alive()
@@ -2328,6 +2334,10 @@ class RemakeWorkerManager:
                     except Exception:
                         pass
                     try:
+                        check_generating_dubbing_scripts_fast(terminal_hits=self._dub_terminal_hits)
+                    except Exception:
+                        pass
+                    try:
                         if requeue_due_quota_failed_jobs() > 0:
                             did_work = True
                     except Exception:
@@ -2340,6 +2350,10 @@ class RemakeWorkerManager:
                 fail_stale_investigating_feedbacks(config.REMAKE_QA_TIMEOUT_SEC)
                 fail_stale_autofix_runs(config.REMAKE_AUTOFIX_TIMEOUT_SEC)
                 try:
+                    fail_stale_generating_dubbing_scripts(config.REMAKE_DUB_SCRIPT_TIMEOUT_SEC)
+                except Exception:
+                    pass
+                try:
                     cleanup_finished_agent_terminals()
                 except Exception:
                     pass
@@ -2349,6 +2363,10 @@ class RemakeWorkerManager:
                     pass
                 try:
                     cleanup_finished_autofix_sessions()
+                except Exception:
+                    pass
+                try:
+                    cleanup_finished_dubbing_sessions()
                 except Exception:
                     pass
                 if dispatch_next_waiting_analysis_job() is not None:

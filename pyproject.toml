@@ -19,6 +19,9 @@ dependencies = [
     "rich>=13.9.0",
     "numpy>=1.26.0",
     "edge-tts>=7.4.2",
+    "kokoro-onnx>=0.5.0",
+    "soundfile>=0.13.0",
+    "scipy>=1.14.0",
 ]
 
 [project.optional-dependencies]

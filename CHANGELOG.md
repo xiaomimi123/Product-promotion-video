@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-28（前端 v1.23.0 · 上线「视频配音工坊」：本地 Kokoro-82M 真人英文口播/多人对话 + UVR5 去人声留产品声 + AI 看视频自动写脚本）
+- **新增全本地 CPU ONNX 视频配音与声源保护流水线（`drama_studio/dubbing.py`、`drama_studio/config.py`、`drama_studio/web/app.py`、`drama_studio/cli.py`、`drama_studio/remake_worker.py`、`drama_studio/remake_autofix.py`）**：
+  - **本地真人欧美英文 TTS（0 显存）**：集成 `kokoro-onnx`（`Kokoro-82M` 本地 ONNX，自动兼容 Windows 中文工作区路径的纯 ASCII `espeak-ng-data` 镜像），提供 12 款美式/英式男女真人音色与 `edge-tts` 备用，支持单句 0.5 秒实时试听、多角色时间轴防撞句自适应微调语速。
+  - **原视频产品独立声音保护**：纯 `onnxruntime` CPU + `scipy` 实现 UVR5 `Kim_Vocal_2.onnx`（39.6 dB 实测去人声抑制、0 PyTorch 依赖、0 显卡占用），结合产品发声能量峰值自动扫描与 FFmpeg `sidechaincompress` 侧链智能闪避混音，完整保住原视频产品声音，并支持可选烧录双色角色区分 TikTok 英文字幕。
+  - **AI 看视频自动写带货对话脚本**：复用 Orca 受管 Worker（`配音脚本员`，完单自动关窗）读取时间轴拼图与产品发声保护段，一键生成单人口播/双人情景对话/痛点反转英文脚本，经 `dubbing-submit-script` CLI 回写并自动填入前端可编辑列表。
+- **前端「视频配音」完整工作区（`drama_studio/web/static/remake.{html,css,js}`，`v1.23.0`）**：
+  - 左侧栏新增「视频配音」板块，成片库每张成片卡片新增一键「配音」入口；内置「配音制作台」与「配音成片库」双子页签，支持管理员按员工人员分类筛选、状态筛选与分页浏览。
+
 ## 2026-12-27（自动修复批次 `af_20261227_023001_5ce734` · 根治变形玩具单图开头坍缩与超短碎切镜 39 帧膨胀重复问题）
 - **根治质检工单 `fb_20261226_094256_74c7d0` & `fb_20261226_092752_f025fd`（关联任务 `rm_20261225_174536_bc3e23`，变形机器人开头球体过渡镜被单张站立机器人图锁死坍缩 + 24 段 `<1.15s` 快切短镜强拉 39 帧导致画面重复膨胀）**：
   - **沿用原片产品模式与变形闭合镜防坍缩护栏（`drama_studio/remake_store.py`、`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`）**：新增 `note_keeps_reference_product()` 精准识别「沿用参考/原片产品、不换产品」语义（不误伤「保留原声/保留原片宠物/运镜沿用原片」），预处理生成 `plan_draft.json` 时自动默认 `reference_images: []` 走 H3 原生 `v2v` 完整保留原片全阶段物理变形过程；同步升级接单提示词与 `save_remake_plan()` 代码级硬校验，自动拦截「沿用原片产品却强挂静态产品图」以及「变形玩具闭合球壳过渡镜同时强挂展开态机器人图并堆砌头盔/四肢词」的矛盾方案。

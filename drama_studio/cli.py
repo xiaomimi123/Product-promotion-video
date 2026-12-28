@@ -10,6 +10,12 @@ from rich.table import Table
 from drama_studio import config
 from drama_studio.analyzer import ingest_reference_video
 from drama_studio.demo import create_demo_project
+from drama_studio.dubbing import (
+    DubScriptPayload,
+    mark_dubbing_script_failed,
+    release_dubbing_worker_if_external,
+    save_dubbing_script,
+)
 from drama_studio.h3_client import H3ConfigError, MiniMaxH3Client, probe_h3_cluster
 from drama_studio.remake_agent import release_worker_for_job_if_external
 from drama_studio.remake_autofix import (
@@ -612,6 +618,43 @@ def cmd_remake_autofix_finish(
         f"[green]自动修复批次已回写:[/green] {updated['run_id']} -> {updated['status']}"
         + (f" (commit {updated['commit_sha']})" if updated.get("commit_sha") else "")
     )
+
+
+@app.command("dubbing-submit-script")
+def cmd_dubbing_submit_script(
+    dub_id: str = typer.Argument(..., help="视频配音任务 ID，如 dub_20261228_..."),
+    file: Path = typer.Option(..., "--file", "-f", help="AI 写好的英文对话脚本 JSON 文件路径"),
+) -> None:
+    """校验并回写 AI 配音脚本员生成的英文带货口播/对话脚本，并释放受管 Worker 窗口。"""
+    import json
+
+    if not file.exists():
+        console.print(f"[red]找不到脚本 JSON 文件:[/red] {file}")
+        raise typer.Exit(code=1)
+    raw = json.loads(file.read_text(encoding="utf-8"))
+    payload = DubScriptPayload.model_validate(raw)
+    updated = save_dubbing_script(
+        dub_id,
+        lines=[ln.model_dump() for ln in payload.lines],
+        bg_mode=payload.bg_mode,
+        from_agent=True,
+    )
+    release_dubbing_worker_if_external(dub_id)
+    console.print(
+        f"[green]AI 配音脚本已回写成功！[/green]\n"
+        f"  配音单: {updated['dub_id']} ({updated['title']}) | 共 {len(updated['lines'])} 句"
+    )
+
+
+@app.command("dubbing-fail-script")
+def cmd_dubbing_fail_script(
+    dub_id: str = typer.Argument(..., help="视频配音任务 ID"),
+    reason: str = typer.Option(..., "--reason", "-r", help="失败原因"),
+) -> None:
+    """显式标记 AI 配音脚本生成失败并释放窗口。"""
+    updated = mark_dubbing_script_failed(dub_id, reason)
+    release_dubbing_worker_if_external(dub_id)
+    console.print(f"[yellow]已标记配音脚本生成失败:[/yellow] {updated['dub_id']} -> {updated['script_error_text']}")
 
 
 @app.command("remake-cleanup")

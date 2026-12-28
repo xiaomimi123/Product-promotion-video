@@ -4919,6 +4919,220 @@ def test_transforming_product_v2v_guard_and_micro_shot_pacing(monkeypatch, tmp_p
     assert 1.55 <= out_meta["duration_sec"] <= 1.95, f"超短镜合成后应贴合原片 ~1.75s 而非膨胀到 3.25s，实测 {out_meta['duration_sec']:.3f}s"
 
 
+def _make_product_sound_burst_video(out_path: Path, duration_sec: float = 4.6) -> None:
+    """生成 4.6s 竖屏测试视频：前后段轻底噪，中间 1.6s~2.9s 有明显的 1800Hz 产品单独音效高潮。"""
+    import numpy as np
+    import soundfile as sf
+
+    sr = 44100
+    n = int(round(duration_sec * sr))
+    t = np.arange(n, dtype=np.float32) / sr
+    # 轻微环境底噪 + 1.6s~2.9s 强 1800Hz 产品发声高潮
+    sig = 0.015 * np.sin(2.0 * np.pi * 220.0 * t)
+    burst_mask = (t >= 1.6) & (t <= 2.9)
+    sig[burst_mask] += 0.45 * np.sin(2.0 * np.pi * 1800.0 * t[burst_mask])
+    stereo = np.stack([sig, sig], axis=-1)
+
+    with tempfile.TemporaryDirectory() as td:
+        wav_p = Path(td) / "burst.wav"
+        sf.write(str(wav_p), stereo, sr, subtype="PCM_16")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c=#1e3a5f:s=720x1280:d={duration_sec:.3f}:r=24",
+                "-i",
+                str(wav_p),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-shortest",
+                str(out_path),
+            ],
+            check=True,
+        )
+
+
+def test_video_dubbing_studio_kokoro_uvr_and_api_lifecycle(monkeypatch, tmp_path):
+    """验证视频配音工坊完整闭环：产品原声峰值检测 + 员工隔离 + 本地 Kokoro 试听/合成 + UVR5 去人声保产品音 + 双色字幕 + 活跃保护。"""
+    from drama_studio import config as ds_config
+    from drama_studio import dubbing as ds_dub
+    from drama_studio.remake_autofix import count_active_workbench_tasks
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "DUBBING_JOBS_DIR", tmp_path / "dubbing_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+
+    src_video = tmp_path / "squeaky_toy_demo.mp4"
+    _make_product_sound_burst_video(src_video, duration_sec=4.6)
+
+    try:
+        with TestClient(app) as admin_client, TestClient(app) as emp1_client, TestClient(app) as emp2_client:
+            # 1. 注册管理员与两位普通员工
+            admin_u = _register_and_login(admin_client, "dub_admin", "pass1234", "管理员")
+            emp1_u = _register_and_login(emp1_client, "dub_emp1", "pass1234", "小张")
+            _register_and_login(emp2_client, "dub_emp2", "pass1234", "小王")
+            assert admin_u["role"] == "admin"
+
+            # 2. 状态接口应返回 14 个音色与风格列表
+            r_st = emp1_client.get("/api/dubbing/status")
+            assert r_st.status_code == 200, r_st.text
+            st = r_st.json()
+            assert len(st["voices"]) >= 12
+            assert "solo_hook" in st["styles"]
+            assert "duo_dialogue" in st["styles"]
+            kokoro_ready = bool(st["kokoro_ready"])
+            uvr_ready = bool(st["uvr_ready"])
+
+            # 3. emp1 上传带 1.6s~2.9s 1800Hz 产品发声高潮的视频创建配音任务
+            with src_video.open("rb") as vf:
+                r_create = emp1_client.post(
+                    "/api/dubbing/jobs",
+                    files={"video_file": ("squeaky_toy_demo.mp4", vf, "video/mp4")},
+                    data={
+                        "title": "发声宠物球英文配音",
+                        "bg_mode": "keep_all",
+                        "script_style": "duo_dialogue",
+                        "product_brief": "Interactive squeaky pet ball",
+                    },
+                )
+            assert r_create.status_code == 200, r_create.text
+            job = r_create.json()
+            dub_id = job["dub_id"]
+            assert job["status"] == "draft"
+            assert 4.3 <= float(job["duration_sec"]) <= 4.9
+            assert job["contact_sheet_rel"] == "contact_sheet.jpg"
+            assert (ds_dub.dubbing_job_dir(dub_id) / "contact_sheet.jpg").exists()
+            # 应自动检测到 1.6s~2.9s 附近的产品发声高潮段
+            peaks = job["audio_peaks"]
+            assert len(peaks) >= 1, f"未检测到 1.6s~2.9s 产品发声峰值: {peaks}"
+            assert any(p["start_sec"] <= 2.3 and p["end_sec"] >= 2.0 for p in peaks), f"峰值区间异常: {peaks}"
+
+            # 4. 权限隔离校验：emp2 不可见也不可访问，admin 可见且可按员工筛选
+            assert len(emp2_client.get("/api/dubbing/jobs").json()) == 0
+            assert emp2_client.get(f"/api/dubbing/jobs/{dub_id}").status_code == 403
+            r_adm_list = admin_client.get(f"/api/dubbing/jobs?limit=2000&owner_user_id={emp1_u['user_id']}")
+            assert r_adm_list.status_code == 200
+            adm_items = r_adm_list.json()
+            assert len(adm_items) == 1
+            assert adm_items[0]["dub_id"] == dub_id
+
+            # 5. 保存双人英文对话脚本（严格错开 1.6s~2.9s 产品原声高潮段）
+            script_payload = {
+                "bg_mode": "keep_all",
+                "bg_volume": 0.9,
+                "duck_level": "medium",
+                "voice_volume": 1.1,
+                "burn_subtitles": True,
+                "lines": [
+                    {
+                        "line_id": "L01",
+                        "speaker": "A",
+                        "voice": "af_heart",
+                        "start_sec": 0.1,
+                        "speed": 1.08,
+                        "text": "Wait, hear that?",
+                    },
+                    {
+                        "line_id": "L02",
+                        "speaker": "B",
+                        "voice": "am_michael",
+                        "start_sec": 3.05,
+                        "speed": 1.08,
+                        "text": "My dog goes wild!",
+                    },
+                ],
+            }
+            r_put = emp1_client.put(f"/api/dubbing/jobs/{dub_id}/script", json=script_payload)
+            assert r_put.status_code == 200, r_put.text
+            saved = r_put.json()
+            assert len(saved["lines"]) == 2
+            assert saved["lines"][0]["voice"] == "af_heart"
+            assert saved["lines"][1]["voice"] == "am_michael"
+
+            # 6. 若本机已装好 Kokoro-82M 模型，实测单句试听 + 全链路混音合成（含侧链闪避 + 双色 ASS 字幕 + 1800Hz 原声保留）
+            if kokoro_ready:
+                r_prev = emp1_client.post(
+                    "/api/dubbing/preview-line",
+                    json={"text": "Wait, listen to this!", "voice": "af_heart", "speed": 1.05},
+                )
+                assert r_prev.status_code == 200, r_prev.text
+                assert r_prev.headers["content-type"].startswith("audio/wav")
+                assert r_prev.content[:4] == b"RIFF"
+                assert len(r_prev.content) > 15000
+
+                # 6a. keep_all + burn_subtitles=True
+                done_keep = ds_dub.render_dubbing_job(dub_id)
+                assert done_keep["status"] == "done", done_keep.get("error_text")
+                out_keep = ds_dub.dubbing_job_dir(dub_id) / done_keep["output_video_rel"]
+                assert out_keep.exists() and out_keep.stat().st_size > 10_000
+                meta_keep = probe_media(out_keep)
+                assert meta_keep["has_audio"] is True
+                assert 4.2 <= meta_keep["duration_sec"] <= 5.0
+                # 1.8s~2.7s 为留白的产品发声高潮段，主频必须仍是 1800Hz（原声完整保留）
+                f_keep = _dominant_freq_hz(out_keep, 1.85, 0.75)
+                assert 1700.0 <= f_keep <= 1900.0, f"keep_all 应完整保留 1800Hz 产品声，实测 {f_keep:.1f}Hz"
+
+                # 6b. 若 UVR5 Kim_Vocal_2.onnx 就绪，再测 strip_vocals + burn_subtitles=False（-c:v copy 极速直拷）
+                if uvr_ready:
+                    ds_dub.update_dubbing_job(dub_id, bg_mode="strip_vocals", burn_subtitles=False)
+                    done_uvr = ds_dub.render_dubbing_job(dub_id)
+                    assert done_uvr["status"] == "done", done_uvr.get("error_text")
+                    assert (ds_dub.dubbing_job_dir(dub_id) / "audio" / "stripped_vocals.wav").exists()
+                    assert (ds_dub.dubbing_job_dir(dub_id) / "audio" / "bg_stem.wav").exists()
+                    out_uvr = ds_dub.dubbing_job_dir(dub_id) / done_uvr["output_video_rel"]
+                    assert out_uvr.exists()
+                    f_uvr = _dominant_freq_hz(out_uvr, 1.85, 0.75)
+                    assert 1700.0 <= f_uvr <= 1900.0, f"strip_vocals 去人声后仍应保留 1800Hz 产品声，实测 {f_uvr:.1f}Hz"
+
+            # 7. 验证 AI 脚本提交与失败回写助手函数
+            ai_saved = ds_dub.save_dubbing_script(
+                dub_id,
+                lines=script_payload["lines"],
+                from_agent=True,
+            )
+            assert ai_saved["script_status"] == "ready"
+            assert "2 句" in ai_saved["script_progress_text"]
+            ai_fail = ds_dub.mark_dubbing_script_failed(dub_id, "模拟超时")
+            assert ai_fail["script_status"] == "failed"
+
+            # 8. 验证活跃任务计数（防止热重启打断正在合成的配音）
+            ds_dub.update_dubbing_job(dub_id, status="rendering")
+            busy = count_active_workbench_tasks()
+            assert busy["rendering_dubbings"] == 1
+            assert busy["total_busy"] >= 1
+
+            # 9. 清理删除（先将状态恢复为 done 才允许删除，顺带验证 rendering 态防误删保护）
+            assert emp1_client.delete(f"/api/dubbing/jobs/{dub_id}").status_code == 400
+            ds_dub.update_dubbing_job(dub_id, status="done")
+            r_del = emp1_client.delete(f"/api/dubbing/jobs/{dub_id}")
+            assert r_del.status_code == 200
+            assert len(emp1_client.get("/api/dubbing/jobs").json()) == 0
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
+
+
 
 
 

@@ -69,3 +69,11 @@
   1. **沿用原片产品模式走原生 `v2v`**：当备注明确要求「沿用参考/原片产品、不换产品」（仅换背景/人物）时，禁止将静态产品图挂入 `reference_images`（无替换角色镜设 `[]` 自动走 H3 原生 `v2v`），完整保留原片全阶段物理变形与手部互动；
   2. **双形态/变形玩具分阶段挂图与静态硬校验**：单张展开态参考图禁止挂入闭合球体/外壳过渡镜，也严禁在闭合阶段提示词中提前堆砌展开后的头盔/四肢词，由 `save_remake_plan()` 静态拦截矛盾方案；
   3. **快切短镜 `22` 帧网格 + 合成期源时长对齐裁切**：`<1.15s` 短镜统一对齐 `22` 帧（`0.92s`），且 `composite_remake_masters()` 在生成片段长于源切镜底片时自动 `trim=0:<src_dur>` 剥离无动作引导尾帧，1:1 还原原片快节奏。
+
+### 2026-12-28 本地 CPU 零显存配音（Kokoro-82M + UVR5 ONNX）Windows 中文路径与 STFT 缩放避坑
+- **现象**：① 在含中文路径的仓库（`ai带货视频\tk-remake\.venv`）下运行 `kokoro-onnx` 时，`espeak-ng.dll` 报错 `Error processing file 'D:/a/espeakng-loader/.../phontab'` 导致全部英文音素化失败；② 用纯 `scipy.signal.stft/istft` + `onnxruntime` CPU 跑 `UVR5 Kim_Vocal_2.onnx`（零 PyTorch 依赖）时，若直接送入未补偿窗函数增益的 STFT 频谱，人声剥离大幅衰减。
+- **根因**：① `espeakng-loader` 内置的 C 版 `espeak-ng.dll` 在 Windows 下用窄字符 `fopen()` 打开 `espeak-ng-data/phontab`，遇到 UTF-8/GBK 中文目录即打不开而回退到编译机路径 `D:/a/...`；② `scipy.signal.stft` 默认按 `window.sum()` 归一化（与 `torch.stft` 未归一化相差 ~3072 倍），导致 `Kim_Vocal_2.onnx` 内部阈值门控失效。
+- **避坑规则**：
+  1. **espeak 数据纯 ASCII 镜像**：初始化 `Kokoro` 前将 `espeak-ng-data` 与 `espeak-ng.dll` 同步到纯 ASCII 目录 `%LOCALAPPDATA%\drama_studio_espeak\`，并将 `EspeakConfig(data_path=..., lib_path=...)` 注入 `Kokoro(..., espeak_config=...)`；
+  2. **零 PyTorch 运行 UVR5 MDX-Net**：前向 `scipy.signal.stft` 乘以 `win.sum()` 对齐 `torch.stft` 量纲，模型输出 `spec_pred` 反变换前除以 `win.sum()`，即可在纯 CPU 零显存下实现 `~39.6 dB` 人声剥离且完整保留产品独立声音（5 秒音频仅耗时 ~1.2 秒）。
+

@@ -13,7 +13,9 @@ load_dotenv(ROOT_DIR / ".env")
 PROJECTS_DIR = ROOT_DIR / "projects"
 REMAKE_JOBS_DIR = PROJECTS_DIR / "remake_jobs"
 IMAGE_STUDIO_DIR = PROJECTS_DIR / "image_studio_jobs"
+DUBBING_JOBS_DIR = PROJECTS_DIR / "dubbing_jobs"
 ASSETS_DIR = ROOT_DIR / "assets"
+MODELS_DIR = ASSETS_DIR / "models"
 PRODUCTS_DIR = ASSETS_DIR / "products"
 BGM_DIR = ASSETS_DIR / "bgm"
 SFX_DIR = ASSETS_DIR / "sfx"
@@ -177,6 +179,15 @@ IMAGE_STUDIO_JOB_TIMEOUT_SEC = int(os.getenv("IMAGE_STUDIO_JOB_TIMEOUT_SEC", "90
 # 历史已完成复刻任务中间切片（source_shots / generated_shots / 单帧图）自动归档保留天数（0 表示关闭自动清理，始终保留最终双母版成片与原片）
 REMAKE_INTERMEDIATE_RETENTION_DAYS = max(0, int(os.getenv("REMAKE_INTERMEDIATE_RETENTION_DAYS", "7")))
 
+# 视频配音工坊（本地 ONNX CPU 真人英文 TTS Kokoro-82M + UVR5 去人声留产品音效 + AI 看视频自动写带货对话脚本）
+KOKORO_MODEL_PATH = Path(os.getenv("KOKORO_MODEL_PATH", str(MODELS_DIR / "kokoro" / "kokoro-v1.0.onnx")))
+KOKORO_VOICES_PATH = Path(os.getenv("KOKORO_VOICES_PATH", str(MODELS_DIR / "kokoro" / "voices-v1.0.bin")))
+UVR_VOCAL_MODEL_PATH = Path(os.getenv("UVR_VOCAL_MODEL_PATH", str(MODELS_DIR / "uvr" / "Kim_Vocal_2.onnx")))
+REMAKE_DUB_BOT_NAME = os.getenv("REMAKE_DUB_BOT_NAME", "配音脚本员").strip() or "配音脚本员"
+REMAKE_DUB_WORKER_MODEL = os.getenv("REMAKE_DUB_WORKER_MODEL", REMAKE_AGENT_WORKER_MODEL or "gemini-helium").strip()
+REMAKE_DUB_WORKER_EFFORT = os.getenv("REMAKE_DUB_WORKER_EFFORT", REMAKE_AGENT_WORKER_EFFORT or "medium").strip()
+REMAKE_DUB_SCRIPT_TIMEOUT_SEC = int(os.getenv("REMAKE_DUB_SCRIPT_TIMEOUT_SEC", "360"))
+
 DEFAULT_CHINESE_FONT = "Hiragino Sans GB"
 
 ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
@@ -187,5 +198,15 @@ ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
 
 def ensure_base_dirs() -> None:
     """确保基础工作目录存在。"""
-    for d in (PROJECTS_DIR, REMAKE_JOBS_DIR, IMAGE_STUDIO_DIR, ASSETS_DIR, PRODUCTS_DIR, BGM_DIR, SFX_DIR):
+    for d in (
+        PROJECTS_DIR,
+        REMAKE_JOBS_DIR,
+        IMAGE_STUDIO_DIR,
+        DUBBING_JOBS_DIR,
+        ASSETS_DIR,
+        MODELS_DIR,
+        PRODUCTS_DIR,
+        BGM_DIR,
+        SFX_DIR,
+    ):
         d.mkdir(parents=True, exist_ok=True)

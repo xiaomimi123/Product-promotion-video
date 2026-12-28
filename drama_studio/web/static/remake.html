@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
-  <link rel="stylesheet" href="/static/remake.css?v=1.22.0" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.23.0" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -66,7 +66,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.22.0</span>
+        <span id="authVersionLabel">版本 v1.23.0</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -122,6 +122,17 @@
             </svg>
             <span>产品生图</span>
             <span id="navImgStudioBadge" class="nav-badge hidden">0</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="dubbing">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+            <span>视频配音</span>
+            <span id="navDubbingBadge" class="nav-badge hidden">0</span>
           </button>
 
           <button type="button" class="nav-item" data-view="products">
@@ -213,7 +224,7 @@
             <line x1="12" y1="16" x2="12" y2="12"></line>
             <line x1="12" y1="8" x2="12.01" y2="8"></line>
           </svg>
-          <span id="frontendVersionText">版本 v1.22.0</span>
+          <span id="frontendVersionText">版本 v1.23.0</span>
           <span id="versionUpdateTag" class="version-pill">更新日志</span>
         </button>
       </div>
@@ -746,6 +757,209 @@
         </div>
       </section>
 
+      <!-- 板块 2.9：视频配音工坊（本地 Kokoro-82M 真人英文 + UVR5 保护原产品声音 + AI 自动写脚本） -->
+      <section id="viewDubbing" class="view-pane view-wide hidden">
+        <div class="view-header-row">
+          <div>
+            <h1>视频配音工坊 <span class="img-engine-pill">Kokoro-82M · UVR5 保原声</span></h1>
+            <p id="dubViewSubtitle">为视频配欧美真人英文口播或多人情景对话，纯本地 CPU 极速合成（0 显存占用），完整保留原视频中的产品独立声音。</p>
+          </div>
+          <div id="dubEngineBadge" class="img-status-chip">检测本地配音引擎中...</div>
+        </div>
+
+        <div class="img-subtabs-bar">
+          <div class="task-tabs" role="tablist" aria-label="视频配音视图切换">
+            <button type="button" class="dub-subtab active" data-dub-subtab="studio" role="tab" aria-selected="true">
+              <span>+ 配音制作台</span>
+            </button>
+            <button type="button" class="dub-subtab" data-dub-subtab="gallery" role="tab" aria-selected="false">
+              <span>配音成片库</span>
+              <span id="dubSubtabTotalCount" class="task-tab-count">0</span>
+            </button>
+          </div>
+          <div id="dubSubtabSummary" class="task-tab-summary">纯本地 ONNX CPU 合成 · 0 显存占用 · 自动侧链保护原产品声</div>
+        </div>
+
+        <!-- 子页签 1：配音制作台 -->
+        <div id="dubStudioPane">
+          <form id="dubCreateForm" class="card dub-import-card">
+            <div class="dub-import-head">
+              <strong>第 1 步：选择或上传待配音视频</strong>
+              <span class="muted-small">支持一键导入「成片库」纯净母版，或上传任意本地 MP4/MOV 视频</span>
+            </div>
+            <div class="dub-import-grid">
+              <div class="modal-field">
+                <label for="selDubRemakeJob">从成片库选择视频</label>
+                <div class="img-source-row">
+                  <select id="selDubRemakeJob" class="text-input">
+                    <option value="">-- 选择成片库视频（优先纯净版方便叠英文字幕）--</option>
+                  </select>
+                  <button type="button" id="btnPickDubVideo" class="btn-secondary">或上传本地视频</button>
+                  <input id="inpDubVideoFile" type="file" accept=".mp4,.mov,.m4v,.webm,.mkv,video/*" class="hidden" />
+                </div>
+                <div id="dubPickedFileHint" class="muted-small hidden"></div>
+              </div>
+              <div class="modal-field">
+                <label for="selDubInitBgMode">原视频产品声音保护方式</label>
+                <select id="selDubInitBgMode" class="text-input">
+                  <option value="keep_all" selected>保留全部原声 + 说话时柔和闪避（无旧口播首选，0 损耗）</option>
+                  <option value="strip_vocals">AI 去除旧人声、仅留产品独立声音与环境音（UVR5 本地分离）</option>
+                  <option value="mute_bg">静音原声（仅保留新配音）</option>
+                </select>
+              </div>
+            </div>
+            <div class="dub-import-bottom">
+              <input id="inpDubProductBrief" class="text-input" type="text" maxlength="400" placeholder="产品核心卖点（选填，供 AI 看视频写英文带货口播参考，如：智能弹力球、自动滚动、发光防咬）" />
+              <button type="submit" id="btnCreateDubProject" class="btn-primary">导入视频并分析发声点</button>
+            </div>
+          </form>
+
+          <!-- 当前正在编辑的配音工作台 -->
+          <div id="dubEditorWrap" class="dub-editor-wrap hidden">
+            <div class="dub-editor-grid">
+              <!-- 左侧：视频播放对照 & 产品发声峰值保护段 -->
+              <div class="card dub-player-card">
+                <div class="dub-player-head">
+                  <div style="min-width:0;">
+                    <div id="dubActiveTitle" class="img-job-title">未选择项目</div>
+                    <div id="dubActiveMeta" class="img-job-meta"></div>
+                  </div>
+                  <div class="seg-control" id="dubTrackSwitch">
+                    <button type="button" class="seg-btn dub-track-btn active" data-dub-track="src">原视频</button>
+                    <button type="button" class="seg-btn dub-track-btn" data-dub-track="out" id="btnDubTrackOut" disabled>配音成片</button>
+                  </div>
+                </div>
+                <div class="dub-video-stage">
+                  <video id="dubPreviewVideo" controls playsinline preload="metadata"></video>
+                </div>
+                <div id="dubPeaksBox" class="dub-peaks-box">
+                  <div class="dub-peaks-title">🔊 原视频产品发声保护分析</div>
+                  <div id="dubPeaksSummary" class="muted-small"></div>
+                  <div id="dubPeaksChips" class="dub-peaks-chips"></div>
+                </div>
+                <div id="dubOutputActions" class="dub-output-actions hidden">
+                  <a id="btnDubDownloadVideo" class="btn-primary btn-sm" href="#">下载配音成片 MP4</a>
+                  <a id="btnDubDownloadAudio" class="btn-secondary btn-sm" href="#">下载混音 WAV</a>
+                </div>
+              </div>
+
+              <!-- 右侧：AI 看视频写脚本 + 多角色对话台词编辑 + 侧链混音 -->
+              <div class="card dub-script-card">
+                <div class="dub-ai-bar">
+                  <div class="dub-ai-bar-top">
+                    <strong>第 2 步：AI 看视频自动写脚本 / 员工自填英文对话</strong>
+                    <span class="muted-small">自动按产品发声峰值留白，每句均可 0.5 秒即时试听</span>
+                  </div>
+                  <div class="dub-ai-controls">
+                    <select id="selDubScriptStyle" class="filter-select" aria-label="脚本风格">
+                      <option value="solo_hook">欧美单人强钩子带货口播</option>
+                      <option value="duo_dialogue">欧美双人情景对话种草</option>
+                      <option value="problem_solution">痛点吐槽 + 神转折安利</option>
+                    </select>
+                    <input id="inpDubAiHint" class="text-input" type="text" maxlength="220" placeholder="额外要求（选填）：如强调宠物防拆家、最后引导点左下角..." />
+                    <button type="button" id="btnDubRunAiScript" class="btn-primary btn-sm">✨ AI 看视频写英文脚本</button>
+                  </div>
+                  <div id="dubAiStatusBanner" class="live-status-banner hidden" style="margin-top:8px;">
+                    <div class="live-status-left">
+                      <span class="live-spinner"></span>
+                      <span id="dubAiStatusText" class="live-status-text"></span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="dub-lines-head">
+                  <div class="section-title" style="font-size:14px;">英文对话时间轴 <span id="dubLinesCount" class="soft-count">0</span></div>
+                  <div class="dub-lines-tools">
+                    <button type="button" id="btnDubAddLine" class="btn-secondary btn-xs">+ 加一句台词</button>
+                    <button type="button" id="btnDubAddDuoTpl" class="btn-secondary btn-xs">+ 插入双人对话示例</button>
+                    <button type="button" id="btnDubSaveDraft" class="btn-secondary btn-xs">保存草稿</button>
+                  </div>
+                </div>
+
+                <div id="dubLinesList" class="dub-lines-list"></div>
+                <div id="dubLinesEmpty" class="empty-card" style="padding:24px 14px;">
+                  还没有英文台词。点上方「✨ AI 看视频写英文脚本」自动看画面生成，或点「+ 加一句台词」手动编写。
+                </div>
+
+                <div class="dub-mix-box">
+                  <div class="dub-mix-title">第 3 步：原声保护混音与合成参数</div>
+                  <div class="dub-mix-grid">
+                    <div class="modal-field">
+                      <label for="selDubMixBgMode">原视频声源处理</label>
+                      <select id="selDubMixBgMode" class="text-input">
+                        <option value="keep_all">保留全部原声（0损耗）</option>
+                        <option value="strip_vocals">UVR5 去旧人声留产品声</option>
+                        <option value="mute_bg">静音原声</option>
+                      </select>
+                    </div>
+                    <div class="modal-field">
+                      <label for="selDubDuckLevel">说话时原声闪避力度</label>
+                      <select id="selDubDuckLevel" class="text-input">
+                        <option value="light">轻度闪避（更突出产品声）</option>
+                        <option value="medium" selected>适中闪避（推荐均衡）</option>
+                        <option value="strong">强力闪避（更突出配音）</option>
+                        <option value="none">不闪避（原样叠加）</option>
+                      </select>
+                    </div>
+                    <div class="modal-field">
+                      <label for="inpDubVoiceVol">配音音量 (<span id="lblDubVoiceVol">1.15</span>x)</label>
+                      <input id="inpDubVoiceVol" type="range" min="0.5" max="2.0" step="0.05" value="1.15" />
+                    </div>
+                    <div class="modal-field">
+                      <label for="inpDubBgVol">原产品声/环境音量 (<span id="lblDubBgVol">1.00</span>x)</label>
+                      <input id="inpDubBgVol" type="range" min="0.0" max="1.8" step="0.05" value="1.00" />
+                    </div>
+                  </div>
+                  <div class="dub-mix-footer">
+                    <label class="inline-check">
+                      <input id="chkDubBurnSubs" type="checkbox" checked />
+                      <span>同步烧录 TikTok 英文字幕（双人对话自动白/黄双色区分角色）</span>
+                    </label>
+                    <button type="button" id="btnDubRender" class="btn-primary">一键合成配音成片</button>
+                  </div>
+                  <div id="dubRenderBanner" class="live-status-banner hidden" style="margin-top:8px;">
+                    <div class="live-status-left">
+                      <span class="live-spinner"></span>
+                      <span id="dubRenderBannerText" class="live-status-text"></span>
+                    </div>
+                  </div>
+                  <div id="dubRenderError" class="row-err hidden" style="margin-top:8px;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 子页签 2：配音成片库（支持管理员按人员分类与分页） -->
+        <div id="dubGalleryPane" class="img-jobs-section hidden">
+          <div id="dubOwnerChips" class="img-owner-chips hidden" aria-label="按员工分类查看配音作品"></div>
+          <div class="done-toolbar">
+            <div class="done-toolbar-left">
+              <div class="section-title">配音作品库 <span id="dubCountTag" class="soft-count">0</span></div>
+              <select id="selDubOwner" class="filter-select hidden" aria-label="按员工筛选配音">
+                <option value="">全部员工</option>
+              </select>
+              <select id="selDubStatus" class="filter-select" aria-label="按配音状态筛选">
+                <option value="">全部状态</option>
+                <option value="done">已合成成片</option>
+                <option value="draft">编辑草稿</option>
+                <option value="rendering">合成中</option>
+              </select>
+              <input id="inpSearchDub" class="search-input" type="search" placeholder="搜索视频标题、提交人或台词..." />
+            </div>
+            <div class="toolbar-right">
+              <span id="dubRangeInfo" class="done-range-info"></span>
+              <button type="button" id="btnGoDubStudio" class="btn-primary btn-sm">+ 新建配音</button>
+            </div>
+          </div>
+          <div id="dubJobList" class="done-grid"></div>
+          <div id="dubEmpty" class="empty-card tasks-all-empty hidden">
+            <div>暂无视频配音项目。点击上方「+ 新建配音」即可为成片配上欧美真人英文对话。</div>
+          </div>
+          <div id="dubPagination" class="done-pagination hidden" aria-label="配音作品库分页"></div>
+        </div>
+      </section>
+
       <!-- 板块 3：产品库 -->
       <section id="viewProducts" class="view-pane view-wide hidden">
         <div class="view-header-row">
@@ -1219,7 +1433,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.22.0</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.23.0</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -1229,6 +1443,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/remake.js?v=1.22.0"></script>
+  <script src="/static/remake.js?v=1.23.0"></script>
 </body>
 </html>
