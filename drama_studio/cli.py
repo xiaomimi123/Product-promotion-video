@@ -696,6 +696,95 @@ def cmd_remake_safe_restart(
         raise typer.Exit(code=1)
 
 
+@app.command("smoke-web")
+def cmd_smoke_web(
+    port: int = typer.Option(8767, "--port", "-p", help="待验收的工作台端口，默认 8767"),
+    skip_version_check: bool = typer.Option(False, "--skip-version-check", help="跳过页面版本号与本地 version.json 比对"),
+) -> None:
+    """使用本机 ego-browser 对 8767 工作台执行真浏览器全页签零报错冒烟验收（拦截 ReferenceError / console.error / >=400 请求）。"""
+    import json
+    import subprocess
+    import tempfile
+    from drama_studio.image_studio import resolve_ego_browser_bin
+    from drama_studio.remake_store import create_session, delete_session, init_remake_db, list_users
+    from drama_studio.web.app import SESSION_COOKIE_NAME, _load_frontend_version
+
+    ego_bin = resolve_ego_browser_bin()
+    if not ego_bin:
+        console.print("[red]未找到本机 ego-browser（Ego Lite），无法执行真浏览器冒烟验收。[/red]")
+        raise typer.Exit(code=1)
+
+    init_remake_db()
+    users = [u for u in list_users() if u.get("is_active", True)]
+    chosen_user = next((u for u in users if u.get("role") == "admin"), users[0] if users else None)
+    temp_token = create_session(chosen_user["user_id"], ttl_days=1) if chosen_user else ""
+    expected_ver = "" if skip_version_check else str(_load_frontend_version().get("version") or "")
+    runner_url = (config.ROOT_DIR / "scripts" / "smoke_check_8767.mjs").resolve().as_uri()
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="smoke_8767_") as td:
+            td_path = Path(td)
+            spec_path = td_path / "smoke_spec.json"
+            report_path = td_path / "smoke_report.json"
+            entry_mjs = td_path / "run_smoke.mjs"
+
+            spec_path.write_text(
+                json.dumps(
+                    {
+                        "base_url": f"http://127.0.0.1:{int(port)}",
+                        "report_path": str(report_path.resolve()),
+                        "session_cookie_name": SESSION_COOKIE_NAME,
+                        "session_token": temp_token,
+                        "expected_version": expected_ver,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            spec_js = spec_path.resolve().as_posix()
+            entry_mjs.write_text(
+                f'import {{ runWorkbenchSmokeCheck }} from "{runner_url}";\n'
+                f'const res = await runWorkbenchSmokeCheck("{spec_js}", {{ taskSpace }});\n'
+                f"console.log(JSON.stringify(res));\n",
+                encoding="utf-8",
+            )
+            entry_url = entry_mjs.resolve().as_uri()
+            proc = subprocess.run(
+                [ego_bin, "nodejs", "-e", f"await import('{entry_url}')"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                check=False,
+            )
+            if not report_path.exists():
+                detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[:600]
+                console.print(f"[red]真浏览器冒烟脚本未生成报告 (exit={proc.returncode}):[/red]\n{detail}")
+                raise typer.Exit(code=1)
+
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            if not report.get("ok"):
+                console.print("[bold red]8767 真浏览器冒烟验收失败！发现前端运行时或接口错误：[/bold red]")
+                for key in ("version_mismatch", "pageErrors", "unhandledRejections", "consoleErrors", "resourceErrors", "badFetches"):
+                    items = report.get(key) or []
+                    for it in items:
+                        console.print(f"  [red]-[/red] [{key}] {it}")
+                raise typer.Exit(code=1)
+
+            console.print(
+                f"[bold green]8767 真浏览器全页签冒烟验收通过！[/bold green] "
+                f"版本: {report.get('rendered_version')} | 已走查页签: {', '.join(report.get('visited_views') or [])} | 0 控制台/接口报错"
+            )
+    finally:
+        if temp_token:
+            try:
+                delete_session(temp_token)
+            except Exception:
+                pass
+
+
 @app.command("remake-intake")
 def cmd_remake_intake(
     pause: bool = typer.Option(False, "--pause", help="暂停前端新任务接单"),

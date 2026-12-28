@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-28（前端 v1.24.0 · 全栈架构规范化升级：P0~P3 静态/真浏览器双门禁 + Orca 统一派单器 + 前后端与单测模块化 + SQLite 热备份）
+- **P0 前端静态硬门禁与真浏览器冒烟验收（`scripts/check_frontend_static.mjs`、`scripts/smoke_check_8767.mjs`、`drama_studio/cli.py` `smoke-web`、`AGENTS.md`）**：
+  - 新增零依赖 JS 静态检查器，在 `pytest` 阶段自动拦截语法错误、ES Module 导入符号/版本号不一致、未定义裸函数调用以及 HTML/JS 间拼错的 `$("id")`（首轮即揪出并修复 `remake.js` 切离配音页时的 `dubGalleryList -> dubJobList` 拼写偏差）。
+  - 新增 `uv run --no-sync drama-studio smoke-web`，通过 `ego-browser` 注入早期 CDP 探针、挂载临时会话依次走查 8767 全部页签，零容忍拦截任何 `pageerror`、`unhandledrejection`、`console.error`、静态资源 404 与 `>=400` 接口异常。
+- **P1 统一收口 Orca 受管 Worker 派单器 + 拆分 5200 行单测集（`drama_studio/orca_worker.py`、`tests/test_*.py`）**：
+  - 抽取统一受管 Worker 派单与完单自动关窗底座 `orca_worker.py`，供复刻接单、成片质检、自动修复与配音脚本共同调用；按业务域拆分测试文件，日常单模块回归提速至数秒。
+- **P2 后端路由模块化与前端原生 ES Modules 拆分（`drama_studio/web/routes/*.py`、`drama_studio/web/static/js/*.js`）**：
+  - 保持全部对外 API URL 与前端交互 100% 兼容，按业务板块拆薄 `app.py` 与 `remake.js`。
+- **P3 SQLite 每日自动在线热备份与配音中间文件清理（`drama_studio/remake_store.py`、`drama_studio/dubbing.py`、`drama_studio/remake_worker.py`）**：
+  - 基于 `sqlite3.Connection.backup()` 实现每日在线无锁快照（`projects/backups/` 保留最近 7 天），并自动清理超过保留天数的已完成配音中间 `.wav` 与长期废弃草稿（永久保留最终配音成片 `.mp4`）。
+
 ## 2026-12-28（前端 v1.23.3 · 优化「视频配音」草稿与成片库隔离：仅点击合成后才进入「配音成片库」）
 - **草稿与成片库严格分离（`drama_studio/web/static/remake.{html,css,js}`）**：在「+ 配音制作台」导入视频并分析发声点创建的 `draft` 项目不再展示或计入「配音成片库」，改为在制作台第 1 步下方提供轻量「待合成草稿」快捷恢复/删除胶囊；仅在确认英文话术并点击「一键合成配音成片」进入 `rendering`/`done` 后才出现在「配音成片库」中。
 

@@ -1332,9 +1332,8 @@ def dispatch_dubbing_script_agent(
     )
 
     try:
-        chosen_worktree = _resolve_worktree_selector()
-        coord = ensure_orca_coordinator(chosen_worktree, orca_bin=exe, timeout_sec=min(timeout_sec, 15.0))
-        chosen_agent = (config.REMAKE_AGENT_ID or "antigravity").strip()
+        from drama_studio.orca_worker import start_managed_orca_worker
+
         chosen_model = (config.REMAKE_DUB_WORKER_MODEL or "gemini-helium").strip()
         chosen_effort = (config.REMAKE_DUB_WORKER_EFFORT or "medium").strip()
         repo_root = str(config.ROOT_DIR.resolve())
@@ -1369,77 +1368,20 @@ def dispatch_dubbing_script_agent(
             encoding="utf-8",
         )
 
-        def _run_start(coord_h: str, run_id: str) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
-            cmd = [
-                exe,
-                "orchestration",
-                "worker-start",
-                "--from",
-                coord_h,
-                "--spec-file",
-                str(spec_path.resolve()),
-                "--task-title",
-                f"配音脚本 {dub_id}",
-                "--worktree",
-                chosen_worktree,
-                "--agent",
-                chosen_agent,
-                "--json",
-            ]
-            if run_id:
-                cmd.extend(["--run", run_id])
-            if chosen_model:
-                cmd.extend(["--model", chosen_model])
-                if chosen_effort:
-                    cmd.extend(["--effort", chosen_effort])
-            proc = _run_orca_cli(cmd, timeout_sec=max(timeout_sec, 45.0))
-            return proc, _parse_orca_json(proc.stdout or "")
-
-        max_retries = max(0, int(config.REMAKE_AGENT_WORKER_START_RETRIES))
-        base_delay = max(0.0, float(config.REMAKE_AGENT_WORKER_RETRY_DELAY_SEC))
-        coord_recreated = False
-        attempt = 0
-
-        while True:
-            if attempt == 0 and not coord_recreated:
-                _wait_worker_start_cooldown()
-            proc, parsed = _run_start(coord["coordinator_handle"], coord.get("run_id", ""))
-            result_state = str((parsed.get("result") or {}).get("state") or "").strip().lower() if isinstance(parsed, dict) else ""
-            is_failed = (
-                proc.returncode != 0
-                or (bool(parsed) and parsed.get("ok") is False)
-                or result_state == "start_failed"
-            )
-            if not is_failed:
-                break
-            err_code, err_detail = _extract_orca_error_detail(proc, parsed)
-            residual_did = _extract_residual_dispatch_id(parsed, proc.stdout or "", proc.stderr or "", err_detail)
-            if residual_did:
-                close_orca_worker_dispatch(residual_did, force_stop=True, orca_bin=exe, timeout_sec=15.0)
-            if (
-                not coord_recreated
-                and err_code in {"no_active_sender_terminal", "stable_pane_required", "consumer_fenced", "run_not_found", "terminal_not_found", "not_found"}
-                and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip()
-            ):
-                coord_recreated = True
-                coord = ensure_orca_coordinator(chosen_worktree, orca_bin=exe, force_recreate=True, timeout_sec=15.0)
-                continue
-            raw_combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
-            if _is_transient_worker_start_error(err_code, err_detail, parsed, raw_combined) and attempt < max_retries:
-                delay_sec = base_delay * (2**attempt)
-                if delay_sec > 0:
-                    time.sleep(delay_sec)
-                attempt += 1
-                continue
-            raise RemakeAgentError(f"AI 配音脚本员启动失败：{err_detail[:300]}")
-
-        receipt = _extract_worker_start_receipt(parsed)
+        receipt = start_managed_orca_worker(
+            task_title=f"配音脚本 {dub_id}",
+            spec_file=spec_path,
+            role_label="AI 配音脚本员",
+            orca_bin=exe,
+            model=chosen_model,
+            effort=chosen_effort,
+            timeout_sec=max(timeout_sec, 45.0),
+            run_cli_fn=_run_orca_cli,
+            ensure_coord_fn=ensure_orca_coordinator,
+            resolve_worktree_fn=_resolve_worktree_selector,
+            wait_cooldown_fn=_wait_worker_start_cooldown,
+        )
         dispatch_id = receipt["dispatch_id"]
-        if not dispatch_id:
-            raise RemakeAgentError("AI 配音脚本员启动成功但未返回 dispatchId。")
-        actual_run_id = receipt["run_id"] or coord.get("run_id", "")
-        if actual_run_id and actual_run_id != coord.get("run_id", "") and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip():
-            _save_coordinator_state(coord["coordinator_handle"], actual_run_id, chosen_worktree)
 
         (root / "dubbing_dispatch.json").write_text(
             json.dumps(
@@ -1481,26 +1423,15 @@ def mark_dubbing_script_failed(dub_id: str, reason: str) -> dict[str, Any]:
 
 
 def release_dubbing_worker_if_external(dub_id: str, *, orca_bin: str | None = None) -> bool:
+    from drama_studio.orca_worker import release_external_worker_session
+
     try:
         job = get_dubbing_job(dub_id)
     except Exception:
         return False
     sid = str(job.get("script_session_id") or "").strip()
-    if not is_closable_orca_session(sid):
-        return False
-    cur_handle = os.getenv("ORCA_TERMINAL_HANDLE", "").strip()
-    if cur_handle:
-        if cur_handle == sid:
-            return False
-        disp_f = dubbing_job_dir(dub_id) / "dubbing_dispatch.json"
-        if disp_f.exists():
-            try:
-                meta = json.loads(disp_f.read_text(encoding="utf-8"))
-                if cur_handle == str(meta.get("terminal") or "").strip():
-                    return False
-            except Exception:
-                pass
-    if close_orca_agent_session(sid, force_stop=True, orca_bin=orca_bin):
+    disp_f = dubbing_job_dir(dub_id) / "dubbing_dispatch.json"
+    if release_external_worker_session(sid, dispatch_json_path=disp_f, orca_bin=orca_bin):
         update_dubbing_job(dub_id, script_session_id=f"closed:{sid}")
         return True
     return False
@@ -1638,3 +1569,94 @@ def check_generating_dubbing_scripts_fast(
         else:
             hits.pop(did, None)
     return changed
+
+
+def cleanup_old_dubbing_intermediates(
+    retention_days: int = 7,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """清理超过保留天数的配音中间 WAV 缓存与超期废弃草稿（100% 保留已完成配音的 output/ 成片 MP4、原片与接触表）。"""
+    from datetime import timedelta
+
+    if int(retention_days) < 1:
+        raise ValueError("保留天数 retention_days 至少为 1 天。")
+    init_dubbing_db()
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=int(retention_days))
+
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT dub_id, status, script_status, output_video_rel, updated_at, created_at FROM dubbing_jobs"
+        ).fetchall()
+
+    done_cleaned = 0
+    drafts_removed = 0
+    files_removed = 0
+    bytes_freed = 0
+
+    for r in rows:
+        did = str(r["dub_id"])
+        st = str(r["status"] or "")
+        sc_st = str(r["script_status"] or "")
+        ts_raw = str(r["updated_at"] or r["created_at"] or "").strip()
+        if not ts_raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(ts_raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if dt >= cutoff_dt:
+            continue
+
+        root = dubbing_job_dir(did)
+        if st == "done":
+            out_rel = str(r["output_video_rel"] or "").strip()
+            if not out_rel or not (root / out_rel).is_file():
+                continue
+            job_files = 0
+            job_bytes = 0
+            for sub_name in ("audio", "lines"):
+                sub_dir = root / sub_name
+                if not sub_dir.is_dir():
+                    continue
+                for fp in list(sub_dir.iterdir()):
+                    if fp.is_file():
+                        job_bytes += fp.stat().st_size
+                        job_files += 1
+                        if not dry_run:
+                            fp.unlink(missing_ok=True)
+                if not dry_run:
+                    try:
+                        sub_dir.rmdir()
+                    except OSError:
+                        pass
+            if job_files > 0:
+                done_cleaned += 1
+                files_removed += job_files
+                bytes_freed += job_bytes
+        elif st == "draft" and sc_st != "generating":
+            draft_bytes = 0
+            draft_files = 0
+            if root.is_dir():
+                for fp in root.rglob("*"):
+                    if fp.is_file():
+                        draft_bytes += fp.stat().st_size
+                        draft_files += 1
+            if not dry_run:
+                shutil.rmtree(root, ignore_errors=True)
+                with _connect() as conn:
+                    conn.execute("DELETE FROM dubbing_jobs WHERE dub_id = ? AND status = 'draft'", (did,))
+                    conn.commit()
+            drafts_removed += 1
+            files_removed += draft_files
+            bytes_freed += draft_bytes
+
+    return {
+        "dubbing_done_cleaned": done_cleaned,
+        "dubbing_abandoned_drafts_removed": drafts_removed,
+        "dubbing_files_removed": files_removed,
+        "dubbing_bytes_freed": bytes_freed,
+        "dubbing_mb_freed": round(bytes_freed / (1024 * 1024), 2),
+    }

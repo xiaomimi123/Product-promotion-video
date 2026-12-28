@@ -288,105 +288,36 @@ def trigger_qa_worker_for_feedback(
     prompt_file = fb_dir / "qa_prompt.md"
     prompt_file.write_text(prompt, encoding="utf-8")
 
-    chosen_agent = (config.REMAKE_AGENT_ID or "antigravity").strip()
-    chosen_worktree = _resolve_worktree_selector().strip()
+    from drama_studio.orca_worker import start_managed_orca_worker
+
     chosen_model = (model if model is not None else config.REMAKE_QA_WORKER_MODEL).strip()
     chosen_effort = (effort if effort is not None else config.REMAKE_QA_WORKER_EFFORT).strip()
-    effective_effort = chosen_effort if chosen_model else ""
-    task_title = f"{config.REMAKE_QA_BOT_NAME} {feedback_id}"
-
-    coord = ensure_orca_coordinator(
-        chosen_worktree,
+    receipt = start_managed_orca_worker(
+        task_title=f"{config.REMAKE_QA_BOT_NAME} {feedback_id}",
+        spec_file=prompt_file,
+        role_label="成片质检员",
         orca_bin=exe,
-        force_recreate=False,
-        timeout_sec=min(timeout_sec, 15.0),
+        model=chosen_model,
+        effort=chosen_effort,
+        timeout_sec=timeout_sec,
+        run_cli_fn=_run_orca_cli,
+        ensure_coord_fn=ensure_orca_coordinator,
+        resolve_worktree_fn=_resolve_worktree_selector,
+        wait_cooldown_fn=_wait_worker_start_cooldown,
     )
-
-    def _run_start(coord_handle: str, run_id: str) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
-        cmd: list[str] = [
-            exe,
-            "orchestration",
-            "worker-start",
-            "--from",
-            coord_handle,
-            "--spec-file",
-            str(prompt_file.resolve()),
-            "--task-title",
-            task_title,
-            "--worktree",
-            chosen_worktree,
-            "--agent",
-            chosen_agent,
-            "--json",
-        ]
-        if run_id:
-            cmd.extend(["--run", run_id])
-        if chosen_model:
-            cmd.extend(["--model", chosen_model])
-            if effective_effort:
-                cmd.extend(["--effort", effective_effort])
-        try:
-            proc = _run_orca_cli(cmd, timeout_sec=timeout_sec)
-        except subprocess.TimeoutExpired as exc:
-            raise RemakeAgentError(f"唤起成片质检员超时（>{timeout_sec:.0f}s）") from exc
-        except OSError as exc:
-            raise RemakeAgentError(f"执行 Orca CLI 失败 ({exe}): {exc}") from exc
-        return proc, _parse_orca_json(proc.stdout or "")
-
-    max_retries = max(0, int(config.REMAKE_AGENT_WORKER_START_RETRIES))
-    base_delay = max(0.0, float(config.REMAKE_AGENT_WORKER_RETRY_DELAY_SEC))
-    attempt = 0
-    coord_recreated = False
-
-    while True:
-        _wait_worker_start_cooldown()
-        proc, parsed = _run_start(coord["coordinator_handle"], coord.get("run_id", ""))
-        res_state = str((parsed.get("result") or {}).get("state") or "").strip().lower() if isinstance(parsed, dict) else ""
-        is_failed = proc.returncode != 0 or (bool(parsed) and parsed.get("ok") is False) or res_state == "start_failed"
-        if not is_failed:
-            break
-
-        err_code, err_detail = _extract_orca_error_detail(proc, parsed)
-        residual_did = _extract_residual_dispatch_id(parsed, proc.stdout or "", proc.stderr or "", err_detail)
-        if residual_did:
-            close_orca_worker_dispatch(residual_did, force_stop=True, orca_bin=exe, timeout_sec=min(timeout_sec, 15.0))
-
-        if not coord_recreated and err_code in ("invalid_argument", "not_found", "unknown_terminal", "terminal_not_found", "run_not_found") and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip():
-            coord_recreated = True
-            coord = ensure_orca_coordinator(chosen_worktree, orca_bin=exe, force_recreate=True, timeout_sec=min(timeout_sec, 15.0))
-            continue
-
-        raw_combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
-        if _is_transient_worker_start_error(err_code, err_detail, parsed, raw_combined) and attempt < max_retries:
-            import time
-
-            if base_delay > 0:
-                time.sleep(base_delay * (2**attempt))
-            attempt += 1
-            continue
-        raise RemakeAgentError(f"成片质检员启动失败：{err_detail[:400]}")
-
-    receipt = _extract_worker_start_receipt(parsed)
-    dispatch_id = receipt["dispatch_id"]
-    if not dispatch_id:
-        raise RemakeAgentError("成片质检员启动成功但未返回 dispatchId。")
-
-    actual_run_id = receipt["run_id"] or coord.get("run_id", "")
-    if actual_run_id and actual_run_id != coord.get("run_id", "") and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip():
-        _save_coordinator_state(coord["coordinator_handle"], actual_run_id, chosen_worktree)
 
     record = {
         "feedback_id": feedback_id,
         "job_id": job["job_id"],
         "dispatched_at": utc_now_iso(),
         "bot_name": config.REMAKE_QA_BOT_NAME,
-        "dispatch_id": dispatch_id,
+        "dispatch_id": receipt["dispatch_id"],
         "task_id": receipt["task_id"],
-        "run_id": actual_run_id,
+        "run_id": receipt["run_id"],
         "terminal": receipt["terminal"],
-        "worker_model": chosen_model,
-        "worker_effort": effective_effort,
-        "session_id": dispatch_id,
+        "worker_model": receipt["worker_model"],
+        "worker_effort": receipt["worker_effort"],
+        "session_id": receipt["dispatch_id"],
     }
     (fb_dir / "qa_dispatch.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     return record
@@ -532,26 +463,15 @@ def cleanup_finished_qa_sessions(*, min_age_sec: float = 3.0) -> int:
 
 def release_qa_worker_if_external(feedback_id: str, *, orca_bin: str | None = None) -> bool:
     """外部手工回写诊断报告时立即释放对应质检 Worker（防 Worker 自杀）。"""
+    from drama_studio.orca_worker import release_external_worker_session
+
     try:
         fb = get_remake_feedback(feedback_id)
     except Exception:
         return False
     sid = str(fb.get("qa_session_id") or "").strip()
-    if not is_closable_orca_session(sid):
-        return False
-    cur_handle = os.getenv("ORCA_TERMINAL_HANDLE", "").strip()
-    if cur_handle:
-        if cur_handle == sid:
-            return False
-        dispatch_file = remake_job_dir(fb["job_id"]) / "feedback" / feedback_id / "qa_dispatch.json"
-        if dispatch_file.exists():
-            try:
-                meta = json.loads(dispatch_file.read_text(encoding="utf-8"))
-                if meta.get("terminal") and cur_handle == str(meta["terminal"]).strip():
-                    return False
-            except (OSError, json.JSONDecodeError):
-                pass
-    if close_orca_agent_session(sid, force_stop=True, orca_bin=orca_bin):
+    dispatch_file = remake_job_dir(fb["job_id"]) / "feedback" / feedback_id / "qa_dispatch.json"
+    if release_external_worker_session(sid, dispatch_json_path=dispatch_file, orca_bin=orca_bin):
         update_remake_feedback(feedback_id, qa_session_id=f"closed:{sid}")
         return True
     return False

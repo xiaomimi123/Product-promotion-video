@@ -14,6 +14,7 @@ import traceback
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, IO, Literal
 
@@ -24,6 +25,7 @@ from drama_studio.analyzer import _build_contact_sheet, _detect_scenes, _extract
 from drama_studio.dubbing import (
     check_generating_dubbing_scripts_fast,
     cleanup_finished_dubbing_sessions,
+    cleanup_old_dubbing_intermediates,
     fail_stale_generating_dubbing_scripts,
 )
 from drama_studio.h3_client import (
@@ -2109,17 +2111,32 @@ def dispatch_next_waiting_analysis_job() -> dict[str, Any] | None:
 
 
 def _maybe_run_daily_maintenance() -> dict[str, Any] | None:
-    """每日后台执行 1 次轻量自维护：清理过期登录会话，并按保留天数归档清理历史已完成任务的中间切片。"""
+    """每日后台执行 1 次轻量自维护：SQLite 在线热备份（保留 7 天）、清理过期会话、归档清理历史复刻与配音中间缓存。"""
+    from drama_studio.remake_store import backup_remake_db
+
     today_str = datetime.now().strftime("%Y-%m-%d")
     if get_remake_meta("last_daily_maintenance_date", "") == today_str:
         return None
     set_remake_meta("last_daily_maintenance_date", today_str)
+    backup_info: dict[str, Any] = {}
+    try:
+        backup_info = backup_remake_db(keep_days=7, date_tag=today_str)
+    except Exception:
+        pass
     expired_n = cleanup_expired_sessions()
     retention_days = int(config.REMAKE_INTERMEDIATE_RETENTION_DAYS)
     cleanup_res: dict[str, Any] = {"jobs_cleaned": 0, "mb_freed": 0.0}
+    dub_res: dict[str, Any] = {"dubbing_done_cleaned": 0, "dubbing_mb_freed": 0.0}
     if retention_days > 0:
         cleanup_res = cleanup_old_remake_intermediates(retention_days=retention_days, dry_run=False)
-    return {"date": today_str, "expired_sessions_removed": expired_n, **cleanup_res}
+        dub_res = cleanup_old_dubbing_intermediates(retention_days=retention_days, dry_run=False)
+    return {
+        "date": today_str,
+        "expired_sessions_removed": expired_n,
+        "db_backup": backup_info.get("backup_path", ""),
+        **cleanup_res,
+        **dub_res,
+    }
 
 
 def dispatch_remake_agent_analysis(job_id: str) -> dict[str, Any]:

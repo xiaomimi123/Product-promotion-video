@@ -1851,6 +1851,51 @@ def cleanup_old_remake_intermediates(
     }
 
 
+def backup_remake_db(
+    *,
+    keep_days: int = 7,
+    backup_dir: Path | None = None,
+    date_tag: str | None = None,
+) -> dict[str, Any]:
+    """使用 SQLite 原生在线热备份 API（`Connection.backup`）无锁生成每日快照，并自动轮转保留最近 N 份。"""
+    init_remake_db()
+    src_path = _db_path()
+    target_dir = (backup_dir or (config.PROJECTS_DIR / "backups")).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    tag = (date_tag or datetime.now().strftime("%Y-%m-%d")).strip()
+    final_path = target_dir / f"remake_{tag}.db"
+    tmp_path = target_dir / f"remake_{tag}.db.tmp"
+    tmp_path.unlink(missing_ok=True)
+
+    src_conn = sqlite3.connect(str(src_path), timeout=15.0)
+    dst_conn = sqlite3.connect(str(tmp_path), timeout=15.0)
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    tmp_path.replace(final_path)
+
+    max_keep = max(1, int(keep_days))
+    snapshots = sorted(target_dir.glob("remake_*.db"), key=lambda p: p.name, reverse=True)
+    pruned: list[str] = []
+    for old_fp in snapshots[max_keep:]:
+        try:
+            old_fp.unlink()
+            pruned.append(old_fp.name)
+        except OSError:
+            pass
+
+    return {
+        "backup_path": str(final_path),
+        "size_bytes": final_path.stat().st_size if final_path.exists() else 0,
+        "kept_count": min(len(snapshots), max_keep),
+        "pruned": pruned,
+    }
+
+
 def _estimate_job_remaining_gpu_sec(job: dict[str, Any]) -> float:
     """估算单条进行中任务的剩余单卡 GPU 秒数（基于本机 RTX 5080 25 步 HD 实测约 4.9s/帧）。"""
     status = job.get("status", "")

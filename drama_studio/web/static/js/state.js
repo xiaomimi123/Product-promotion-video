@@ -1,0 +1,191 @@
+/**
+ * 全局响应式状态树、版本号单源与通用 DOM/网络工具函数（无上层业务依赖）。
+ */
+
+export const FRONTEND_VERSION = "1.24.0";
+
+function loadSavedDonePageSize() {
+  try {
+    const raw = Number(localStorage.getItem("remake_done_page_size") || "12");
+    if ([12, 24, 48].includes(raw)) return raw;
+  } catch {
+    // ignore storage error
+  }
+  return 12;
+}
+
+function loadSavedImgStudioPageSize() {
+  try {
+    const raw = Number(localStorage.getItem("remake_img_studio_page_size") || "6");
+    if ([6, 12, 24].includes(raw)) return raw;
+  } catch {
+    // ignore storage error
+  }
+  return 6;
+}
+
+const state = {
+  view: "create", // create | tasks | done | products | feedback | users
+  lanUrl: "",
+  maxVideoDurationSec: 30,
+  versionInfo: null,
+  intake: { paused: false, reason: "" },
+  user: null,
+  hasUsers: true,
+  users: [],
+  products: [],
+  jobs: [],
+  detailJobId: null,
+
+  // 新建复刻表单状态
+  videoFile: null,
+  videoDurationSec: 0,
+  videoPreviewUrl: "",
+  videoPreviewToken: 0,
+  videoFallbackTried: false,
+  selectedProductId: "",
+  createProdQuery: "",
+  tempProductFile: null,
+  tempProductUrl: "",
+  tempProductSfxFile: null,
+  tempProductSfxUrl: "",
+  mode: "swap",
+  audioMode: "auto",
+
+  // 任务队列与成片库筛选/分页状态
+  taskTab: "running", // running | queued | failed
+  taskTabUserPicked: false,
+  doneScope: "all", // all | mine
+  doneOwnerFilter: "",
+  doneModeFilter: "", // "" | "swap" | "remix"
+  donePage: 1,
+  donePageSize: loadSavedDonePageSize(),
+  searchQuery: "",
+  previewTrack: {},
+  prevStatuses: {},
+  justFinishedIds: new Set(),
+  isLoadingJobs: false,
+
+  // 产品库筛选与弹窗状态
+  libProdQuery: "",
+  libProdCat: "",
+  editingProductId: null,
+  modalImageFile: null,
+  modalImageUrl: "",
+  modalSfxFile: null,
+  modalSfxUrl: "",
+  modalSfxRemoved: false,
+  modalHasExistingSfx: false,
+
+  // 产品生图工坊状态
+  imgStudioSubtab: "create", // create | gallery
+  imgStudioJobs: [],
+  imgStudioStatus: null,
+  imgStudioFile: null,
+  imgStudioFileUrl: "",
+  imgStudioExtraFiles: [],
+  imgStudioExtraUrls: [],
+  imgStudioCats: new Set(["main", "intro", "dimensions", "scenarios", "sku"]),
+  imgStudioScope: "all", // all | mine
+  imgStudioOwnerFilter: "",
+  imgStudioStatusFilter: "", // "" | "active" | "done" | "failed"
+  imgStudioLangFilter: "", // "" | "en" | "zh" | "none"
+  imgStudioQuery: "",
+  imgStudioPage: 1,
+  imgStudioPageSize: loadSavedImgStudioPageSize(),
+
+  // 视频配音工坊状态（本地 Kokoro-82M + UVR5 保原产品声 + AI 写脚本）
+  dubSubtab: "studio", // studio | gallery
+  dubJobs: [],
+  dubStatus: null,
+  dubFile: null,
+  dubActiveId: "",
+  dubActiveTrack: "src", // src | out
+  dubDraftLines: [],
+  dubDirty: false,
+  dubPreviewAudio: null,
+  dubOwnerFilter: "",
+  dubStatusFilter: "",
+  dubQuery: "",
+  dubPage: 1,
+  dubPageSize: 6,
+
+  // 问题反馈与 AI 质检状态
+  feedbacks: [],
+  feedbackStats: null,
+  autofixStatus: null,
+  feedbackSelectedJobId: "",
+  feedbackPreviewTrack: "sub",
+  feedbackSelectedTags: new Set(),
+  feedbackFilterCat: "",
+  feedbackFilterFixState: "", // "" | "pending_fix" | "fixed"
+};
+
+export { state };
+
+export const $ = (id) => document.getElementById(id);
+
+let _onAuthExpired = null;
+export function setAuthExpiredHandler(fn) {
+  _onAuthExpired = fn;
+}
+
+let toastTimer = null;
+export function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+}
+
+export function escapeHtml(s) {
+  return String(s || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+export function formatTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export async function fetchJson(url, opts = {}) {
+  const resp = await fetch(url, opts);
+  const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401 && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/register")) {
+    if (typeof _onAuthExpired === "function") _onAuthExpired();
+  }
+  if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
+  return data;
+}
+
+export function isAdmin() {
+  return Boolean(state.user && state.user.role === "admin");
+}
+
+export function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function buildPageNumbers(current, total) {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(total - 1, current + 1);
+  if (left > 2) pages.push("...");
+  for (let p = left; p <= right; p += 1) pages.push(p);
+  if (right < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}

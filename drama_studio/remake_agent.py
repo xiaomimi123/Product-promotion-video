@@ -1208,154 +1208,48 @@ def _trigger_orca_worker_for_job(
     worktree: str | None = None,
     timeout_sec: float = 45.0,
 ) -> dict[str, Any]:
-    """通过 `orca orchestration worker-start --spec-file` 启动受管 Worker（完单自动关窗，零窗口积压）。"""
-    chosen_agent = (agent_id or config.REMAKE_AGENT_ID or "antigravity").strip()
-    chosen_worktree = (worktree or _resolve_worktree_selector()).strip()
+    """通过公共 `orca_worker.start_managed_orca_worker` 启动受管 Worker（完单自动关窗，零窗口积压）。"""
+    from drama_studio.orca_worker import start_managed_orca_worker
+
     chosen_model = (model if model is not None else config.REMAKE_AGENT_WORKER_MODEL).strip()
     chosen_effort = (effort if effort is not None else config.REMAKE_AGENT_WORKER_EFFORT).strip()
-    effective_effort = chosen_effort if chosen_model else ""
-    task_title = f"复刻接单 {job_id}"
-
-    def _run_start(coord_handle: str, run_id: str) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
-        cmd: list[str] = [
-            exe,
-            "orchestration",
-            "worker-start",
-            "--from",
-            coord_handle,
-            "--spec-file",
-            str(prompt_file.resolve()),
-            "--task-title",
-            task_title,
-            "--worktree",
-            chosen_worktree,
-            "--agent",
-            chosen_agent,
-            "--json",
-        ]
-        if run_id:
-            cmd.extend(["--run", run_id])
-        if chosen_model:
-            cmd.extend(["--model", chosen_model])
-            if effective_effort:
-                cmd.extend(["--effort", effective_effort])
-        try:
-            proc = _run_orca_cli(cmd, timeout_sec=timeout_sec)
-        except subprocess.TimeoutExpired as exc:
-            raise RemakeAgentError(f"唤起 Orca 受管 Worker 超时（>{timeout_sec:.0f}s）") from exc
-        except OSError as exc:
-            raise RemakeAgentError(f"执行 Orca CLI 失败 ({exe}): {exc}") from exc
-        return proc, _parse_orca_json(proc.stdout or "")
-
-    coord = ensure_orca_coordinator(
-        chosen_worktree,
+    receipt = start_managed_orca_worker(
+        task_title=f"复刻接单 {job_id}",
+        spec_file=prompt_file,
+        role_label="Orca 受管 Worker",
         orca_bin=exe,
-        force_recreate=False,
-        timeout_sec=min(timeout_sec, 15.0),
+        agent_id=agent_id,
+        model=chosen_model,
+        effort=chosen_effort,
+        worktree=worktree,
+        timeout_sec=timeout_sec,
+        run_cli_fn=_run_orca_cli,
+        ensure_coord_fn=ensure_orca_coordinator,
+        resolve_worktree_fn=_resolve_worktree_selector,
+        wait_cooldown_fn=_wait_worker_start_cooldown,
+        mark_start_now_fn=_mark_worker_start_now,
     )
-
-    max_retries = max(0, int(config.REMAKE_AGENT_WORKER_START_RETRIES))
-    base_retry_delay = max(0.0, float(config.REMAKE_AGENT_WORKER_RETRY_DELAY_SEC))
-    coord_recreated = False
-    attempt = 0
-    released_residuals: list[str] = []
-
-    while True:
-        if attempt == 0 and not coord_recreated:
-            _wait_worker_start_cooldown()
-        else:
-            _mark_worker_start_now()
-
-        proc, parsed = _run_start(coord["coordinator_handle"], coord.get("run_id", ""))
-        result_state = str((parsed.get("result") or {}).get("state") or "").strip().lower() if isinstance(parsed, dict) else ""
-        is_failed = (
-            proc.returncode != 0
-            or (bool(parsed) and parsed.get("ok") is False)
-            or result_state == "start_failed"
-        )
-        if not is_failed:
-            break
-
-        err_code, err_detail = _extract_orca_error_detail(proc, parsed)
-        if not err_code and result_state == "start_failed":
-            err_code = "start_failed"
-        if not err_detail and result_state == "start_failed":
-            err_detail = "start_failed"
-
-        # 无论何种启动失败，只要返回里带有残余 dispatch_id，立刻释放红点窗避免挂在标签栏
-        residual_did = _extract_residual_dispatch_id(
-            parsed,
-            proc.stdout or "",
-            proc.stderr or "",
-            err_detail,
-        )
-        if residual_did:
-            close_orca_worker_dispatch(
-                residual_did,
-                force_stop=True,
-                orca_bin=exe,
-                timeout_sec=min(timeout_sec, 15.0),
-            )
-            released_residuals.append(residual_did)
-
-        # 若缓存的协调器终端恰好刚被外部关闭，自动重建一次协调器终端 + Run 并重试 1 次
-        if (
-            not coord_recreated
-            and err_code in _COORDINATOR_RETRYABLE_CODES
-            and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip()
-        ):
-            coord_recreated = True
-            coord = ensure_orca_coordinator(
-                chosen_worktree,
-                orca_bin=exe,
-                force_recreate=True,
-                timeout_sec=min(timeout_sec, 15.0),
-            )
-            continue
-
-        raw_combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
-        if _is_transient_worker_start_error(err_code, err_detail, parsed, raw_combined) and attempt < max_retries:
-            delay_sec = base_retry_delay * (2**attempt)
-            if delay_sec > 0:
-                time.sleep(delay_sec)
-            attempt += 1
-            continue
-
-        retry_note = f"（已重试 {attempt} 次，共 {attempt + 1} 次尝试）" if attempt > 0 else ""
-        cleanup_note = f"；已释放 {len(released_residuals)} 个残余窗口" if released_residuals else ""
-        raise RemakeAgentError(
-            f"Orca 受管 Worker 启动失败{retry_note}{cleanup_note}：{err_detail[:400]}"
-        )
-
-    receipt = _extract_worker_start_receipt(parsed)
-    dispatch_id = receipt["dispatch_id"]
-    if not dispatch_id:
-        raise RemakeAgentError("Orca 受管 Worker 启动成功但未返回 dispatchId。")
-
-    actual_run_id = receipt["run_id"] or coord.get("run_id", "")
-    if actual_run_id and actual_run_id != coord.get("run_id", "") and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip():
-        _save_coordinator_state(coord["coordinator_handle"], actual_run_id, chosen_worktree)
 
     dispatch_record = {
         "job_id": job_id,
         "dispatched_at": utc_now_iso(),
         "dispatch_mode": "worker",
         "bot_name": "",
-        "agent_id": chosen_agent,
-        "model": chosen_model,
-        "effort": effective_effort,
-        "worker_model": chosen_model,
-        "worker_effort": effective_effort,
-        "worktree": chosen_worktree,
-        "workspace": receipt["workspace"] or chosen_worktree,
+        "agent_id": receipt["agent_id"],
+        "model": receipt["worker_model"],
+        "effort": receipt["worker_effort"],
+        "worker_model": receipt["worker_model"],
+        "worker_effort": receipt["worker_effort"],
+        "worktree": receipt["worktree"],
+        "workspace": receipt["workspace"] or receipt["worktree"],
         "surface": "worker",
         "worker_mode": receipt["worker_mode"],
-        "coordinator_handle": coord["coordinator_handle"],
-        "run_id": actual_run_id,
+        "coordinator_handle": receipt["coordinator_handle"],
+        "run_id": receipt["run_id"],
         "task_id": receipt["task_id"],
-        "dispatch_id": dispatch_id,
+        "dispatch_id": receipt["dispatch_id"],
         "terminal": receipt["terminal"],
-        "session_id": dispatch_id,
+        "session_id": receipt["dispatch_id"],
         "outcome_kind": receipt["state"],
         "prompt_outcome": "spec_file",
     }

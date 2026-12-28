@@ -20,11 +20,11 @@ description: Dedicated autonomous bug-fix, regression-test, and safe-release wor
    - 严禁用空 `try/except` 吞掉根因异常；
    - 严禁伪造测试结果。
 3. **前端版本一致性铁律**：
-   - 若本次修复修改了 `drama_studio/web/static/` 下任何 HTML/CSS/JS 文件，必须同步升级：
+   - 若本次修复修改了 `drama_studio/web/static/` 下任何 HTML/CSS/JS 文件（含 `static/js/*.js` 原生 ES 模块），必须同步升级：
      - `drama_studio/web/static/version.json`（递增 SemVer 并在 `releases` 顶部新增条目）
-     - `drama_studio/web/static/remake.html`、`remake.js`、`index.html`、`app.js` 中的版本号引用
+     - `drama_studio/web/static/remake.html`、`index.html`、`app.js`、`static/js/state.js` 中的版本号及 `static/js/*.js` 相对导入的 `?v=<X.Y.Z>` 参数
      - 根目录 `CHANGELOG.md`
-   - 并确认 `node --check drama_studio/web/static/remake.js` 与 `test_frontend_version_consistency` 全部通过。
+   - 并确认 `node scripts/check_frontend_static.mjs` 与 `tests/test_frontend_guard.py` 全部通过。
 4. **排错熔断与自动回滚（最多 2～3 轮）**：
    - 若同一报错连续修复 2～3 轮仍未使 `uv run pytest -q` 全绿，或经核查发现工单属于模型物理不可解局限/高危破坏性重构：
      1. 立即执行 `git checkout -- <你修改过的所有文件>` 并删除你新建的未跟踪临时文件，确保 `git status --porcelain` 恢复全空；
@@ -48,12 +48,12 @@ description: Dedicated autonomous bug-fix, regression-test, and safe-release wor
 - 不顺手重构无关历史代码。
 
 ### 第 3 步：补齐回归测试并跑通全量验证
-- 在 `tests/test_remake_workbench.py` 中为每个修复点补充针对性单元测试（覆盖复现场景 + 边界条件）。
-- 运行全量测试与语法校验：
+- 在 `tests/` 对应领域测试集（`test_remake_workbench.py` / `test_orca_workers.py` / `test_qa_autofix.py` / `test_image_studio.py` / `test_dubbing.py`）中补充针对性单元测试。
+- 运行全量测试与前后端静态门禁（加 `--no-sync` 避免 Windows 常驻服务锁 `drama-studio.exe`）：
   ```powershell
-  uv run pytest -q
+  uv run --no-sync pytest -q
   ```
-  （如改动了前端 JS，同步跑 `node --check drama_studio/web/static/remake.js` 与 `node --check drama_studio/web/static/app.js`）。
+  （`tests/test_frontend_guard.py` 会自动执行 `node scripts/check_frontend_static.mjs` 与 Python 字节码全局符号检查）。
 - 若有高价值可复现根因坑，按格式追加到 `docs/LESSONS.md`；同步在 `CHANGELOG.md` 顶部记录本次修复要点。
 
 ### 第 4 步：精确提交与推送

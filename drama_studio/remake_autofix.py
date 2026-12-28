@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -18,23 +17,20 @@ from pathlib import Path
 from typing import Any
 
 from drama_studio import config
+from drama_studio.orca_worker import (
+    release_external_worker_session,
+    should_close_settled_worker_session,
+    start_managed_orca_worker,
+)
 from drama_studio.remake_agent import (
     RemakeAgentError,
-    _extract_orca_error_detail,
-    _extract_residual_dispatch_id,
-    _extract_worker_start_receipt,
-    _is_transient_worker_start_error,
-    _parse_orca_json,
     _resolve_worktree_selector,
     _run_orca_cli,
-    _save_coordinator_state,
     _wait_worker_start_cooldown,
     close_orca_agent_session,
-    close_orca_worker_dispatch,
     ensure_orca_coordinator,
     inspect_orca_agent_session,
     is_closable_orca_session,
-    is_orca_worker_dispatch_id,
     resolve_orca_bin,
 )
 from drama_studio.remake_store import (
@@ -108,7 +104,6 @@ def get_git_dirty_files(repo_root: Path | None = None) -> list[str]:
         line = raw_line.rstrip()
         if not line:
             continue
-        # 格式: "XY path"
         path_part = line[3:].strip() if len(line) > 3 else line.strip()
         if path_part:
             dirty.append(path_part)
@@ -160,7 +155,7 @@ def build_autofix_brief_and_prompt(
         "",
         f"- **生成时间 (UTC)**：{utc_now_iso()}",
         f"- **本批次待修复工单数**：{len(feedbacks)}",
-        f"- **允许修改范围**：后端 Python、接单/质检提示词、前端静态资源（`drama_studio/web/static/*`，修改前端必同步升级版本号）与回归单测",
+        f"- **允许修改范围**：后端 Python、接单/质检提示词、前端静态资源（`drama_studio/web/static/*`，修改前端必同步升级版本号及 ES Module `?v=` 参数）与回归单测",
         f"- **发布策略**：测试全绿后 {'自动 commit + push 到 origin 当前分支' if config.REMAKE_AUTOFIX_AUTO_PUSH else '仅本地自动 commit（不 push）'}；"
         f"{'队列空闲时自动热重启 8767' if config.REMAKE_AUTOFIX_AUTO_RESTART else '不自动重启 8767'}",
         "",
@@ -199,7 +194,7 @@ def build_autofix_brief_and_prompt(
         else "仅保留本地 commit，不执行 `git push`"
     )
     restart_step = (
-        f"运行 `uv --directory \"{repo_root}\" run drama-studio remake-safe-restart --wait-sec 180`（仅在队列 0 渲染任务时安全热重启 8767，绝不打断在跑显卡任务）"
+        f"运行 `uv --directory \"{repo_root}\" run --no-sync drama-studio remake-safe-restart --wait-sec 180`（仅在队列 0 渲染任务时安全热重启 8767，绝不打断在跑显卡任务）"
         if config.REMAKE_AUTOFIX_AUTO_RESTART
         else "本次不重启 8767 服务"
     )
@@ -211,20 +206,20 @@ def build_autofix_brief_and_prompt(
         "## 最高优先级安全红线与熔断纪律",
         f"1. **先读规范与简报**：第 1 轮并行读取 `{skill_path}`、`{brief_path}` 以及 `docs/LESSONS.md`（若存在）。",
         "2. **绝对禁区**：严禁读取/修改/打印 `.env` 或任何 API Key；严禁修改 `scripts/workbench_watchdog.ps1` 或破坏 SQLite 数据库；严禁使用 `git add .`、`git push --force`、`git reset --hard` 或 `--no-verify`；严禁删改/跳过既有测试断言作弊过测。",
-        "3. **前端版本铁律**：若本次修改了 `drama_studio/web/static/` 下任何文件，必须同步升级 `version.json`、`remake.html`、`remake.js`、`index.html`、`app.js` 版本号并更新 `CHANGELOG.md`，保证 `test_frontend_version_consistency` 与 `node --check` 全部通过。",
-        "4. **排错熔断（≤3 轮）**：同一报错最多修复 2~3 轮；若仍无法使全量 `uv run pytest -q` 通过，或发现工单其实属于模型物理局限/高危架构改动超出安全边界：",
+        "3. **前端版本铁律**：若本次修改了 `drama_studio/web/static/` 下任何文件，必须同步升级 `version.json`、`remake.html`、`index.html`、`app.js` 与 `static/js/*.js` 版本号及 `?v=` 导入参数并更新 `CHANGELOG.md`，保证 `tests/test_frontend_guard.py` 100% 通过。",
+        "4. **排错熔断（≤3 轮）**：同一报错最多修复 2~3 轮；若仍无法使全量 `uv run --no-sync pytest -q` 通过，或发现工单其实属于模型物理局限/高危架构改动超出安全边界：",
         "   - 立即用 `git checkout -- <你改动的文件>` 回滚并清理未跟踪临时文件，确保工作区恢复干净；",
-        f"   - 执行 `uv --directory \"{repo_root}\" run drama-studio remake-autofix-finish {run_id} --status failed --reason \"<简明原因与已排查线索>\"`；",
+        f"   - 执行 `uv --directory \"{repo_root}\" run --no-sync drama-studio remake-autofix-finish {run_id} --status failed --reason \"<简明原因与已排查线索>\"`；",
         "   - 立即汇报 `worker_done --outcome failed` 并结束任务，绝不提交坏代码。",
         "",
         "## 标准执行闭环（测试全绿后依次执行）",
-        f"1. 对 `{brief_path}` 中的每条工单按需检查对应 `plan.json` 与相关源码，做最小化根因修复，并在 `tests/test_remake_workbench.py` 补充针对性回归测试。",
-        f"2. 运行全量回归：`uv --directory \"{repo_root}\" run pytest -q`（若改了前端 JS 同时运行 `node --check drama_studio/web/static/remake.js`），必须 100% 通过；同步更新 `CHANGELOG.md`（高价值坑同步记入 `docs/LESSONS.md`）。",
+        f"1. 对 `{brief_path}` 中的每条工单按需检查对应 `plan.json` 与相关源码，做最小化根因修复，并在 `tests/` 对应测试集补充针对性回归测试。",
+        f"2. 运行全量回归：`uv --directory \"{repo_root}\" run --no-sync pytest -q`（自动包含 `scripts/check_frontend_static.mjs` 前端静态校验），必须 100% 通过；同步更新 `CHANGELOG.md`（高价值坑同步记入 `docs/LESSONS.md`）。",
         f"3. 精确暂存本次修改文件（`git add <file1> <file2> ...`，禁 `git add .`），提交规范中文/英文 commit，并{push_step}，记录短提交号 `<short_sha>`。",
         f"4. 对每条已修复工单逐一执行回写（使 8767 网页立刻点亮「✅ 已修复」）：",
-        f"   `uv --directory \"{repo_root}\" run drama-studio remake-feedback-fix <feedback_id> --commit <short_sha> --summary \"<面向员工和管理员的直白中文修复说明>\"`",
+        f"   `uv --directory \"{repo_root}\" run --no-sync drama-studio remake-feedback-fix <feedback_id> --commit <short_sha> --summary \"<面向员工和管理员的直白中文修复说明>\"`",
         f"5. 回写本批次完成记录：",
-        f"   `uv --directory \"{repo_root}\" run drama-studio remake-autofix-finish {run_id} --status succeeded --commit <short_sha> --fixed-ids \"<逗号分隔已修feedback_id>\" --summary \"<本批次修复总结>\"`",
+        f"   `uv --directory \"{repo_root}\" run --no-sync drama-studio remake-autofix-finish {run_id} --status succeeded --commit <short_sha> --fixed-ids \"<逗号分隔已修feedback_id>\" --summary \"<本批次修复总结>\"`",
         f"6. {restart_step}。",
         "7. **汇报完单并自动关窗（必做）**：立即执行上方系统前置说明中给出的 `orca orchestration send --from ... --type worker_done --subject ... --body ... --task-id ... --dispatch-id ... --outcome succeeded`（失败则 `--outcome failed`），结束后系统将自动关闭释放窗口。",
     ]
@@ -281,114 +276,38 @@ def dispatch_autofix_batch(
     brief_path, prompt_path = build_autofix_brief_and_prompt(run_id, pending, run_dir)
     brief_rel = f"autofix_runs/{run_id}/{brief_path.name}"
 
-    chosen_agent = (config.REMAKE_AGENT_ID or "antigravity").strip()
-    chosen_worktree = _resolve_worktree_selector()
     chosen_model = (model if model is not None else config.REMAKE_AUTOFIX_WORKER_MODEL).strip()
     chosen_effort = (effort if effort is not None else config.REMAKE_AUTOFIX_WORKER_EFFORT).strip()
-    effective_effort = chosen_effort if chosen_model else ""
-    task_title = f"自动修复 {run_id} ({len(fids)}单)"
-
-    def _run_start(coord_handle: str, coord_run_id: str) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
-        cmd: list[str] = [
-            exe,
-            "orchestration",
-            "worker-start",
-            "--from",
-            coord_handle,
-            "--spec-file",
-            str(prompt_path.resolve()),
-            "--task-title",
-            task_title,
-            "--worktree",
-            chosen_worktree,
-            "--agent",
-            chosen_agent,
-            "--json",
-        ]
-        if coord_run_id:
-            cmd.extend(["--run", coord_run_id])
-        if chosen_model:
-            cmd.extend(["--model", chosen_model])
-            if effective_effort:
-                cmd.extend(["--effort", effective_effort])
-        try:
-            proc = _run_orca_cli(cmd, timeout_sec=timeout_sec)
-        except subprocess.TimeoutExpired as exc:
-            raise RemakeAgentError(f"唤起自动修复运维员超时（>{timeout_sec:.0f}s）") from exc
-        except OSError as exc:
-            raise RemakeAgentError(f"执行 Orca CLI 失败 ({exe}): {exc}") from exc
-        return proc, _parse_orca_json(proc.stdout or "")
 
     try:
-        coord = ensure_orca_coordinator(
-            chosen_worktree,
+        receipt = start_managed_orca_worker(
+            task_title=f"自动修复 {run_id} ({len(fids)}单)",
+            spec_file=prompt_path,
+            role_label="自动修复运维员",
             orca_bin=exe,
-            force_recreate=False,
-            timeout_sec=min(timeout_sec, 15.0),
+            model=chosen_model,
+            effort=chosen_effort,
+            timeout_sec=timeout_sec,
+            run_cli_fn=_run_orca_cli,
+            ensure_coord_fn=ensure_orca_coordinator,
+            resolve_worktree_fn=_resolve_worktree_selector,
+            wait_cooldown_fn=_wait_worker_start_cooldown,
         )
-        max_retries = max(0, int(config.REMAKE_AGENT_WORKER_START_RETRIES))
-        base_delay = max(0.0, float(config.REMAKE_AGENT_WORKER_RETRY_DELAY_SEC))
-        coord_recreated = False
-        attempt = 0
-
-        while True:
-            if attempt == 0 and not coord_recreated:
-                _wait_worker_start_cooldown()
-            proc, parsed = _run_start(coord["coordinator_handle"], coord.get("run_id", ""))
-            result_state = str((parsed.get("result") or {}).get("state") or "").strip().lower() if isinstance(parsed, dict) else ""
-            is_failed = (
-                proc.returncode != 0
-                or (bool(parsed) and parsed.get("ok") is False)
-                or result_state == "start_failed"
-            )
-            if not is_failed:
-                break
-
-            err_code, err_detail = _extract_orca_error_detail(proc, parsed)
-            residual_did = _extract_residual_dispatch_id(parsed, proc.stdout or "", proc.stderr or "", err_detail)
-            if residual_did:
-                close_orca_worker_dispatch(residual_did, force_stop=True, orca_bin=exe, timeout_sec=min(timeout_sec, 15.0))
-
-            if (
-                not coord_recreated
-                and err_code in {"no_active_sender_terminal", "stable_pane_required", "consumer_fenced", "run_not_found", "terminal_not_found", "not_found"}
-                and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip()
-            ):
-                coord_recreated = True
-                coord = ensure_orca_coordinator(chosen_worktree, orca_bin=exe, force_recreate=True, timeout_sec=min(timeout_sec, 15.0))
-                continue
-
-            raw_combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
-            if _is_transient_worker_start_error(err_code, err_detail, parsed, raw_combined) and attempt < max_retries:
-                delay_sec = base_delay * (2**attempt)
-                if delay_sec > 0:
-                    time.sleep(delay_sec)
-                attempt += 1
-                continue
-
-            raise RemakeAgentError(f"自动修复运维员启动失败：{err_detail[:350]}")
-
-        receipt = _extract_worker_start_receipt(parsed)
         dispatch_id = receipt["dispatch_id"]
-        if not dispatch_id:
-            raise RemakeAgentError("自动修复运维员启动成功但未返回 dispatchId。")
-
-        actual_run_id = receipt["run_id"] or coord.get("run_id", "")
-        if actual_run_id and actual_run_id != coord.get("run_id", "") and not config.REMAKE_AGENT_COORDINATOR_HANDLE.strip():
-            _save_coordinator_state(coord["coordinator_handle"], actual_run_id, chosen_worktree)
+        effective_effort = receipt["worker_effort"]
 
         dispatch_record = {
             "run_id": run_id,
             "target_feedback_ids": fids,
             "dispatched_at": utc_now_iso(),
             "bot_name": config.REMAKE_AUTOFIX_BOT_NAME,
-            "agent_id": chosen_agent,
-            "worker_model": chosen_model,
+            "agent_id": receipt["agent_id"],
+            "worker_model": receipt["worker_model"],
             "worker_effort": effective_effort,
             "dispatch_id": dispatch_id,
             "terminal": receipt["terminal"],
-            "coordinator_handle": coord["coordinator_handle"],
-            "orca_run_id": actual_run_id,
+            "coordinator_handle": receipt["coordinator_handle"],
+            "orca_run_id": receipt["run_id"],
         }
         (run_dir / "autofix_dispatch.json").write_text(
             json.dumps(dispatch_record, ensure_ascii=False, indent=2),
@@ -419,7 +338,6 @@ def maybe_run_scheduled_autofix(*, now_local: datetime | None = None) -> dict[st
     today_str = now.strftime("%Y-%m-%d")
     if get_remake_meta(_META_LAST_SCHEDULED_DATE, "") == today_str:
         return None
-    # 先落盘当日已巡检标记，避免异常时死循环高频重派
     set_remake_meta(_META_LAST_SCHEDULED_DATE, today_str)
     if not list_pending_autofix_feedbacks(limit=1):
         return None
@@ -436,21 +354,8 @@ def release_autofix_worker_if_external(run_id: str, *, orca_bin: str | None = No
     except Exception:
         return False
     sid = str(run.get("session_id") or "").strip()
-    if not is_closable_orca_session(sid):
-        return False
-    cur_handle = os.getenv("ORCA_TERMINAL_HANDLE", "").strip()
-    if cur_handle:
-        if cur_handle == sid:
-            return False
-        dispatch_file = _autofix_runs_dir() / run_id / "autofix_dispatch.json"
-        if dispatch_file.exists():
-            try:
-                meta = json.loads(dispatch_file.read_text(encoding="utf-8"))
-                if cur_handle == str(meta.get("terminal") or "").strip():
-                    return False
-            except (OSError, json.JSONDecodeError):
-                pass
-    if close_orca_agent_session(sid, force_stop=True, orca_bin=orca_bin):
+    dispatch_file = _autofix_runs_dir() / run_id / "autofix_dispatch.json"
+    if release_external_worker_session(sid, dispatch_json_path=dispatch_file, orca_bin=orca_bin):
         update_autofix_run(run_id, session_id=f"closed:{sid}")
         return True
     return False
@@ -469,25 +374,18 @@ def cleanup_finished_autofix_sessions(
     if not rows:
         return 0
     now_dt = datetime.now(timezone.utc)
-    grace_sec = max(float(min_age_sec), float(config.REMAKE_AGENT_WORKER_STOP_GRACE_SEC))
     closed = 0
     for run in rows:
         sid = str(run.get("session_id") or "").strip()
-        if not is_closable_orca_session(sid):
+        can_attempt, force_stop = should_close_settled_worker_session(
+            sid,
+            updated_at_iso=str(run.get("updated_at") or ""),
+            is_failed_state=(run.get("status") == "failed"),
+            min_age_sec=min_age_sec,
+            now_dt=now_dt,
+        )
+        if not can_attempt:
             continue
-        age_sec = 9999.0
-        try:
-            upd = datetime.fromisoformat(str(run.get("updated_at") or ""))
-            if upd.tzinfo is None:
-                upd = upd.replace(tzinfo=timezone.utc)
-            age_sec = (now_dt - upd).total_seconds()
-        except ValueError:
-            pass
-        if min_age_sec > 0 and age_sec < min_age_sec:
-            continue
-        force_stop = True
-        if is_orca_worker_dispatch_id(sid):
-            force_stop = (run.get("status") == "failed") or (age_sec >= grace_sec)
         if close_orca_agent_session(sid, force_stop=force_stop, orca_bin=exe):
             update_autofix_run(run["run_id"], session_id=f"closed:{sid}")
             closed += 1
@@ -649,7 +547,6 @@ def safe_restart_workbench(
             timeout=10,
         )
 
-    # 等待新进程拉起并验证 /static/version.json 返回 200
     health_ok = False
     version_text = ""
     verify_deadline = time.monotonic() + 20.0
