@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "1.23.0";
+const FRONTEND_VERSION = "1.23.1";
 
 function loadSavedDonePageSize() {
   try {
@@ -3610,7 +3610,6 @@ async function enterAuthenticatedWorkspace(user) {
   probeH3(false);
   await loadJobs();
   loadImageStudioJobs();
-  loadDubbingStatus();
   loadDubbingJobs();
   loadFeedbacks();
   if (isAdmin()) {

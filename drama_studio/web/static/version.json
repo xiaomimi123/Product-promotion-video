@@ -1,7 +1,16 @@
 {
-  "version": "1.23.0",
+  "version": "1.23.1",
   "updated_at": "2026-12-28",
   "releases": [
+    {
+      "version": "1.23.1",
+      "date": "2026-12-28",
+      "title": "修复「视频配音」AI 自动写脚本 500 报错与登录后初始化引用异常",
+      "changes": [
+        "【修复 AI 写英文脚本 500 报错】修正 `dispatch_dubbing_script_agent` 调用 `_resolve_worktree_selector()` 多传参数导致的 `TypeError`，并将整个派单阶段纳入异常兜底回写（绝不卡死在生成中），同时在 AI 提交脚本命令中补齐 `--directory` 与 `--no-sync` 避免 Windows 文件锁",
+        "【修复登录后前端初始化中断】移除 `enterAuthenticatedWorkspace` 中多余的 `loadDubbingStatus()` 调用（状态已由 `loadDubbingJobs()` 并行拉取），恢复登录后自动轮询与全页签状态实时同步"
+      ]
+    },
     {
       "version": "1.23.0",
       "date": "2026-12-28",

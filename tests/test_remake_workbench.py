@@ -5104,7 +5104,50 @@ def test_video_dubbing_studio_kokoro_uvr_and_api_lifecycle(monkeypatch, tmp_path
                     f_uvr = _dominant_freq_hz(out_uvr, 1.85, 0.75)
                     assert 1700.0 <= f_uvr <= 1900.0, f"strip_vocals 去人声后仍应保留 1800Hz 产品声，实测 {f_uvr:.1f}Hz"
 
-            # 7. 验证 AI 脚本提交与失败回写助手函数
+            # 7. 验证 POST /api/dubbing/jobs/{dub_id}/ai-script 派单接口（防 _resolve_worktree_selector 参数签名回归）
+            import subprocess as sp
+
+            monkeypatch.setattr(ds_dub, "resolve_orca_bin", lambda: "orca.exe")
+            monkeypatch.setattr(ds_dub, "_resolve_worktree_selector", lambda: "wt_test_dub")
+            monkeypatch.setattr(
+                ds_dub,
+                "ensure_orca_coordinator",
+                lambda wt, **kw: {"coordinator_handle": "term_coord_dub", "run_id": "run_dub_1"},
+            )
+            monkeypatch.setattr(ds_dub, "_wait_worker_start_cooldown", lambda *a, **kw: 0.0)
+            monkeypatch.setattr(
+                ds_dub,
+                "_run_orca_cli",
+                lambda cmd, timeout_sec=45.0: sp.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps(
+                        {
+                            "ok": True,
+                            "result": {
+                                "dispatchId": "ctx_dub_dispatch_001",
+                                "runId": "run_dub_1",
+                                "terminal": "term_dub_worker_001",
+                                "state": "running",
+                            },
+                        }
+                    ),
+                    stderr="",
+                ),
+            )
+            r_ai = emp1_client.post(
+                f"/api/dubbing/jobs/{dub_id}/ai-script",
+                json={"style": "duo_dialogue", "product_brief": "Squeaky pet ball", "extra_instruction": "Short punchy lines"},
+            )
+            assert r_ai.status_code == 200, r_ai.text
+            ai_job = r_ai.json()
+            assert ai_job["script_status"] == "generating"
+            assert ai_job["script_session_id"] == "ctx_dub_dispatch_001"
+            assert (ds_dub.dubbing_job_dir(dub_id) / "dubbing_brief.md").exists()
+            assert (ds_dub.dubbing_job_dir(dub_id) / "dubbing_worker_spec.json").exists()
+            assert "--no-sync" in (ds_dub.dubbing_job_dir(dub_id) / "dubbing_brief.md").read_text(encoding="utf-8")
+
+            # 7b. 验证 AI 脚本提交与失败回写助手函数
             ai_saved = ds_dub.save_dubbing_script(
                 dub_id,
                 lines=script_payload["lines"],

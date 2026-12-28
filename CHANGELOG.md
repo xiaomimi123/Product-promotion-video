@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-28（前端 v1.23.1 · 修复「视频配音」AI 看视频写脚本 500 报错与前端初始化 ReferenceError）
+- **修复 AI 自动写配音脚本派单 500（`drama_studio/dubbing.py`）**：修正 `dispatch_dubbing_script_agent()` 错误向无参函数 `_resolve_worktree_selector()` 传参导致的 `TypeError: 500`，并将 worktree 解析与协调器准备纳入 `try/except` 自动回写 `script_status=failed` 防卡死，同时脚本提交命令改用 `uv --directory "<repo>" run --no-sync` 避免 Windows `drama-studio.exe` 锁文件。
+- **修复登录后初始化异常（`drama_studio/web/static/remake.js`）**：移除 `enterAuthenticatedWorkspace()` 中不存在的 `loadDubbingStatus()` 调用（状态已在 `loadDubbingJobs()` 中并发拉取），防止阻断后续 `loadFeedbacks()` / `loadUsers()` 及 `init()` 自动轮询注册。
+
 ## 2026-12-28（前端 v1.23.0 · 上线「视频配音工坊」：本地 Kokoro-82M 真人英文口播/多人对话 + UVR5 去人声留产品声 + AI 看视频自动写脚本）
 - **新增全本地 CPU ONNX 视频配音与声源保护流水线（`drama_studio/dubbing.py`、`drama_studio/config.py`、`drama_studio/web/app.py`、`drama_studio/cli.py`、`drama_studio/remake_worker.py`、`drama_studio/remake_autofix.py`）**：
   - **本地真人欧美英文 TTS（0 显存）**：集成 `kokoro-onnx`（`Kokoro-82M` 本地 ONNX，自动兼容 Windows 中文工作区路径的纯 ASCII `espeak-ng-data` 镜像），提供 12 款美式/英式男女真人音色与 `edge-tts` 备用，支持单句 0.5 秒实时试听、多角色时间轴防撞句自适应微调语速。

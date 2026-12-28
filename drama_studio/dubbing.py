@@ -1258,6 +1258,8 @@ def _build_dubbing_script_brief(dub_id: str, *, style: str, product_brief: str, 
         else "  - （未检测到强瞬态峰值，可按画面节奏自然留出呼吸停顿）"
     )
 
+    repo_root = str(config.ROOT_DIR.resolve())
+    submit_cmd = f'uv --directory "{repo_root}" run --no-sync drama-studio dubbing-submit-script {dub_id} --file "{root / "ai_script.json"}"'
     brief_md = "\n".join(
         [
             f"# 欧美 TikTok 带货视频配音脚本任务 (`{dub_id}`)",
@@ -1283,7 +1285,7 @@ def _build_dubbing_script_brief(dub_id: str, *, style: str, product_brief: str, 
             "   ```json",
             '   {"summary": "一句话中文脚本亮点说明", "lines": [{"speaker": "Maya", "voice": "af_heart", "start_sec": 0.2, "speed": 1.05, "text": "Okay, stop scrolling if your dog gets bored alone!"}]}',
             "   ```",
-            f"   提交命令：`uv run drama-studio dubbing-submit-script {dub_id} --file \"{root / 'ai_script.json'}\"`",
+            f"   提交命令：`{submit_cmd}`",
         ]
     )
     brief_path = root / "dubbing_brief.md"
@@ -1329,69 +1331,72 @@ def dispatch_dubbing_script_agent(
         script_error_text="",
     )
 
-    chosen_worktree = _resolve_worktree_selector(exe)
-    coord = ensure_orca_coordinator(chosen_worktree, orca_bin=exe, timeout_sec=min(timeout_sec, 15.0))
-    chosen_agent = (config.REMAKE_AGENT_ID or "antigravity").strip()
-    chosen_model = (config.REMAKE_DUB_WORKER_MODEL or "gemini-helium").strip()
-    chosen_effort = (config.REMAKE_DUB_WORKER_EFFORT or "medium").strip()
-
-    prompt_text = (
-        f"你是 8767 局域网工作台的「{config.REMAKE_DUB_BOT_NAME}」。"
-        f"请极速完成配音任务 `{dub_id}` 的欧美英文带货台词脚本创作（严禁翻查仓库源码或读取整条 mp4）：\n"
-        f"1. 单轮并行只读 `{brief_path}`"
-        + (f" 与视频关键帧拼图 `{sheet_path}`" if sheet_path.exists() and sheet_path != brief_path else "")
-        + "；\n"
-        f"2. 按简报中的视频总时长、风格要求与产品发声保护段，写出地道自然的欧美英文带货口播/对话 JSON 保存到 `{root / 'ai_script.json'}`；\n"
-        f"3. 执行 `uv run drama-studio dubbing-submit-script {dub_id} --file \"{root / 'ai_script.json'}\"` 回写脚本（若异常执行 `uv run drama-studio dubbing-fail-script {dub_id} --reason \"...\"`）；\n"
-        "4. 命令成功后立即发送 worker_done 并结束。"
-    )
-
-    spec_path = root / "dubbing_worker_spec.json"
-    spec_path.write_text(
-        json.dumps(
-            {
-                "title": f"配音脚本 {dub_id}",
-                "prompt": prompt_text,
-                "constraints": [
-                    "Do NOT read full .mp4 video files or inspect repository source code.",
-                    "Write natural US/UK TikTok e-commerce English dialogue respecting product sound peak windows.",
-                    f"Must finish by running `uv run drama-studio dubbing-submit-script {dub_id} --file \"{root / 'ai_script.json'}\"` then emit worker_done.",
-                ],
-                "acceptance": [f"dubbing_jobs.script_status == 'ready' for {dub_id}"],
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-
-    def _run_start(coord_h: str, run_id: str) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
-        cmd = [
-            exe,
-            "orchestration",
-            "worker-start",
-            "--from",
-            coord_h,
-            "--worktree",
-            chosen_worktree,
-            "--agent",
-            chosen_agent,
-            "--title",
-            f"配音脚本 {dub_id}",
-            "--spec-file",
-            str(spec_path),
-            "--json",
-        ]
-        if run_id:
-            cmd.extend(["--run", run_id])
-        if chosen_model:
-            cmd.extend(["--model", chosen_model])
-            if chosen_effort:
-                cmd.extend(["--effort", chosen_effort])
-        proc = _run_orca_cli(cmd, timeout_sec=max(timeout_sec, 45.0))
-        return proc, _parse_orca_json(proc.stdout or "")
-
     try:
+        chosen_worktree = _resolve_worktree_selector()
+        coord = ensure_orca_coordinator(chosen_worktree, orca_bin=exe, timeout_sec=min(timeout_sec, 15.0))
+        chosen_agent = (config.REMAKE_AGENT_ID or "antigravity").strip()
+        chosen_model = (config.REMAKE_DUB_WORKER_MODEL or "gemini-helium").strip()
+        chosen_effort = (config.REMAKE_DUB_WORKER_EFFORT or "medium").strip()
+        repo_root = str(config.ROOT_DIR.resolve())
+        submit_cmd = f'uv --directory "{repo_root}" run --no-sync drama-studio dubbing-submit-script {dub_id} --file "{root / "ai_script.json"}"'
+        fail_cmd = f'uv --directory "{repo_root}" run --no-sync drama-studio dubbing-fail-script {dub_id} --reason "..."'
+
+        prompt_text = (
+            f"你是 8767 局域网工作台的「{config.REMAKE_DUB_BOT_NAME}」。"
+            f"请极速完成配音任务 `{dub_id}` 的欧美英文带货台词脚本创作（严禁翻查仓库源码或读取整条 mp4）：\n"
+            f"1. 单轮并行只读 `{brief_path}`"
+            + (f" 与视频关键帧拼图 `{sheet_path}`" if sheet_path.exists() and sheet_path != brief_path else "")
+            + "；\n"
+            f"2. 按简报中的视频总时长、风格要求与产品发声保护段，写出地道自然的欧美英文带货口播/对话 JSON 保存到 `{root / 'ai_script.json'}`；\n"
+            f"3. 执行 `{submit_cmd}` 回写脚本（若异常执行 `{fail_cmd}`）；\n"
+            "4. 命令成功后立即发送 worker_done 并结束。"
+        )
+
+        spec_path = root / "dubbing_worker_spec.json"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "title": f"配音脚本 {dub_id}",
+                    "prompt": prompt_text,
+                    "constraints": [
+                        "Do NOT read full .mp4 video files or inspect repository source code.",
+                        "Write natural US/UK TikTok e-commerce English dialogue respecting product sound peak windows.",
+                        f"Must finish by running `{submit_cmd}` then emit worker_done.",
+                    ],
+                    "acceptance": [f"dubbing_jobs.script_status == 'ready' for {dub_id}"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        def _run_start(coord_h: str, run_id: str) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+            cmd = [
+                exe,
+                "orchestration",
+                "worker-start",
+                "--from",
+                coord_h,
+                "--worktree",
+                chosen_worktree,
+                "--agent",
+                chosen_agent,
+                "--title",
+                f"配音脚本 {dub_id}",
+                "--spec-file",
+                str(spec_path),
+                "--json",
+            ]
+            if run_id:
+                cmd.extend(["--run", run_id])
+            if chosen_model:
+                cmd.extend(["--model", chosen_model])
+                if chosen_effort:
+                    cmd.extend(["--effort", chosen_effort])
+            proc = _run_orca_cli(cmd, timeout_sec=max(timeout_sec, 45.0))
+            return proc, _parse_orca_json(proc.stdout or "")
+
         max_retries = max(0, int(config.REMAKE_AGENT_WORKER_START_RETRIES))
         base_delay = max(0.0, float(config.REMAKE_AGENT_WORKER_RETRY_DELAY_SEC))
         coord_recreated = False
