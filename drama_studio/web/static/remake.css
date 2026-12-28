@@ -3030,6 +3030,60 @@ body {
   padding-top: 4px;
 }
 
+.dub-draft-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  font-size: 12.5px;
+  color: #475569;
+}
+
+.dub-draft-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #0f172a;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dub-draft-chip:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.dub-draft-chip.active {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.dub-draft-del {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.dub-draft-del:hover {
+  color: #dc2626;
+}
+
 .img-form-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(240px, 0.65fr);

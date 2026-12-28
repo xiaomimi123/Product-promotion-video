@@ -1352,21 +1352,19 @@ def dispatch_dubbing_script_agent(
             "4. 命令成功后立即发送 worker_done 并结束。"
         )
 
-        spec_path = root / "dubbing_worker_spec.json"
+        spec_path = root / "dubbing_worker_prompt.md"
         spec_path.write_text(
-            json.dumps(
-                {
-                    "title": f"配音脚本 {dub_id}",
-                    "prompt": prompt_text,
-                    "constraints": [
-                        "Do NOT read full .mp4 video files or inspect repository source code.",
-                        "Write natural US/UK TikTok e-commerce English dialogue respecting product sound peak windows.",
-                        f"Must finish by running `{submit_cmd}` then emit worker_done.",
-                    ],
-                    "acceptance": [f"dubbing_jobs.script_status == 'ready' for {dub_id}"],
-                },
-                ensure_ascii=False,
-                indent=2,
+            "\n".join(
+                [
+                    f"# 配音脚本任务：{dub_id}",
+                    "",
+                    prompt_text,
+                    "",
+                    "## 严格红线",
+                    "- 严禁读取整条 `.mp4` 视频文件或翻查仓库源码；",
+                    "- 仅输出地道欧美 TikTok 带货英文口播/对话，并严格避让简报中的「产品发声保护段」；",
+                    f"- 写完 `{root / 'ai_script.json'}` 后必须执行 `{submit_cmd}`，退出码为 0 后立即发送 `worker_done` 结束。",
+                ]
             ),
             encoding="utf-8",
         )
@@ -1378,14 +1376,14 @@ def dispatch_dubbing_script_agent(
                 "worker-start",
                 "--from",
                 coord_h,
+                "--spec-file",
+                str(spec_path.resolve()),
+                "--task-title",
+                f"配音脚本 {dub_id}",
                 "--worktree",
                 chosen_worktree,
                 "--agent",
                 chosen_agent,
-                "--title",
-                f"配音脚本 {dub_id}",
-                "--spec-file",
-                str(spec_path),
                 "--json",
             ]
             if run_id:

@@ -5115,10 +5115,11 @@ def test_video_dubbing_studio_kokoro_uvr_and_api_lifecycle(monkeypatch, tmp_path
                 lambda wt, **kw: {"coordinator_handle": "term_coord_dub", "run_id": "run_dub_1"},
             )
             monkeypatch.setattr(ds_dub, "_wait_worker_start_cooldown", lambda *a, **kw: 0.0)
-            monkeypatch.setattr(
-                ds_dub,
-                "_run_orca_cli",
-                lambda cmd, timeout_sec=45.0: sp.CompletedProcess(
+            captured_cmds: list[list[str]] = []
+
+            def _fake_dub_orca(cmd, timeout_sec=45.0):
+                captured_cmds.append(list(cmd))
+                return sp.CompletedProcess(
                     cmd,
                     0,
                     stdout=json.dumps(
@@ -5133,8 +5134,9 @@ def test_video_dubbing_studio_kokoro_uvr_and_api_lifecycle(monkeypatch, tmp_path
                         }
                     ),
                     stderr="",
-                ),
-            )
+                )
+
+            monkeypatch.setattr(ds_dub, "_run_orca_cli", _fake_dub_orca)
             r_ai = emp1_client.post(
                 f"/api/dubbing/jobs/{dub_id}/ai-script",
                 json={"style": "duo_dialogue", "product_brief": "Squeaky pet ball", "extra_instruction": "Short punchy lines"},
@@ -5144,8 +5146,12 @@ def test_video_dubbing_studio_kokoro_uvr_and_api_lifecycle(monkeypatch, tmp_path
             assert ai_job["script_status"] == "generating"
             assert ai_job["script_session_id"] == "ctx_dub_dispatch_001"
             assert (ds_dub.dubbing_job_dir(dub_id) / "dubbing_brief.md").exists()
-            assert (ds_dub.dubbing_job_dir(dub_id) / "dubbing_worker_spec.json").exists()
+            assert (ds_dub.dubbing_job_dir(dub_id) / "dubbing_worker_prompt.md").exists()
             assert "--no-sync" in (ds_dub.dubbing_job_dir(dub_id) / "dubbing_brief.md").read_text(encoding="utf-8")
+            assert len(captured_cmds) == 1
+            assert "--task-title" in captured_cmds[0]
+            assert "--title" not in captured_cmds[0]
+            assert "--spec-file" in captured_cmds[0]
 
             # 7b. 验证 AI 脚本提交与失败回写助手函数
             ai_saved = ds_dub.save_dubbing_script(

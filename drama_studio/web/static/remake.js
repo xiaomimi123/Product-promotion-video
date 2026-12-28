@@ -1,4 +1,4 @@
-const FRONTEND_VERSION = "1.23.1";
+const FRONTEND_VERSION = "1.23.3";
 
 function loadSavedDonePageSize() {
   try {
@@ -2457,9 +2457,33 @@ function renderDubGallery() {
     navBadge.textContent = String(activeCount);
     navBadge.classList.toggle("hidden", activeCount === 0);
   }
-  if ($("dubSubtabTotalCount")) $("dubSubtabTotalCount").textContent = String(allJobs.length);
 
-  // 管理员按员工人员分类
+  // 未合成草稿只展示在「+ 配音制作台」暂存条中，绝不污染「配音成片库」
+  const draftJobs = allJobs.filter((j) => j.status === "draft" && (!isAdmin() || j.owner_user_id === state.user?.user_id));
+  const draftBar = $("dubDraftBar");
+  if (draftBar) {
+    if (!draftJobs.length) {
+      draftBar.classList.add("hidden");
+      draftBar.innerHTML = "";
+    } else {
+      draftBar.classList.remove("hidden");
+      draftBar.innerHTML =
+        `<span style="font-weight:600;color:#334155;">待合成草稿（${draftJobs.length}，仅制作台可见，点击合成后才进入成片库）：</span>` +
+        draftJobs
+          .slice(0, 8)
+          .map(
+            (d) =>
+              `<span class="dub-draft-chip ${d.dub_id === state.dubActiveId ? "active" : ""}" data-dub-draft-open="${escapeHtml(d.dub_id)}" title="点击继续编辑话术并合成"><span>${escapeHtml(d.title || d.dub_id)} · ${(d.lines || []).length}句</span><button type="button" class="dub-draft-del" data-dub-draft-del="${escapeHtml(d.dub_id)}" title="删除草稿">×</button></span>`
+          )
+          .join("");
+    }
+  }
+
+  // 「配音成片库」仅统计与展示已发起合成 / 已出片的作品（不含 draft 草稿）
+  const galleryJobs = allJobs.filter((j) => j.status !== "draft");
+  if ($("dubSubtabTotalCount")) $("dubSubtabTotalCount").textContent = String(galleryJobs.length);
+
+  // 管理员按员工人员分类（仅统计已合成/合成中作品）
   const selOwner = $("selDubOwner");
   const chipsWrap = $("dubOwnerChips");
   if (isAdmin()) {
@@ -2471,7 +2495,7 @@ function renderDubGallery() {
         countMap.set(u.user_id, 0);
       }
     }
-    for (const j of allJobs) {
+    for (const j of galleryJobs) {
       if (j.owner_user_id) {
         countMap.set(j.owner_user_id, (countMap.get(j.owner_user_id) || 0) + 1);
         if (!nameMap.has(j.owner_user_id)) nameMap.set(j.owner_user_id, j.submitter || "同事");
@@ -2483,7 +2507,7 @@ function renderDubGallery() {
     if (selOwner) {
       selOwner.classList.remove("hidden");
       const opts = [
-        { value: "", label: `全部员工 (${allJobs.length})` },
+        { value: "", label: `全部员工 (${galleryJobs.length})` },
         ...entries.map((e) => ({ value: e.uid, label: `${e.name} (${e.count})` })),
       ];
       const sig = opts.map((o) => `${o.value}:${o.label}`).join("|");
@@ -2496,7 +2520,7 @@ function renderDubGallery() {
     if (chipsWrap) {
       chipsWrap.classList.remove("hidden");
       const pills = [
-        `<button type="button" class="img-owner-chip ${!state.dubOwnerFilter ? "active" : ""}" data-dub-owner=""><span>全部员工</span><span class="img-owner-chip-num">${allJobs.length}</span></button>`,
+        `<button type="button" class="img-owner-chip ${!state.dubOwnerFilter ? "active" : ""}" data-dub-owner=""><span>全部员工</span><span class="img-owner-chip-num">${galleryJobs.length}</span></button>`,
         ...entries
           .filter((e) => e.count > 0)
           .slice(0, 10)
@@ -2513,7 +2537,7 @@ function renderDubGallery() {
   }
 
   const q = (state.dubQuery || "").trim().toLowerCase();
-  const filtered = allJobs.filter((j) => {
+  const filtered = galleryJobs.filter((j) => {
     if (isAdmin() && state.dubOwnerFilter && j.owner_user_id !== state.dubOwnerFilter) return false;
     if (state.dubStatusFilter && j.status !== state.dubStatusFilter) return false;
     if (q) {
@@ -5015,6 +5039,37 @@ function bindEvents() {
       } finally {
         prevBtn.disabled = false;
         prevBtn.textContent = origTxt;
+      }
+    }
+  });
+  $("dubDraftBar")?.addEventListener("click", async (e) => {
+    const delBtn = e.target.closest("[data-dub-draft-del]");
+    if (delBtn) {
+      e.stopPropagation();
+      const did = delBtn.dataset.dubDraftDel;
+      if (!did) return;
+      try {
+        await fetchJson(`/api/dubbing/jobs/${encodeURIComponent(did)}`, { method: "DELETE" });
+        if (state.dubActiveId === did) {
+          state.dubActiveId = "";
+          state.dubDraftLines = [];
+          state.dubDirty = false;
+          $("dubEditorWrap")?.classList.add("hidden");
+        }
+        await loadDubbingJobs();
+        showToast("已删除该配音草稿");
+      } catch (err) {
+        showToast(`删除草稿失败：${err.message}`);
+      }
+      return;
+    }
+    const chip = e.target.closest("[data-dub-draft-open]");
+    if (chip) {
+      const did = chip.dataset.dubDraftOpen;
+      const target = (state.dubJobs || []).find((x) => x.dub_id === did);
+      if (target) {
+        openDubbingProjectInEditor(target, { forceReloadLines: true });
+        renderDubGallery();
       }
     }
   });

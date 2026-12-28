@@ -240,6 +240,22 @@ app = FastAPI(
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+_FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+    "<rect width='32' height='32' rx='8' fill='#111827'/>"
+    "<polygon points='12,9 24,16 12,23' fill='#ffffff'/>"
+    "</svg>"
+)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def api_favicon() -> Response:
+    return Response(
+        content=_FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
 # 内存后台任务表（用于轮询拉片/渲染进度，极简单进程）
 TASKS: dict[str, dict[str, Any]] = {}
 

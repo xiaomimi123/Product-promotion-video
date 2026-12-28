@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-28（前端 v1.23.3 · 优化「视频配音」草稿与成片库隔离：仅点击合成后才进入「配音成片库」）
+- **草稿与成片库严格分离（`drama_studio/web/static/remake.{html,css,js}`）**：在「+ 配音制作台」导入视频并分析发声点创建的 `draft` 项目不再展示或计入「配音成片库」，改为在制作台第 1 步下方提供轻量「待合成草稿」快捷恢复/删除胶囊；仅在确认英文话术并点击「一键合成配音成片」进入 `rendering`/`done` 后才出现在「配音成片库」中。
+
+## 2026-12-28（前端 v1.23.2 · 修复 AI 配音脚本派单参数 `--task-title` 并补齐 `/favicon.ico` 图标）
+- **修复 AI 配音脚本员启动参数（`drama_studio/dubbing.py`）**：将 `orca orchestration worker-start` 误写的 `--title` 修正为 `--task-title`，`--spec-file` 改为与复刻接单员一致的 Markdown 任务规范文件（`dubbing_worker_prompt.md`），实测 AI 看视频自动写出 6 句地道带货英文脚本并回写成功。
+- **补齐页面 Favicon（`drama_studio/web/static/{remake,index}.html`、`drama_studio/web/app.py`）**：添加内联 SVG 图标与 `/favicon.ico` 路由，彻底消除试听语音播放时浏览器自动请求 `/favicon.ico` 导致的 404 报错。
+
 ## 2026-12-28（前端 v1.23.1 · 修复「视频配音」AI 看视频写脚本 500 报错与前端初始化 ReferenceError）
 - **修复 AI 自动写配音脚本派单 500（`drama_studio/dubbing.py`）**：修正 `dispatch_dubbing_script_agent()` 错误向无参函数 `_resolve_worktree_selector()` 传参导致的 `TypeError: 500`，并将 worktree 解析与协调器准备纳入 `try/except` 自动回写 `script_status=failed` 防卡死，同时脚本提交命令改用 `uv --directory "<repo>" run --no-sync` 避免 Windows `drama-studio.exe` 锁文件。
 - **修复登录后初始化异常（`drama_studio/web/static/remake.js`）**：移除 `enterAuthenticatedWorkspace()` 中不存在的 `loadDubbingStatus()` 调用（状态已在 `loadDubbingJobs()` 中并发拉取），防止阻断后续 `loadFeedbacks()` / `loadUsers()` 及 `init()` 自动轮询注册。
