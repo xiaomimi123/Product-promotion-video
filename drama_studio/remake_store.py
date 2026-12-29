@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from drama_studio import config
 
 RemakeMode = Literal["swap", "remix"]
+RemakeProductAction = Literal["swap_product", "keep_ref_product", "transforming_swap"]
 RemakeAudioMode = Literal["auto", "preserve_source", "product_sfx", "ai_generated"]
 PlanAudioSource = Literal["generated", "source", "mix", "product_sfx"]
 ShotAudioSource = Literal["inherit", "generated", "source", "mix", "product_sfx"]
@@ -178,6 +179,7 @@ class RemakePlan(BaseModel):
     audio_dedupe: bool = False
     product_sfx_path: str = ""
     product_sfx_volume: float = 0.90
+    product_anchor: str = ""
     character_t2i: CharacterT2IPlan | None = None
     shots: list[RemakeShotPlan] = Field(default_factory=list)
     subtitle: SubtitleOverlayPlan = Field(default_factory=SubtitleOverlayPlan)
@@ -227,6 +229,7 @@ def init_remake_db() -> None:
                 reference_audio_rel TEXT NOT NULL DEFAULT '',
                 product_sfx_rel TEXT NOT NULL DEFAULT '',
                 product_size_spec TEXT NOT NULL DEFAULT '',
+                product_action TEXT NOT NULL DEFAULT 'swap_product',
                 auto_dubbing INTEGER NOT NULL DEFAULT 0,
                 auto_dub_bg_mode TEXT NOT NULL DEFAULT 'keep_all',
                 auto_dub_style TEXT NOT NULL DEFAULT 'solo_hook',
@@ -254,6 +257,8 @@ def init_remake_db() -> None:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_sfx_rel TEXT NOT NULL DEFAULT ''")
         if "product_size_spec" not in cols:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_size_spec TEXT NOT NULL DEFAULT ''")
+        if "product_action" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_action TEXT NOT NULL DEFAULT 'swap_product'")
         if "auto_dubbing" not in cols:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN auto_dubbing INTEGER NOT NULL DEFAULT 0")
         if "auto_dub_bg_mode" not in cols:
@@ -1131,6 +1136,8 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d["reference_audio_rel"] = d.get("reference_audio_rel") or ""
     d["product_sfx_rel"] = d.get("product_sfx_rel") or ""
     d["product_size_spec"] = str(d.get("product_size_spec") or "").strip()
+    raw_pa = str(d.get("product_action") or "swap_product").strip()
+    d["product_action"] = raw_pa if raw_pa in ("swap_product", "keep_ref_product", "transforming_swap") else "swap_product"
     d["auto_dubbing"] = bool(d.get("auto_dubbing", 0))
     d["auto_dub_bg_mode"] = str(d.get("auto_dub_bg_mode") or "keep_all")
     d["auto_dub_style"] = str(d.get("auto_dub_style") or "solo_hook")
@@ -1197,7 +1204,7 @@ def resolve_product_preset(preset_id: str) -> Path | None:
 
 def create_remake_job(
     reference_video_src: Path,
-    product_image_src: Path,
+    product_image_src: Path | None = None,
     title: str = "",
     submitter: str = "同事",
     mode: RemakeMode = "swap",
@@ -1208,13 +1215,20 @@ def create_remake_job(
     audio_dedupe: bool = True,
     product_sfx_src: Path | None = None,
     product_size_spec: str = "",
+    product_action: RemakeProductAction = "swap_product",
     auto_dubbing: bool = False,
     auto_dub_bg_mode: str = "keep_all",
     auto_dub_style: str = "solo_hook",
     auto_dub_auto_script: bool = True,
 ) -> dict[str, Any]:
-    """创建一条新的复刻任务，复制输入素材（自动标准化透明底产品图，含可选专属音效与尺寸锚点）并写入 SQLite 队列。"""
+    """创建一条新的复刻任务，复制输入素材（自动标准化透明底产品图，含可选专属音效、尺寸锚点与显式产品处理方式）并写入 SQLite 队列。"""
     init_remake_db()
+    clean_product_action: RemakeProductAction = (
+        product_action if product_action in ("swap_product", "keep_ref_product", "transforming_swap") else "swap_product"
+    )
+    if clean_product_action != "keep_ref_product" and product_image_src is None:
+        raise ValueError("请选择产品或上传一张产品图（若不换产品，请切换为「沿用原片产品」模式）。")
+
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     job_id = f"rm_{ts}_{uuid.uuid4().hex[:6]}"
     root = ensure_remake_job_dirs(job_id)
@@ -1223,14 +1237,23 @@ def create_remake_job(
     ref_dest = root / "input" / f"reference{ref_ext}"
     shutil.copy2(reference_video_src, ref_dest)
 
-    prod_ext = product_image_src.suffix.lower() or ".png"
-    prod_dest = root / "input" / f"product{prod_ext}"
-    shutil.copy2(product_image_src, prod_dest)
     clean_size_spec = (product_size_spec or "").strip()[:80]
-    # 同步输出标准化 RGB 参考图到 assets/product_clean.<ext>（自动适配透明底与白底紧贴图，按真实尺寸留白）
-    clean_ext = ".png" if prod_ext in (".png", ".webp") else prod_ext
-    clean_dest = root / "assets" / f"product_clean{clean_ext}"
-    normalize_product_reference_image(product_image_src, clean_dest, size_spec=clean_size_spec)
+    product_image_rel = ""
+    if product_image_src is not None and product_image_src.exists():
+        prod_ext = product_image_src.suffix.lower() or ".png"
+        prod_dest = root / "input" / f"product{prod_ext}"
+        shutil.copy2(product_image_src, prod_dest)
+        product_image_rel = f"input/{prod_dest.name}"
+        # 同步输出标准化 RGB 参考图到 assets/product_clean.<ext>（自动适配透明底与白底紧贴图，按真实尺寸留白）
+        clean_ext = ".png" if prod_ext in (".png", ".webp") else prod_ext
+        clean_dest = root / "assets" / f"product_clean{clean_ext}"
+        normalize_product_reference_image(product_image_src, clean_dest, size_spec=clean_size_spec)
+
+        if save_to_product_library:
+            safe_stem = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", product_image_src.stem).strip("_") or f"prod_{uuid.uuid4().hex[:6]}"
+            lib_dest = config.PRODUCTS_DIR / f"{safe_stem}{prod_ext}"
+            if not lib_dest.exists():
+                shutil.copy2(product_image_src, lib_dest)
 
     product_sfx_rel = ""
     if product_sfx_src is not None and product_sfx_src.exists():
@@ -1240,12 +1263,6 @@ def create_remake_job(
         else:
             normalize_audio_to_wav(product_sfx_src, sfx_dest)
         product_sfx_rel = "assets/product_sfx.wav"
-
-    if save_to_product_library:
-        safe_stem = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", product_image_src.stem).strip("_") or f"prod_{uuid.uuid4().hex[:6]}"
-        lib_dest = config.PRODUCTS_DIR / f"{safe_stem}{prod_ext}"
-        if not lib_dest.exists():
-            shutil.copy2(product_image_src, lib_dest)
 
     clean_title = (title or "").strip() or reference_video_src.stem[:40] or f"复刻任务 {job_id}"
     clean_submitter = (submitter or "").strip()[:24] or "同事"
@@ -1268,10 +1285,10 @@ def create_remake_job(
             INSERT INTO remake_jobs (
                 job_id, title, submitter, mode, note, status, progress_text,
                 reference_video_rel, product_image_rel, owner_user_id,
-                audio_mode, audio_dedupe, product_sfx_rel, product_size_spec,
+                audio_mode, audio_dedupe, product_sfx_rel, product_size_spec, product_action,
                 auto_dubbing, auto_dub_bg_mode, auto_dub_style, auto_dub_auto_script,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -1282,12 +1299,13 @@ def create_remake_job(
                 "queued_preprocess",
                 "已提交，等待本机切镜抽帧...",
                 f"input/{ref_dest.name}",
-                f"input/{prod_dest.name}",
+                product_image_rel,
                 (owner_user_id or "").strip(),
                 clean_audio_mode,
                 clean_audio_dedupe,
                 product_sfx_rel,
                 clean_size_spec,
+                clean_product_action,
                 clean_auto_dubbing,
                 clean_dub_bg,
                 clean_dub_style,
@@ -1357,6 +1375,7 @@ def update_remake_job(job_id: str, **fields: Any) -> dict[str, Any]:
         "audio_dedupe",
         "reference_audio_rel",
         "product_sfx_rel",
+        "product_action",
         "auto_dubbing",
         "auto_dub_bg_mode",
         "auto_dub_style",
@@ -1686,6 +1705,23 @@ _UNFOLDED_ACTION_STAGE_RE = re.compile(
 )
 
 
+_NOTE_CAMERA_ANGLE_RISK_RE = re.compile(
+    r"(?:拍摄角度|换机位|改机位|调整机位|切换视角|换视角|改视角|镜头拉近|镜头拉远|改为俯拍|改成俯拍|改为仰拍|改成仰拍|落地窗前)",
+    re.IGNORECASE,
+)
+_NOTE_GIANT_BREED_RISK_RE = re.compile(
+    r"(?:藏獒|藏婪|伯恩山|阿拉斯加|苏俄牧羊犬|大丹犬|高加索犬|圣伯纳|马犬)",
+    re.IGNORECASE,
+)
+_SINGLE_INSTANCE_GUARD_RE = re.compile(
+    r"(?:only\s+one\s+single|strictly\s+one\s+single|(?:no|zero)\s+duplicate\s+(?:foreground\s+)?(?:toy|product|object|cop(?:y|ies)))",
+    re.IGNORECASE,
+)
+_SINGLE_INSTANCE_GUARD_CLAUSE = (
+    "Maintain strictly one single product instance matching the source video with zero duplicate foreground copies."
+)
+
+
 def note_keeps_reference_product(note: str) -> bool:
     """判定提单备注是否明确要求沿用参考原片中的产品本体（仅换背景/人物/钩子，不换产品外观颜色）。"""
     text = (note or "").strip()
@@ -1694,6 +1730,125 @@ def note_keeps_reference_product(note: str) -> bool:
     if _NOTE_EXPLICIT_SWAP_PRODUCT_RE.search(text):
         return False
     return any(pat.search(text) for pat in _NOTE_KEEP_REF_PRODUCT_PATTERNS)
+
+
+def job_keeps_reference_product(job: dict[str, Any]) -> bool:
+    """统一判定任务是否走「沿用原片产品（原生 v2v）」模式：显式 product_action 开关优先，历史备注正则兜底。"""
+    if str(job.get("product_action") or "").strip() == "keep_ref_product":
+        return True
+    return note_keeps_reference_product(str(job.get("note") or ""))
+
+
+def detect_job_input_risk_warnings(
+    *,
+    note: str = "",
+    product_action: str = "swap_product",
+    size_spec: str = "",
+    product_image_path: Path | None = None,
+) -> list[str]:
+    """统一检测提单上游风险（供质检取证包与预检复用，不阻断正常业务）。"""
+    warnings: list[str] = []
+    clean_note = (note or "").strip()
+    clean_size = (size_spec or "").strip()
+    pa = (product_action or "swap_product").strip()
+
+    if pa != "keep_ref_product" and not clean_size:
+        warnings.append("产品真实尺寸锚点留空（小件自动留白归一化未生效，易增大产品比例漂移风险）")
+    if clean_note and _NOTE_CAMERA_ANGLE_RISK_RE.search(clean_note):
+        warnings.append("提单备注包含改拍摄角度/机位/落地窗前要求（rv2v 严格锁死原片像素运镜，强改机位易引发画面畸变或重影）")
+    if clean_note and _NOTE_GIANT_BREED_RISK_RE.search(clean_note):
+        warnings.append("提单备注包含大型/巨型犬种替换要求（若原片为中小型宠物，跨体型换宠容易拉偏产品视觉比例）")
+    if pa == "swap_product" and clean_note and note_keeps_reference_product(clean_note):
+        warnings.append("提单方式选了「替换为所选产品」但备注要求保留原片产品（已自动兜底识别为沿用原片产品）")
+
+    if product_image_path is not None and product_image_path.is_file():
+        try:
+            from PIL import Image
+
+            with Image.open(product_image_path) as im:
+                w, h = im.size
+                if w > 0 and h > 0:
+                    ratio = max(w / float(h), h / float(w))
+                    if ratio >= 1.85:
+                        warnings.append(
+                            f"上传的产品图宽高比偏极端（{w}x{h}），疑似长条海报图或多图拼接图，建议改用 1:1 纯白底单品图"
+                        )
+        except Exception:
+            pass
+    return warnings
+
+
+def _inject_single_instance_guard(prompt: str) -> str:
+    """为结构化 Ref2VA 镜头温和补齐单实例防重影句（幂等，避免 H3 前景凭空多贴重复产品，同时不污染极简占位词）。"""
+    if not prompt or _SINGLE_INSTANCE_GUARD_RE.search(prompt):
+        return prompt
+    if not re.search(r"\b(?:subject_definitions|detailed_description|summary)\s*:", prompt, re.IGNORECASE):
+        return prompt
+    marker = re.search(r"(?:^|\n)\s*(?:overall_soundscape|non_diegetic_music)\s*:", prompt, re.IGNORECASE)
+    if marker:
+        pos = marker.start()
+        head = prompt[:pos].rstrip()
+        tail = prompt[pos:].lstrip("\n")
+        return f"{head}\n{_SINGLE_INSTANCE_GUARD_CLAUSE}\n{tail}"
+    return f"{prompt.rstrip()}\n{_SINGLE_INSTANCE_GUARD_CLAUSE}"
+
+
+def _apply_plan_product_anchor_and_guards(
+    plan: RemakePlan,
+    enabled_shots: list[RemakeShotPlan],
+    *,
+    planned_t2i_rel: str = "",
+    keep_ref_product: bool = False,
+) -> None:
+    """代码级跨镜一致性装配：
+    1) 当 plan.product_anchor 填写了完整英文产品定义时，自动确保所有挂靠静态产品图的镜头同步具备该 <Subject 1> 锚点；
+    2) 为所有挂靠单品产品图的镜头自动补齐单实例防重影约束，抑制模型在前景凭空多贴超大重复产品。
+    """
+    anchor = (plan.product_anchor or "").strip()
+    if anchor:
+        # 去掉可能自带的 <Subject 1> 前缀，统一组装标准行
+        anchor_body = re.sub(
+            r"^\s*[-*]?\s*<Subject\s+1>\s*(?:\(\s*from\s+<Picture\s+1>\s*\)|from\s+<Picture\s+1>)?\s*[:：\-]?\s*",
+            "",
+            anchor,
+            flags=re.IGNORECASE,
+        ).strip()
+        anchor_line = f"<Subject 1> (from <Picture 1>): {anchor_body}" if anchor_body else ""
+    else:
+        anchor_line = ""
+
+    for shot in enabled_shots:
+        if not shot.reference_images:
+            continue
+        norm_refs = [str(r or "").replace("\\", "/").lstrip("./") for r in shot.reference_images]
+        non_char_refs = [r for r in norm_refs if not (planned_t2i_rel and r == planned_t2i_rel)]
+        if not non_char_refs:
+            continue
+
+        if anchor_line:
+            subj_match = _SUBJECT1_PICTURE1_LINE_RE.search(shot.prompt)
+            if subj_match is None:
+                # 镜头漏写 <Subject 1> 定义行时，自动插入到 subject_definitions 段内
+                sd_match = re.search(r"(^\s*subject_definitions\s*:)", shot.prompt, re.IGNORECASE | re.MULTILINE)
+                if sd_match:
+                    insert_pos = sd_match.end()
+                    shot.prompt = f"{shot.prompt[:insert_pos]}\n{anchor_line}{shot.prompt[insert_pos:]}"
+                else:
+                    shot.prompt = f"subject_definitions:\n{anchor_line}\n{shot.prompt}"
+            else:
+                cur_line = subj_match.group(0)
+                cur_words = set(re.findall(r"[a-z0-9]+", cur_line.lower()))
+                anchor_mold = set(re.findall(r"[a-z0-9]+", anchor_line.lower())) & _PRODUCT_MOLD_STRUCTURE_WORDS
+                # 若本镜 <Subject 1> 删减了模具特征词，直接用顶层 product_anchor 自动补齐
+                if anchor_mold and not (cur_words & _PRODUCT_MOLD_STRUCTURE_WORDS):
+                    shot.prompt = (
+                        shot.prompt[: subj_match.start()]
+                        + anchor_line
+                        + shot.prompt[subj_match.end() :]
+                    )
+
+        if not keep_ref_product:
+            shot.prompt = _inject_single_instance_guard(shot.prompt)
 
 
 def _validate_product_appearance_consistency(
@@ -1837,10 +1992,17 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
                 if not ref_path.exists() and (not planned_t2i_rel or norm_rel != planned_t2i_rel):
                     raise FileNotFoundError(f"镜头 {shot.shot_id} 的参考图不存在: {rel}")
 
+    keep_ref_product = job_keeps_reference_product(job)
+    _apply_plan_product_anchor_and_guards(
+        plan,
+        enabled_shots,
+        planned_t2i_rel=planned_t2i_rel,
+        keep_ref_product=keep_ref_product,
+    )
     _validate_product_appearance_consistency(
         enabled_shots,
         planned_t2i_rel=planned_t2i_rel,
-        keep_ref_product=note_keeps_reference_product(str(job.get("note") or "")),
+        keep_ref_product=keep_ref_product,
     )
 
     plan_path = root / "plan.json"
@@ -2199,7 +2361,39 @@ def create_remake_feedback(
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     feedback_id = f"fb_{ts}_{uuid.uuid4().hex[:6]}"
     now = utc_now_iso()
+    recent_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(timespec="seconds")
+    norm_tags_json = json.dumps(sorted(clean_tags), ensure_ascii=False)
     with _connect() as conn:
+        active_row = conn.execute(
+            """
+            SELECT feedback_id, status FROM remake_feedbacks
+            WHERE job_id = ? AND status IN ('queued_qa', 'investigating')
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (job["job_id"],),
+        ).fetchone()
+        if active_row is not None:
+            raise ValueError(
+                f"该作品已有问题反馈（{active_row['feedback_id']}）正在质检排查中，请等待出报告后再查看，无需重复提交。"
+            )
+        recent_rows = conn.execute(
+            """
+            SELECT feedback_id, issue_tags_json, user_description FROM remake_feedbacks
+            WHERE job_id = ? AND owner_user_id = ? AND created_at >= ?
+            ORDER BY created_at DESC LIMIT 5
+            """,
+            (job["job_id"], (owner_user_id or "").strip(), recent_cutoff),
+        ).fetchall()
+        for rr in recent_rows:
+            try:
+                prev_tags = sorted(str(x) for x in json.loads(rr["issue_tags_json"] or "[]"))
+            except json.JSONDecodeError:
+                prev_tags = []
+            prev_desc = str(rr["user_description"] or "").strip()
+            if json.dumps(prev_tags, ensure_ascii=False) == norm_tags_json and prev_desc == clean_desc:
+                raise ValueError(
+                    f"30 分钟内已对该作品提交过相同反馈（{rr['feedback_id']}），请直接查看该条排查报告，勿重复提交。"
+                )
         conn.execute(
             """
             INSERT INTO remake_feedbacks (

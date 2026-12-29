@@ -1,5 +1,5 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
-import { loadProducts } from "./products.js?v=1.25.1";
+import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.27.1";
+import { loadProducts } from "./products.js?v=1.27.1";
 
 function snapClientAspectRatio(w, h) {
   if (!w || !h) return "1:1";
@@ -83,7 +83,7 @@ export function renderImgZhThumbs() {
   grid.innerHTML = list
     .map((item, idx) => {
       const badgeTxt = item.isTall
-        ? `📏 超长图自动分段 (${item.width}×${item.height})`
+        ? `超长图自动分段 (${item.width}×${item.height})`
         : item.width && item.height
           ? `${item.aspect} · ${item.width}×${item.height}`
           : item.file.name;
@@ -122,40 +122,53 @@ export async function addImgZhFiles(rawFiles) {
   renderImgZhThumbs();
 }
 
+export function syncImgAdvSummaryUI() {
+  const isZh = state.imgStudioMode === "zh_to_en";
+  const sumEl = $("imgAdvSummaryText");
+  const detailEl = $("imgAdvDetail");
+  const toggleLbl = $("imgAdvToggleLabel");
+  const toggleBtn = $("btnToggleImgAdv");
+
+  const aspectVal = $("selImgStudioAspect")?.value || "auto";
+  const aspectTxt = aspectVal === "auto" ? (isZh ? "自动匹配原图比例" : "智能配比") : `全部 ${aspectVal}`;
+  const resTxt = ($("selImgStudioRes")?.value || "2K") === "1K" ? "1K 标准" : "2K 超清";
+
+  if (sumEl) {
+    if (isZh) {
+      const unitTxt = ($("selImgUnitSystem")?.value || "dual") === "metric" ? "保留原数值公制单位" : "公英制双标";
+      const wmTxt = $("chkImgCleanWatermarks")?.checked !== false ? "自动去 1688 水印" : "保留原图贴纸";
+      sumEl.textContent = `${aspectTxt} · ${resTxt} · ${unitTxt} · ${wmTxt}`;
+    } else {
+      const langVal = $("selImgStudioLang")?.value || "en";
+      const langTxt = langVal === "zh" ? "中文文案" : langVal === "none" ? "纯画面无字" : "英文文案";
+      const skuRaw = ($("inpImgStudioSkus")?.value || "").trim();
+      const skuExtra = skuRaw ? " · 已填多SKU" : "";
+      sumEl.textContent = `${langTxt} · ${aspectTxt} · ${resTxt}${skuExtra}`;
+    }
+  }
+  const open = Boolean(state.imgAdvOpen);
+  detailEl?.classList.toggle("hidden", !open);
+  if (toggleLbl) toggleLbl.textContent = open ? "收起参数" : "高级参数微调";
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
 export function syncImgStudioModeUI() {
   const isZh = state.imgStudioMode === "zh_to_en";
   document.querySelectorAll("#imgStudioModeBar .mode-card[data-img-mode]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.imgMode === state.imgStudioMode);
   });
   $("imgSuiteSourceField")?.classList.toggle("hidden", isZh);
-  $("imgZhToEnBox")?.classList.toggle("hidden", !isZh);
+  $("imgMainNameSizeRow")?.classList.toggle("hidden", isZh);
   $("imgSuiteCatField")?.classList.toggle("hidden", isZh);
+  $("imgSuitePointsField")?.classList.toggle("hidden", isZh);
+  $("imgZhToEnBox")?.classList.toggle("hidden", !isZh);
   $("imgSuiteSkuField")?.classList.toggle("hidden", isZh);
   $("imgSuiteLangCol")?.classList.toggle("hidden", isZh);
+  $("imgZhAdvFields")?.classList.toggle("hidden", !isZh);
   if (isZh) {
     $("imgStudioMultiviewBox")?.classList.add("hidden");
   } else {
-    $("imgStudioMultiviewBox")?.classList.toggle("hidden", !state.imgStudioCats.has("multiview"));
-  }
-  if ($("lblImgStudioName")) {
-    $("lblImgStudioName").textContent = isZh
-      ? "2. 产品英文名 / 备注名（选填，留空自动按原图命名）"
-      : "2. 产品名称 *";
-  }
-  if ($("inpImgStudioName")) {
-    $("inpImgStudioName").placeholder = isZh
-      ? "选填：如 Smart Interactive Cat Ball（辅助统一英文品名）"
-      : "例如：智能宠物弹力球（蓝色）";
-  }
-  if ($("lblImgStudioPoints")) {
-    $("lblImgStudioPoints").textContent = isZh
-      ? "4. 专用术语 / 品牌词 / 特殊翻译要求（选填，留空自动识别原图全部中文翻译）"
-      : "5. 核心卖点与产品特点（用于产品介绍与场景图，逗号或换行分隔）";
-  }
-  if ($("inpImgStudioPoints")) {
-    $("inpImgStudioPoints").placeholder = isZh
-      ? "选填：例如品牌名固定写 PawJoy、把“买一送一”改成 Free USB Cable Included 等"
-      : "例如：自动滚动防卡死、食品级防咬硅胶外壳、Type-C 快充续航4小时、炫彩LED吸引猫咪";
+    syncImgStudioCatUI();
   }
   if ($("btnSubmitImgStudio") && !$("btnSubmitImgStudio").disabled) {
     $("btnSubmitImgStudio").textContent = isZh ? "一键批量生成英文版图片" : "开始生成产品套图";
@@ -168,6 +181,7 @@ export function syncImgStudioModeUI() {
     const curUrl = state.imgStudioFileUrl || (pid ? `/api/remake/products/${encodeURIComponent(pid)}/image` : "");
     updateImageStudioRefPreview(curUrl);
   }
+  syncImgAdvSummaryUI();
 }
 
 export function openImgCompareModal(srcUrl, outUrl, title, dlUrl) {
@@ -202,7 +216,7 @@ export function renderImageStudioProductOptions() {
   if (sel.dataset.optSig !== sig) {
     sel.dataset.optSig = sig;
     sel.innerHTML = [
-      `<option value="">-- 从产品库选择商品（自动带入图与尺寸）--</option>`,
+      `<option value="">点击从产品库选择商品（自动带入图与尺寸）</option>`,
       ...state.products.map(
         (p) =>
           `<option value="${escapeHtml(p.product_id)}">${escapeHtml(p.name)}${p.size_spec ? `（${escapeHtml(p.size_spec)}）` : ""}</option>`,
@@ -285,7 +299,25 @@ export function syncImgStudioCatUI() {
     const cat = btn.dataset.imgCat || "";
     btn.classList.toggle("active", state.imgStudioCats.has(cat));
   });
-  $("imgStudioMultiviewBox")?.classList.toggle("hidden", !state.imgStudioCats.has("multiview"));
+  const cats = state.imgStudioCats;
+  const isStd5 =
+    cats.size === 5 &&
+    ["main", "intro", "dimensions", "scenarios", "sku"].every((k) => cats.has(k));
+  const isOnlyMain = cats.size === 1 && cats.has("main");
+  const isOnlyMv = cats.size === 1 && cats.has("multiview");
+  const activePreset = isStd5 ? "std5" : isOnlyMain ? "only_main" : isOnlyMv ? "only_mv" : "";
+  document.querySelectorAll("#imgPresetCards .img-preset-btn[data-img-preset]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.imgPreset === activePreset);
+  });
+  $("imgStudioCatChips")?.classList.toggle("hidden", !state.imgCustomCatsOpen);
+  if ($("btnToggleImgCustomCats")) {
+    $("btnToggleImgCustomCats").textContent = state.imgCustomCatsOpen
+      ? "收起细项勾选"
+      : activePreset
+        ? "自定义勾选细项"
+        : `已自定义 ${cats.size} 项（点击展开）`;
+  }
+  $("imgStudioMultiviewBox")?.classList.toggle("hidden", state.imgStudioMode === "zh_to_en" || !cats.has("multiview"));
 }
 
 export function switchImgStudioSubtab(subtab) {
@@ -665,7 +697,7 @@ export function renderImageStudioJobs() {
     const pct = totalN > 0 ? Math.round((doneN / totalN) * 100) : 0;
 
     const headSig = JSON.stringify([j.product_name, j.submitter, j.created_at, j.target_language, j.studio_mode || "suite", j.resolution, doneN, totalN, j.size_spec, j.status, canRetry, canDel]);
-    const modeMetaText = j.studio_mode === "zh_to_en" ? "🌐 1688中文转英文" : (langMap[j.target_language] || "英文文案");
+    const modeMetaText = j.studio_mode === "zh_to_en" ? "1688中文转英文" : (langMap[j.target_language] || "英文文案");
     const headHtml = `
       <div class="img-job-head-left">
         ${refUrl ? `<img class="img-job-ref-thumb" src="${escapeHtml(refUrl)}" alt="参考图" loading="lazy" />` : ""}
@@ -881,6 +913,31 @@ export function bindImageStudioEvents() {
     }
     updateImageStudioRefPreview(state.imgStudioFileUrl);
   });
+  $("imgPresetCards")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".img-preset-btn[data-img-preset]");
+    if (!btn) return;
+    const p = btn.dataset.imgPreset;
+    if (p === "only_main") {
+      state.imgStudioCats = new Set(["main"]);
+    } else if (p === "only_mv") {
+      state.imgStudioCats = new Set(["multiview"]);
+    } else {
+      state.imgStudioCats = new Set(["main", "intro", "dimensions", "scenarios", "sku"]);
+    }
+    syncImgStudioCatUI();
+  });
+  $("btnToggleImgCustomCats")?.addEventListener("click", () => {
+    state.imgCustomCatsOpen = !state.imgCustomCatsOpen;
+    syncImgStudioCatUI();
+  });
+  $("btnToggleImgAdv")?.addEventListener("click", () => {
+    state.imgAdvOpen = !state.imgAdvOpen;
+    syncImgAdvSummaryUI();
+  });
+  for (const id of ["selImgStudioLang", "selImgStudioAspect", "selImgStudioRes", "selImgUnitSystem", "chkImgCleanWatermarks"]) {
+    $(id)?.addEventListener("change", () => syncImgAdvSummaryUI());
+  }
+  $("inpImgStudioSkus")?.addEventListener("input", () => syncImgAdvSummaryUI());
   $("imgStudioCatChips")?.addEventListener("click", (e) => {
     const btn = e.target.closest(".fb-tag-btn[data-img-cat]");
     if (!btn) return;
@@ -895,14 +952,6 @@ export function bindImageStudioEvents() {
     } else {
       state.imgStudioCats.add(cat);
     }
-    syncImgStudioCatUI();
-  });
-  $("btnImgPresetOnlyMv")?.addEventListener("click", () => {
-    state.imgStudioCats = new Set(["multiview"]);
-    syncImgStudioCatUI();
-  });
-  $("btnImgPresetStd")?.addEventListener("click", () => {
-    state.imgStudioCats = new Set(["main", "intro", "dimensions", "scenarios", "sku"]);
     syncImgStudioCatUI();
   });
   $("btnPickImgStudioExtra")?.addEventListener("click", () => $("inpImgStudioExtraFiles")?.click());
@@ -955,7 +1004,7 @@ export function bindImageStudioEvents() {
       }
       fd.append("product_name", name || state.imgZhFiles[0].file.name.replace(/\.[^.]+$/, "").slice(0, 40));
       fd.append("size_spec", $("inpImgStudioSize")?.value.trim() || "");
-      fd.append("selling_points", $("inpImgStudioPoints")?.value.trim() || "");
+      fd.append("selling_points", $("inpImgZhGlossary")?.value.trim() || "");
       fd.append("categories", "zh_to_en");
       fd.append("target_language", "en");
       fd.append("aspect_ratio", $("selImgStudioAspect")?.value || "auto");

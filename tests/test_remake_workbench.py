@@ -2708,3 +2708,184 @@ def test_multicolor_cooccurrence_and_wardrobe_only_v2v_guard(monkeypatch, tmp_pa
         ],
     )
     assert save_remake_plan(partial_jid, mixed_valid_plan, queue_render=True)["status"] == "queued_render"
+
+
+def test_explicit_product_action_anchor_guard_and_dynamic_effort(monkeypatch, tmp_path):
+    """验证接单优化全链路：
+    1) 显式 product_action='keep_ref_product' 支持免传产品图直接建单并锁定原生 v2v；
+    2) plan.product_anchor 自动跨镜同步 <Subject 1> 模具定义 + 自动注入单实例防重影句；
+    3) Prompt 按场景动态裁剪瘦身，且 >=8 镜长单 / transforming_swap 自动升档 effort='high'。
+    """
+    import subprocess as sp
+
+    from drama_studio import config as ds_config
+    from drama_studio import remake_agent
+    from drama_studio.remake_agent import build_remake_analysis_prompt, trigger_orca_agent_for_job
+    from drama_studio.remake_store import create_remake_job, load_remake_plan, update_remake_job
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_MODEL", "gemini-helium")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_EFFORT", "medium")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_COORDINATOR_HANDLE", "term_eff_coord")
+    monkeypatch.setattr(ds_config, "REMAKE_AGENT_RUN_ID", "run_eff_fixed")
+    monkeypatch.setattr(remake_agent, "resolve_orca_bin", lambda: "orca.exe")
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+
+    ref_mp4 = tmp_path / "ref_action.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    prod_png = tmp_path / "prod_action.png"
+    Image.new("RGB", (256, 256), (30, 120, 240)).save(prod_png)
+
+    try:
+        with TestClient(app) as client:
+            _register_and_login(client, "pa_user", "pass1234", "测试员")
+
+            # 1. 显式沿用原片产品模式：不上传产品图、不选产品库也能正常建单
+            with ref_mp4.open("rb") as vf:
+                r_keep = client.post(
+                    "/api/remake/jobs",
+                    files={"reference_video": ("ref_keep.mp4", vf, "video/mp4")},
+                    data={
+                        "title": "免产品图保原品测试",
+                        "mode": "remix",
+                        "product_action": "keep_ref_product",
+                        "note": "更换背景为美式阳光草坪，口播换英文",
+                    },
+                )
+            assert r_keep.status_code == 200, r_keep.text
+            keep_job = r_keep.json()
+            assert keep_job["product_action"] == "keep_ref_product"
+            assert keep_job["product_image_rel"] == ""
+
+            keep_pre = preprocess_remake_job(keep_job["job_id"])
+            keep_root = remake_job_dir(keep_job["job_id"])
+            keep_draft = json.loads((keep_root / "plan_draft.json").read_text(encoding="utf-8"))
+            assert all(s["reference_images"] == [] for s in keep_draft["shots"])
+            keep_prompt = build_remake_analysis_prompt(keep_pre, keep_root)
+            assert "原片产品保留模式: **已开启**" in keep_prompt
+            assert "product_clean.png" not in keep_prompt
+            assert "sphere silhouette" not in keep_prompt  # 沿用原品模式不灌输无关换品剪影规则
+
+        # 2. 常规单品换品：验证顶层 product_anchor 自动补全 S02 漏写模具特征 + 自动追加单实例防重影约束
+        swap_job = create_remake_job(
+            ref_mp4,
+            prod_png,
+            title="蓝球换品锚点单",
+            submitter="测试员",
+            mode="swap",
+            product_size_spec="直径5.5cm",
+            product_action="swap_product",
+        )
+        swap_pre = preprocess_remake_job(swap_job["job_id"])
+        swap_root = remake_job_dir(swap_job["job_id"])
+        swap_prompt = build_remake_analysis_prompt(swap_pre, swap_root)
+        # 常规非变形单品不注入变形机器人头盔/护目镜冗余规则
+        assert "头盔/护目镜" not in swap_prompt
+        assert "product_anchor" in swap_prompt
+
+        swap_draft = json.loads((swap_root / "plan_draft.json").read_text(encoding="utf-8"))
+        s0, s1 = swap_draft["shots"][0], swap_draft["shots"][1]
+        anchor_text = (
+            "a compact 5.5 cm diameter royal-blue interactive pet jumping ball "
+            "(ping-pong-ball sized, smaller than a cat's paw), featuring molded geometric hexagonal grooves and a glowing cyan LED ring"
+        )
+        anchored_plan = RemakePlan(
+            job_id=swap_job["job_id"],
+            mode="swap",
+            product_anchor=anchor_text,
+            shots=[
+                RemakeShotPlan(
+                    shot_id=s0["shot_id"],
+                    source_video=s0["source_video"],
+                    total_frames=s0["total_frames"],
+                    prompt=(
+                        f"subject_definitions:\n<Subject 1> (from <Picture 1>): {anchor_text}\n"
+                        "summary:\nClose-up of a dog playing with <Subject 1>.\n"
+                        "detailed_description:\nThe ball rolls across the lawn matching the source video.\n"
+                        "overall_soundscape:\nSoft grass rustling."
+                    ),
+                    reference_images=["assets/product_clean.png"],
+                ),
+                RemakeShotPlan(
+                    shot_id=s1["shot_id"],
+                    source_video=s1["source_video"],
+                    total_frames=s1["total_frames"],
+                    # 模拟 AI 在第 2 镜漏写模具纹理特征（仅写简短蓝球），验证 product_anchor 自动补全
+                    prompt=(
+                        "subject_definitions:\n<Subject 1> (from <Picture 1>): a compact 5.5 cm blue ball.\n"
+                        "summary:\nMedium shot of the dog chasing <Subject 1>.\n"
+                        "detailed_description:\nThe blue ball bounces naturally at distance.\n"
+                        "overall_soundscape:\nSoft outdoor ambience."
+                    ),
+                    reference_images=["assets/product_clean.png"],
+                ),
+            ],
+        )
+        saved = save_remake_plan(swap_job["job_id"], anchored_plan, queue_render=True)
+        assert saved["status"] == "queued_render"
+        persisted = load_remake_plan(swap_job["job_id"])
+        assert "molded geometric hexagonal grooves" in persisted.shots[1].prompt
+        assert "zero duplicate foreground copies" in persisted.shots[0].prompt
+        assert "zero duplicate foreground copies" in persisted.shots[1].prompt
+
+        # 3. 复杂单（transforming_swap 或 >=8 镜长单）自动升档 effort='high'，普通短单维持 medium
+        seen_cmds: list[list[str]] = []
+
+        def fake_orca(cmd: list[str], timeout_sec: float = 15.0):
+            seen_cmds.append(list(cmd))
+            return sp.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "result": {
+                            "dispatchId": f"ctx_eff_{len(seen_cmds)}",
+                            "taskId": f"task_eff_{len(seen_cmds)}",
+                            "runId": "run_eff_fixed",
+                            "state": "ready",
+                            "mode": "structured",
+                            "terminal": f"term_eff_{len(seen_cmds)}",
+                        },
+                    }
+                ),
+                stderr="",
+            )
+
+        monkeypatch.setattr(remake_agent, "_run_orca_cli", fake_orca)
+        remake_agent.reset_worker_start_cooldown()
+        monkeypatch.setattr(ds_config, "REMAKE_AGENT_WORKER_START_COOLDOWN_SEC", 0.0)
+
+        # 短单 swap_product -> 保持 medium
+        rec_short = trigger_orca_agent_for_job(swap_job["job_id"])
+        assert rec_short["worker_effort"] == "medium"
+
+        # 变形单 transforming_swap -> 自动升档 high，且 Prompt 包含变形防坍缩规则
+        tf_job = create_remake_job(
+            ref_mp4,
+            prod_png,
+            title="变形飞碟球换品单",
+            submitter="测试员",
+            mode="swap",
+            product_action="transforming_swap",
+        )
+        tf_pre = preprocess_remake_job(tf_job["job_id"])
+        tf_prompt = build_remake_analysis_prompt(tf_pre, remake_job_dir(tf_job["job_id"]))
+        assert "变形/多形态双阶段" in tf_prompt
+        rec_tf = trigger_orca_agent_for_job(tf_job["job_id"])
+        assert rec_tf["worker_effort"] == "high"
+
+        # 长视频（shots_total >= 8）-> 自动升档 high
+        update_remake_job(swap_job["job_id"], shots_total=10)
+        rec_long = trigger_orca_agent_for_job(swap_job["job_id"])
+        assert rec_long["worker_effort"] == "high"
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]

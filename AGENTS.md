@@ -31,13 +31,14 @@
 
 **凡是本项目的任何实质更新（包括前端交互、后端逻辑、AI 提示词护栏及自动修复运维工单），一律必须同步升级前端版本号并推送到前端更新日志**（由 `tests/test_frontend_guard.py` 与 `scripts/check_frontend_static.mjs` 自动强校验）：
 
-1. **一键同步全套版本号与更新日志**：运行 `uv run --no-sync python scripts/bump_frontend_version.py --version <X.Y.Z> --title "<更新标题>" --change "<更新点1>"`（自动递增 `drama_studio/web/static/version.json`，并同步更新 `remake.html`、`index.html`、`app.js` 及 `static/js/*.js` 全部 `FRONTEND_VERSION` 与 ES Module `?v=<X.Y.Z>` 参数；员工已打开的浏览器页面会在 30 秒内或切回标签页时自动弹出顶部「🚀 新版本已推送」刷新横幅）。
-2. **同步全部前端版本号与模块导入后缀**：
+1. **一键同步全套版本号与更新日志**：运行 `uv run --no-sync python scripts/bump_frontend_version.py --version <X.Y.Z> --title "<更新标题>" --change "<更新点1>"`（自动递增 `drama_studio/web/static/version.json`，并同步更新 `remake.html`、`index.html`、`app.js` 及 `static/js/*.js` 全部 `FRONTEND_VERSION` 与 ES Module `?v=<X.Y.Z>` 参数；员工已打开的浏览器页面会在 30 秒内或切回标签页时自动弹出顶部「新版本已推送」刷新横幅）。
+2. **前端零 Emoji 视觉规范（硬门禁强校验）**：`remake.html` 与 `static/js/*.js` 页面界面严禁使用任何 Emoji 图形符号（如火箭、喇叭、麦克风、对错号等），统一使用纯文本语义胶囊、状态圆点或与侧边栏一致的极简 SVG 线条图标（由 `scripts/check_frontend_static.mjs` 自动拦截）。
+3. **同步全部前端版本号与模块导入后缀**：
    - 更新 `drama_studio/web/static/remake.html` 中 `remake.css?v=<X.Y.Z>`、入口模块 `?v=<X.Y.Z>` 及默认显示文本；
    - 更新 `drama_studio/web/static/index.html` 中 `styles.css?v=<X.Y.Z>`、`app.js?v=<X.Y.Z>` 及默认显示文本；
    - 更新 `FRONTEND_VERSION = "<X.Y.Z>"`（`static/js/state.js` / `remake.js` 与 `app.js`）；
    - **所有原生 ES Module 内部相对导入必须携带当前版本参数**（如 `import { state } from "./state.js?v=<X.Y.Z>";`），彻底杜绝浏览器缓存旧子模块。
-3. **同步仓库变更记录**：追加到根目录 `CHANGELOG.md`，并跑通 `uv run --no-sync pytest -q tests/test_frontend_guard.py`。
+4. **同步仓库变更记录**：追加到根目录 `CHANGELOG.md`，并跑通 `uv run --no-sync pytest -q tests/test_frontend_guard.py`。
 
 ---
 

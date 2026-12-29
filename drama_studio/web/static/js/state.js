@@ -2,7 +2,7 @@
  * 全局响应式状态树、版本号单源与通用 DOM/网络工具函数（无上层业务依赖）。
  */
 
-export const FRONTEND_VERSION = "1.25.1";
+export const FRONTEND_VERSION = "1.27.1";
 
 function loadSavedDonePageSize() {
   try {
@@ -22,6 +22,16 @@ function loadSavedImgStudioPageSize() {
     // ignore storage error
   }
   return 6;
+}
+
+function loadSavedLibProdPageSize() {
+  try {
+    const raw = Number(localStorage.getItem("remake_lib_prod_page_size") || "16");
+    if ([16, 32, 48].includes(raw)) return raw;
+  } catch {
+    // ignore storage error
+  }
+  return 16;
 }
 
 const state = {
@@ -49,8 +59,11 @@ const state = {
   tempProductUrl: "",
   tempProductSfxFile: null,
   tempProductSfxUrl: "",
+  productAction: "swap_product", // swap_product | keep_ref_product | transforming_swap
   mode: "swap",
   audioMode: "auto",
+  createProdExpanded: false,
+  createAudioExpanded: false,
 
   // 任务队列与成片库筛选/分页状态
   taskTab: "running", // running | queued | failed
@@ -69,6 +82,8 @@ const state = {
   // 产品库筛选与弹窗状态
   libProdQuery: "",
   libProdCat: "",
+  libProdPage: 1,
+  libProdPageSize: loadSavedLibProdPageSize(),
   editingProductId: null,
   modalImageFile: null,
   modalImageUrl: "",
@@ -88,6 +103,8 @@ const state = {
   imgStudioExtraUrls: [],
   imgZhFiles: [], // [{ file, url, width, height, aspect, isTall }]
   imgStudioCats: new Set(["main", "intro", "dimensions", "scenarios", "sku"]),
+  imgCustomCatsOpen: false,
+  imgAdvOpen: false,
   imgStudioScope: "all", // all | mine
   imgStudioOwnerFilter: "",
   imgStudioStatusFilter: "", // "" | "active" | "done" | "failed"
@@ -106,6 +123,10 @@ const state = {
   dubActiveTrack: "src", // src | out
   dubDraftLines: [],
   dubDirty: false,
+  dubImportExpanded: false,
+  dubLineAdvOpen: false,
+  dubMixExpanded: false,
+  dubAutoSaveTimer: null,
   dubPreviewAudio: null,
   dubOwnerFilter: "",
   dubStatusFilter: "",

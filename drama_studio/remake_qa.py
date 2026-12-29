@@ -37,6 +37,7 @@ from drama_studio.remake_store import (
     FEEDBACK_CATEGORY_LABELS,
     claim_next_feedback,
     count_feedbacks_in_status,
+    detect_job_input_risk_warnings,
     fail_stale_investigating_feedbacks,
     get_remake_feedback,
     get_remake_job,
@@ -164,11 +165,23 @@ def build_feedback_evidence_pack(feedback_id: str) -> dict[str, Any]:
 
     note_text = str(job.get("note") or "").strip()
     size_spec = str(job.get("product_size_spec") or "").strip()
+    product_action = str(job.get("product_action") or "swap_product").strip()
     clean_candidates = list((job_root / "assets").glob("product_clean.*"))
-    prod_path = clean_candidates[0] if clean_candidates else (job_root / (job.get("product_image_rel") or "input/product.png"))
+    raw_prod_rel = str(job.get("product_image_rel") or "").strip()
+    prod_path = (
+        clean_candidates[0]
+        if clean_candidates
+        else ((job_root / raw_prod_rel) if raw_prod_rel else None)
+    )
     ref_sheet_path = job_root / (job.get("contact_sheet_rel") or "contact_sheet.jpg")
     plan_path = job_root / "plan.json"
     brief_path = job_root / (job.get("analysis_brief_rel") or "analysis_brief.md")
+    input_risks = detect_job_input_risk_warnings(
+        note=note_text,
+        product_action=product_action,
+        size_spec=size_spec,
+        product_image_path=prod_path if (prod_path is not None and prod_path.exists()) else None,
+    )
 
     tags_display = "、".join(fb.get("issue_tags") or []) or "未勾选标签"
     lines = [
@@ -183,14 +196,19 @@ def build_feedback_evidence_pack(feedback_id: str) -> dict[str, Any]:
         f"- **具体现象描述**：{fb.get('user_description') or '（无额外文字描述）'}",
         "",
         "## 二、原始提单参数快照",
-        f"- **复刻模式**：`{job.get('mode', 'swap')}`",
+        f"- **复刻模式**：`{job.get('mode', 'swap')}` | **产品处理方式**：`{product_action}`",
         f"- **音频模式**：`{job.get('audio_mode', 'auto')}` | **防判重微调**：`{bool(job.get('audio_dedupe', True))}`",
         f"- **镜头总数**：{job.get('shots_total', 0)}",
         f"- **产品真实尺寸锚点**：{size_spec or '（未填写）'}",
         f"- **员工提单备注（共 {len(note_text)} 字）**：{note_text or '（留空）'}",
+        *(
+            ["- **系统自动识别的上游输入隐患**：" + "；".join(input_risks)]
+            if input_risks
+            else []
+        ),
         "",
         "## 三、本地取证文件路径（严禁读取整条 mp4 或项目源码）",
-        f"- 产品参考图：`{prod_path.resolve()}`",
+        f"- 产品参考图：`{prod_path.resolve()}`" if (prod_path is not None and prod_path.exists()) else "- 产品参考图：无（沿用原片产品模式）",
         f"- 原片总览拼图：`{ref_sheet_path.resolve()}`" + ("" if ref_sheet_path.exists() else "（不存在）"),
         f"- 成片总览拼图：`{output_sheet.resolve()}`" if has_out_sheet else "- 成片总览拼图：未生成",
         f"- 实际执行方案 `plan.json`：`{plan_path.resolve()}`" + ("" if plan_path.exists() else "（不存在）"),
@@ -216,7 +234,12 @@ def build_feedback_qa_prompt(fb: dict[str, Any], job: dict[str, Any], job_root: 
     qa_brief_path = (job_root / (fb.get("qa_brief_rel") or f"feedback/{fid}/qa_brief.md")).resolve()
     plan_path = (job_root / "plan.json").resolve()
     clean_candidates = list((job_root / "assets").glob("product_clean.*"))
-    prod_path = (clean_candidates[0] if clean_candidates else (job_root / (job.get("product_image_rel") or "input/product.png"))).resolve()
+    raw_prod_rel = str(job.get("product_image_rel") or "").strip()
+    prod_path = (
+        clean_candidates[0].resolve()
+        if clean_candidates
+        else ((job_root / raw_prod_rel).resolve() if raw_prod_rel else None)
+    )
     ref_sheet_path = (job_root / (job.get("contact_sheet_rel") or "contact_sheet.jpg")).resolve()
     out_sheet_rel = str(fb.get("output_sheet_rel") or "").strip()
     out_sheet_path = (job_root / out_sheet_rel).resolve() if out_sheet_rel else None
@@ -224,7 +247,7 @@ def build_feedback_qa_prompt(fb: dict[str, Any], job: dict[str, Any], job_root: 
     read_targets = [f"`{qa_brief_path}`"]
     if plan_path.exists():
         read_targets.append(f"`{plan_path}`")
-    if prod_path.exists():
+    if prod_path is not None and prod_path.exists():
         read_targets.append(f"`{prod_path}`")
     if ref_sheet_path.exists():
         read_targets.append(f"`{ref_sheet_path}`")
@@ -233,11 +256,11 @@ def build_feedback_qa_prompt(fb: dict[str, Any], job: dict[str, Any], job_root: 
 
     cat_guide = "\n".join(
         [
-            "  * `user_note_overload`：用户备注过多/字数过长/要求互相冲突，或踩了 rv2v 禁区（要求改原片物理动作、跨体型换宠、画中加字等）；",
-            "  * `bad_product_asset`：上传的产品图不规范（4 色合集图/多图拼接、带促销文字水印、模糊、或未填真实尺寸锚点）；",
+            "  * `user_note_overload`：用户备注过多/字数过长/要求互相冲突，或踩了 rv2v 物理禁区（例如要求改拍摄角度/机位/强加窗框、明显跨体型换宠、修改原片物理动作、画中加字等）；",
+            "  * `bad_product_asset`：上传的产品图不规范（4 色合集图/多图拼接、带促销文字水印或图标栏的海报图、模糊、或小件未填真实尺寸锚点直接导致比例失真）；",
             "  * `bad_reference_video`：参考原片选片不适配（原片道具与自有产品尺寸/形态差异过大、切镜极碎、暗光强模糊、中文人声盖死产品音）；",
-            "  * `agent_plan_bug`：员工输入本身合理规范，但接单 AI 写的 `plan.json` 漏看备注、漏写尺寸锁死、选错 `audio_source` 或跨镜背景锚定不一致（需标记 `--needs-code-fix`）；",
-            "  * `model_physics_limit`：输入素材与 `plan.json` 均合理，属于副机 MiniMax H3 视频模型在快动作/复杂手部遮挡处的物理局限或偶发抽卡波动；",
+            "  * `agent_plan_bug`：员工输入本身合理规范，但接单 AI 写的 `plan.json` 漏看备注、漏写尺寸锁死/产品模具特征、选错 `audio_source` 或跨镜背景锚定不一致（需标记 `--needs-code-fix`）；",
+            "  * `model_physics_limit`：输入素材、备注合规性（无改机位/跨体型/多图拼接等隐患）与 `plan.json` 均合理，属于副机 MiniMax H3 视频模型在快动作/复杂手部遮挡处的物理局限或偶发抽卡波动；",
             "  * `pipeline_bug`：FFmpeg 切镜错位、音画不同步、字幕遮挡或本地合成代码缺陷（需标记 `--needs-code-fix`）；",
             "  * `unknown`：证据不足无法唯一确定。",
         ]
@@ -255,7 +278,7 @@ def build_feedback_qa_prompt(fb: dict[str, Any], job: dict[str, Any], job_root: 
         f"1. **第 1 轮并行读取全部证据**：一次性并行调用 `read_file` 读取 {'、'.join(read_targets)}。",
         "2. **多模态对照核查与根因归因**（必须从以下 7 个标准枚举中选出最核心的 1 个 `--category`）：",
         cat_guide,
-        "   - 重点回答：**是否为「用户提单备注填写过多/越界/冲突」导致**（`--user-prompt-issue` 或 `--no-user-prompt-issue`）；",
+        "   - **客观归因铁律**：不要因为怕冒犯员工而把明显的改机位/跨体型换宠（如要求落地窗前拍摄角度、小狗换巨型藏獒）或 4 色合集图/海报图全部打包归入 `model_physics_limit`；只要这些上游输入隐患直接诱发了本次问题，就应如实归入 `user_note_overload` 或 `bad_product_asset`，同时用温和、建设性的语气给出下次怎么改的具体建议；若仅为次要隐患，也请在 `evidence` 中单列「上游输入隐患」方便团队改进；",
         "   - 面向员工的 `summary` 与 `advice` 语气要**温和、客观、可直接照做**（不说教、不甩锅）；`evidence` 写清具体哪一镜（如 S03）、哪句备注或 `plan.json` 哪个字段作为铁证（供管理员与后续自动修复 Bot 使用）。",
         "3. **回写结构化诊断报告（写入 JSON 文件并执行回写命令，避免 PowerShell 引号转义）**：",
         f"   - 先用 `write_file` 将诊断 JSON 写入 `{(job_root / 'feedback' / fid / 'diagnosis.json').resolve()}`，格式：",

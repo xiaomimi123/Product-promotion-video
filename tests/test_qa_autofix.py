@@ -424,3 +424,117 @@ def test_autofix_bot_schedule_dirty_guard_and_admin_api(tmp_path: Path, monkeypa
     finally:
         worker_manager.start = orig_start  # type: ignore[method-assign]
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
+
+def test_feedback_dedup_and_upstream_risk_brief(monkeypatch, tmp_path):
+    """验证成片问题反馈去重防护（防同一作品重复刷屏计数）与上游提单风险自动注入质检简报。"""
+    from drama_studio import config as ds_config
+    from drama_studio import remake_qa
+    from drama_studio.remake_store import (
+        create_remake_job,
+        get_remake_feedback,
+        save_feedback_diagnosis,
+        update_remake_job,
+    )
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "remake_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+
+    ref_mp4 = tmp_path / "ref_qa_risk.mp4"
+    _make_two_scene_reference_video(ref_mp4)
+    # 构造一张极端宽幅海报图（600x200）模拟不规范拼图/海报图
+    prod_png = tmp_path / "prod_poster.png"
+    Image.new("RGB", (600, 200), (200, 120, 60)).save(prod_png)
+
+    try:
+        with TestClient(app) as client:
+            _register_and_login(client, "qa_dedup_emp", "pass1234", "质检测试员")
+            me = client.get("/api/remake/info").json()["user"]
+            job = create_remake_job(
+                ref_mp4,
+                prod_png,
+                title="风险检测单",
+                submitter="质检测试员",
+                mode="remix",
+                note="狗狗换成藏獒，拍摄角度是在落地窗前，飞碟球换蓝色",
+                owner_user_id=me["user_id"],
+                product_size_spec="",
+            )
+            jid = job["job_id"]
+            update_remake_job(jid, status="done")
+
+            # 1. 首次提交反馈成功
+            r1 = client.post(
+                "/api/remake/feedbacks",
+                json={
+                    "job_id": jid,
+                    "issue_tags": ["产品忽大忽小 / 比例失真"],
+                    "user_description": "1到3秒飞碟球变大",
+                    "affected_shots": "1-3秒",
+                },
+            )
+            assert r1.status_code == 200, r1.text
+            fid1 = r1.json()["feedback_id"]
+
+            # 2. 该作品仍在 queued_qa 中，再次重复提交必须被拦截（HTTP 400）
+            r_dup_active = client.post(
+                "/api/remake/feedbacks",
+                json={
+                    "job_id": jid,
+                    "issue_tags": ["产品忽大忽小 / 比例失真"],
+                    "user_description": "1到3秒飞碟球变大",
+                },
+            )
+            assert r_dup_active.status_code == 400
+            assert "正在质检排查中" in r_dup_active.json()["detail"]
+
+            # 3. 验证取证包自动写入了上游输入风险（尺寸留空 + 改拍摄角度/落地窗前 + 大型犬种 + 极端宽高比）
+            remake_qa.build_feedback_evidence_pack(fid1)
+            job_root = remake_job_dir(jid)
+            brief_txt = (job_root / "feedback" / fid1 / "qa_brief.md").read_text(encoding="utf-8")
+            assert "系统自动识别的上游输入隐患" in brief_txt
+            assert "产品真实尺寸锚点留空" in brief_txt
+            assert "改拍摄角度" in brief_txt
+            assert "大型/巨型犬种" in brief_txt
+
+            qa_prompt = remake_qa.build_feedback_qa_prompt(get_remake_feedback(fid1), job, job_root)
+            assert "客观归因铁律" in qa_prompt
+
+            # 4. 完结该单后，30 分钟内提交完全相同的标签与描述仍拦截；提交不同问题则放行
+            save_feedback_diagnosis(
+                fid1,
+                category="user_note_overload",
+                summary="备注含改机位与跨体型犬种",
+                is_user_prompt_issue=True,
+                needs_code_fix=False,
+            )
+            r_dup_recent = client.post(
+                "/api/remake/feedbacks",
+                json={
+                    "job_id": jid,
+                    "issue_tags": ["产品忽大忽小 / 比例失真"],
+                    "user_description": "1到3秒飞碟球变大",
+                },
+            )
+            assert r_dup_recent.status_code == 400
+            assert "30 分钟内" in r_dup_recent.json()["detail"]
+
+            r_new_issue = client.post(
+                "/api/remake/feedbacks",
+                json={
+                    "job_id": jid,
+                    "issue_tags": ["音画 / 声音问题"],
+                    "user_description": "第5秒出现轻微杂音",
+                },
+            )
+            assert r_new_issue.status_code == 200
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]

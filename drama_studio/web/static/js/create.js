@@ -1,7 +1,7 @@
-import { $, escapeHtml, fetchJson, formatBytes, isAdmin, showToast, state } from "./state.js?v=1.25.1";
-import { closeGuideModal, handleAuthExpired, loadIntakeState, openGuideModal, switchView, syncIntakeUI } from "./auth.js?v=1.25.1";
-import { loadProducts } from "./products.js?v=1.25.1";
-import { loadJobs } from "./tasks_done.js?v=1.25.1";
+import { $, escapeHtml, fetchJson, formatBytes, isAdmin, showToast, state } from "./state.js?v=1.27.1";
+import { closeGuideModal, handleAuthExpired, loadIntakeState, openGuideModal, switchView, syncIntakeUI } from "./auth.js?v=1.27.1";
+import { loadProducts } from "./products.js?v=1.27.1";
+import { loadJobs } from "./tasks_done.js?v=1.27.1";
 
 /**
  * 板块 1：新建复刻任务（视频上传 H.265 转码预览、时长校验、产品选择、音效与备注模板）。
@@ -10,13 +10,39 @@ import { loadJobs } from "./tasks_done.js?v=1.25.1";
 export function renderCreateProducts() {
   const grid = $("createProductGrid");
   const searchEl = $("inpCreateProdSearch");
+  const expandBtn = $("btnToggleMoreCreateProds");
   if (searchEl) {
-    searchEl.classList.toggle("hidden", state.products.length <= 4);
+    searchEl.classList.toggle("hidden", state.productAction === "keep_ref_product" || state.products.length <= 4);
   }
   const q = state.createProdQuery.trim().toLowerCase();
   const filtered = q
     ? state.products.filter((p) => `${p.name} ${p.category || ""}`.toLowerCase().includes(q))
     : state.products;
+
+  // 默认紧凑显示前 7 款 +「+ 临时上传」刚好凑齐 2 排 8 格，绝不把页面撑长；若已选产品排在后面则自动前置显示
+  const collapsedLimit = state.tempProductFile ? 6 : 7;
+  let displayList = filtered;
+  const canCollapse = !q && filtered.length > collapsedLimit;
+  if (canCollapse && !state.createProdExpanded) {
+    displayList = filtered.slice(0, collapsedLimit);
+    if (!state.tempProductFile && state.selectedProductId && !displayList.some((x) => x.product_id === state.selectedProductId)) {
+      const picked = filtered.find((x) => x.product_id === state.selectedProductId);
+      if (picked) {
+        displayList = [picked, ...displayList.slice(0, Math.max(0, collapsedLimit - 1))];
+      }
+    }
+  }
+  if (expandBtn) {
+    if (canCollapse) {
+      expandBtn.classList.remove("hidden");
+      expandBtn.textContent = state.createProdExpanded
+        ? `收起产品列表（共 ${filtered.length} 款）`
+        : `展开全部 ${filtered.length} 款产品`;
+    } else {
+      expandBtn.classList.add("hidden");
+    }
+  }
+  grid?.classList.toggle("expanded", Boolean((canCollapse && state.createProdExpanded) || (q && filtered.length > 7)));
 
   const cards = [];
 
@@ -30,14 +56,14 @@ export function renderCreateProducts() {
     `);
   }
 
-  for (const p of filtered) {
+  for (const p of displayList) {
     const selected = !state.tempProductFile && state.selectedProductId === p.product_id;
     cards.push(`
       <button type="button" class="prod-pick ${selected ? "selected" : ""}" data-pid="${escapeHtml(p.product_id)}" title="${escapeHtml(p.name)}${p.category ? ` (${escapeHtml(p.category)})` : ""}${p.size_spec ? ` · 尺寸：${escapeHtml(p.size_spec)}` : " · 待补尺寸"}${p.has_sfx ? " · 已绑定专属音效" : ""}">
         <img class="prod-pick-img" src="/api/remake/products/${encodeURIComponent(p.product_id)}/image" alt="${escapeHtml(p.name)}" loading="lazy" />
-        ${p.has_sfx ? `<span class="prod-pick-sfx-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">🔊</span>` : ""}
+        ${p.has_sfx ? `<span class="prod-pick-sfx-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">音效</span>` : ""}
         <div class="prod-pick-name">${escapeHtml(p.name)}</div>
-        <span class="check-dot">✓</span>
+        <span class="check-dot"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>
       </button>
     `);
   }
@@ -89,12 +115,12 @@ export function syncCreateProductSizeBar() {
   bar.classList.remove("hidden");
   if (sz) {
     bar.classList.remove("missing");
-    txt.textContent = `📐 已关联产品真实尺寸：${sz}（AI 写每镜提示词时将自动锁死比例）`;
+    txt.textContent = `已关联真实尺寸：${sz}（AI 写词自动锁死比例）`;
     quickRow?.classList.add("hidden");
     btnEdit?.classList.add("hidden");
   } else {
     bar.classList.add("missing");
-    txt.textContent = "⚠️ 该产品未填真实尺寸：";
+    txt.textContent = "该产品待补真实尺寸：";
     if (quickRow) quickRow.classList.remove("hidden");
     if (quickInp && quickInp.dataset.pid !== prod.product_id) {
       quickInp.dataset.pid = prod.product_id;
@@ -140,7 +166,7 @@ export function syncCreateProductSfxBar() {
   }
 
   if (hasTempSfx) {
-    label.textContent = `🔊 本次临时专属音效：${state.tempProductSfxFile.name}`;
+    label.textContent = `本次临时专属音效：${state.tempProductSfxFile.name}`;
     if (audioEl.dataset.curSrc !== state.tempProductSfxUrl) {
       audioEl.src = state.tempProductSfxUrl;
       audioEl.dataset.curSrc = state.tempProductSfxUrl;
@@ -150,7 +176,7 @@ export function syncCreateProductSfxBar() {
     btnClear?.classList.remove("hidden");
   } else if (hasBoundSfx) {
     const durTxt = prod.sfx_duration_sec ? ` (${prod.sfx_duration_sec}s)` : "";
-    label.textContent = `🔊 已关联产品专属音效：${prod.sfx_label || prod.name}${durTxt}`;
+    label.textContent = `已关联产品专属音效：${prod.sfx_label || prod.name}${durTxt}`;
     const url = `/api/remake/products/${encodeURIComponent(prod.product_id)}/sfx?t=${encodeURIComponent(prod.updated_at || "")}`;
     if (audioEl.dataset.curSrc !== url) {
       audioEl.src = url;
@@ -160,7 +186,7 @@ export function syncCreateProductSfxBar() {
     if (btnPick) btnPick.textContent = "临时替换音效";
     btnClear?.classList.add("hidden");
   } else {
-    label.textContent = "🔊 当前所选产品未绑定专属音效：请点击右侧上传干声/短视频，或去产品库永久绑定";
+    label.textContent = "当前所选产品未绑定专属音效：请点击右侧上传干声/短视频，或去产品库绑定";
     audioEl.pause();
     audioEl.removeAttribute("src");
     audioEl.dataset.curSrc = "";
@@ -168,6 +194,40 @@ export function syncCreateProductSfxBar() {
     if (btnPick) btnPick.textContent = "上传产品音效";
     btnClear?.classList.add("hidden");
   }
+  syncAudioPolicySummary();
+}
+
+export function syncAudioPolicySummary() {
+  const sumEl = $("audioPolicySummaryText");
+  const detailEl = $("audioPolicyDetail");
+  const toggleLbl = $("audioPolicyToggleLabel");
+  const toggleBtn = $("btnToggleAudioPolicy");
+  const modeNames = {
+    auto: "智能保留原声",
+    product_sfx: "融入产品音效",
+    preserve_source: "强制保留原声",
+    ai_generated: "AI 重做拟音",
+  };
+  const modeTxt = modeNames[state.audioMode] || "智能保留原声";
+  const dedupeTxt =
+    state.audioMode === "ai_generated"
+      ? "轻 BGM"
+      : $("chkAudioDedupe")?.checked !== false
+        ? "防判重微调已开启"
+        : "原声直出";
+  const prod = getSelectedLibraryProduct();
+  const sfxExtra = state.tempProductSfxFile
+    ? " · 已挂临时音效"
+    : prod?.has_sfx
+      ? " · 已绑专属音效"
+      : "";
+  if (sumEl) {
+    sumEl.textContent = `${modeTxt} · ${dedupeTxt}${sfxExtra}`;
+  }
+  const expanded = Boolean(state.createAudioExpanded);
+  detailEl?.classList.toggle("hidden", !expanded);
+  if (toggleLbl) toggleLbl.textContent = expanded ? "收起" : "展开修改";
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
 }
 
 export function isLikelyVideoFile(file) {
@@ -295,6 +355,7 @@ export function setVideoFile(file) {
   setVideoPreviewNotice("");
   $("videoPlaceholder").classList.add("hidden");
   $("videoSelected").classList.remove("hidden");
+  $("videoDropzone")?.classList.add("has-video");
 
   const preview = $("videoLocalPreview");
   preview.onloadedmetadata = () => {
@@ -358,6 +419,7 @@ export function clearVideoFile() {
   setVideoLimitError("");
   $("videoSelected").classList.add("hidden");
   $("videoPlaceholder").classList.remove("hidden");
+  $("videoDropzone")?.classList.remove("has-video");
 }
 
 export function setTempProduct(file) {
@@ -384,13 +446,22 @@ export function clearTempProduct() {
 
 export function buildAutoJobTitle() {
   let prodName = "";
-  if (state.tempProductFile) {
+  if (state.productAction === "keep_ref_product") {
+    prodName = "";
+  } else if (state.tempProductFile) {
     prodName = (state.tempProductFile.name || "").replace(/\.[^.]+$/, "").trim();
   } else if (state.selectedProductId) {
     const prod = state.products.find((p) => p.product_id === state.selectedProductId);
     prodName = (prod?.name || "").trim();
   }
-  const modeLabel = state.mode === "remix" ? "去重二创" : "纯换品";
+  const modeLabel =
+    state.productAction === "keep_ref_product"
+      ? state.mode === "remix"
+        ? "原品二创"
+        : "保原品"
+      : state.mode === "remix"
+        ? "去重二创"
+        : "纯换品";
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
@@ -429,9 +500,59 @@ export function uploadJobWithProgress(formData, onProgress) {
   });
 }
 
+export function setProductAction(action) {
+  const valid = ["swap_product", "keep_ref_product", "transforming_swap"].includes(action)
+    ? action
+    : "swap_product";
+  state.productAction = valid;
+  document.querySelectorAll("#productActionBar .prod-action-pill[data-prod-action]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.prodAction === valid);
+  });
+  const isKeep = valid === "keep_ref_product";
+  $("keepRefProductBox")?.classList.toggle("hidden", !isKeep);
+  $("transformingProductHint")?.classList.toggle("hidden", valid !== "transforming_swap");
+  $("createProductPickerWrap")?.classList.toggle("hidden", isKeep);
+  $("inpCreateProdSearch")?.classList.toggle("hidden", isKeep || state.products.length <= 4);
+  syncNoteRiskWarning();
+}
+
+export function syncNoteRiskWarning() {
+  const box = $("noteRiskWarning");
+  if (!box) return;
+  const note = ($("inpNote")?.value || "").trim();
+  if (!note) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const warnings = [];
+  if (/(拍摄角度|换机位|改机位|调整机位|切换视角|换视角|改视角|镜头拉近|镜头拉远|改为俯拍|改成俯拍|改为仰拍|改成仰拍|落地窗前)/.test(note)) {
+    warnings.push("视频复刻严格沿用原片镜头机位，强行写「改拍摄角度 / 落地窗前」易导致画面畸变或重影，建议只描述新背景环境。");
+  }
+  if (/(藏獒|藏婪|伯恩山|阿拉斯加|苏俄牧羊犬|大丹犬|高加索犬|圣伯纳|马犬)/.test(note)) {
+    warnings.push("替换宠物建议选择与原片体型相近的品种，跨体型换大型犬容易拉偏产品比例。");
+  }
+  const looksLikeKeepRef =
+    state.productAction === "swap_product" &&
+    /(不换产品|不更换产品|不替换产品|沿用参考|沿用原片|保持原产品|保留原片.*产品|产品.*保持不变|玩具.*不变|换一个?鞋子.*其他.*不变)/.test(note) &&
+    !/(产品换成|换成.*颜色|飞碟球.*换)/.test(note);
+  if (looksLikeKeepRef) {
+    warnings.push(
+      '检测到备注要求保留原片产品，建议切换为「沿用原片产品」防串色：<button type="button" id="btnQuickSwitchKeepRef" class="link-btn">一键切换</button>'
+    );
+  }
+  if (!warnings.length) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.innerHTML = warnings.map((w) => `<div class="note-risk-item">${w}</div>`).join("");
+  box.classList.remove("hidden");
+}
+
 export function setCreateMode(mode) {
   state.mode = mode === "remix" ? "remix" : "swap";
-  document.querySelectorAll(".mode-card").forEach((b) => {
+  document.querySelectorAll("#viewCreate .mode-card[data-mode]").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === state.mode);
   });
 }
@@ -439,22 +560,41 @@ export function setCreateMode(mode) {
 export function setAudioMode(audioMode) {
   const valid = ["auto", "preserve_source", "product_sfx", "ai_generated"].includes(audioMode) ? audioMode : "auto";
   state.audioMode = valid;
+  if (valid === "product_sfx") {
+    state.createAudioExpanded = true;
+  }
   document.querySelectorAll(".audio-mode-card").forEach((b) => {
     b.classList.toggle("active", b.dataset.audioMode === valid);
   });
   $("audioDedupeRow")?.classList.toggle("hidden", valid === "ai_generated");
   syncCreateProductSfxBar();
+  syncAudioPolicySummary();
+}
+
+export function switchGuideTab(tabName) {
+  const cur = ["remake", "dubbing", "imagestudio"].includes(tabName) ? tabName : "remake";
+  document.querySelectorAll("#guideModalTabs .guide-tab-btn").forEach((btn) => {
+    const isAct = btn.dataset.guideTab === cur;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+  });
+  $("guidePaneRemake")?.classList.toggle("hidden", cur !== "remake");
+  $("guidePaneDubbing")?.classList.toggle("hidden", cur !== "dubbing");
+  $("guidePaneImageStudio")?.classList.toggle("hidden", cur !== "imagestudio");
 }
 
 export function bindCreateEvents() {
-  $("btnOpenGuideTop")?.addEventListener("click", openGuideModal);
-  $("btnOpenGuideStep3")?.addEventListener("click", openGuideModal);
-  $("createGuideBanner")?.addEventListener("click", openGuideModal);
-  $("createGuideBanner")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      openGuideModal();
-    }
+  $("btnOpenGuideTop")?.addEventListener("click", () => {
+    switchGuideTab("remake");
+    openGuideModal();
+  });
+  $("btnOpenGuideStep3")?.addEventListener("click", () => {
+    switchGuideTab("remake");
+    openGuideModal();
+  });
+  $("guideModalTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".guide-tab-btn[data-guide-tab]");
+    if (btn) switchGuideTab(btn.dataset.guideTab || "remake");
   });
   $("btnCloseGuideModal")?.addEventListener("click", closeGuideModal);
   $("btnConfirmGuideModal")?.addEventListener("click", closeGuideModal);
@@ -547,12 +687,45 @@ export function bindCreateEvents() {
     if (f) setTempProduct(f);
   });
 
-  // 复刻方式选择
-  document.querySelectorAll(".mode-card").forEach((btn) => {
+  // 复刻方式选择（仅作用域在 #viewCreate，避免与产品生图模式卡冲突）
+  document.querySelectorAll("#viewCreate .mode-card[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       setCreateMode(btn.dataset.mode || "swap");
     });
   });
+
+  // 产品处理方式 3 段开关 & 快捷尺寸胶囊 & 备注物理红线实时提醒
+  $("productActionBar")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".prod-action-pill[data-prod-action]");
+    if (btn) setProductAction(btn.dataset.prodAction || "swap_product");
+  });
+  $("createProductPickerWrap")?.addEventListener("click", (e) => {
+    const chip = e.target.closest(".size-preset-chip[data-size-target]");
+    if (!chip) return;
+    const targetEl = $(chip.dataset.sizeTarget || "");
+    if (targetEl) {
+      targetEl.value = chip.dataset.sizeVal || "";
+      targetEl.focus();
+    }
+  });
+  $("inpNote")?.addEventListener("input", () => syncNoteRiskWarning());
+  $("noteRiskWarning")?.addEventListener("click", (e) => {
+    if (e.target.closest("#btnQuickSwitchKeepRef")) {
+      setProductAction("keep_ref_product");
+      showToast("已切换为「沿用原片产品」模式（全片走原生 v2v 防串色）");
+    }
+  });
+
+  // 产品网格展开 / 收起 & 音频高级设置折叠切换
+  $("btnToggleMoreCreateProds")?.addEventListener("click", () => {
+    state.createProdExpanded = !state.createProdExpanded;
+    renderCreateProducts();
+  });
+  $("btnToggleAudioPolicy")?.addEventListener("click", () => {
+    state.createAudioExpanded = !state.createAudioExpanded;
+    syncAudioPolicySummary();
+  });
+  $("chkAudioDedupe")?.addEventListener("change", () => syncAudioPolicySummary());
 
   // 音频处理方式选择 & 临时产品专属音效上传
   document.querySelectorAll(".audio-mode-card").forEach((btn) => {
@@ -602,12 +775,13 @@ export function bindCreateEvents() {
       rejectOversizedVideo(state.videoDurationSec);
       return;
     }
-    if (!state.tempProductFile && !state.selectedProductId) {
-      showToast("请选择一个产品，或临时上传产品图");
+    const isKeepRefProduct = state.productAction === "keep_ref_product";
+    if (!isKeepRefProduct && !state.tempProductFile && !state.selectedProductId) {
+      showToast("请选择一个产品，或临时上传产品图（不换产品请点「沿用原片产品」）");
       return;
     }
-    const tempSizeSpec = state.tempProductFile ? ($("inpTempProdSize")?.value.trim() || "") : "";
-    if (state.tempProductFile && !tempSizeSpec) {
+    const tempSizeSpec = !isKeepRefProduct && state.tempProductFile ? ($("inpTempProdSize")?.value.trim() || "") : "";
+    if (!isKeepRefProduct && state.tempProductFile && !tempSizeSpec) {
       showToast("请填写临时产品的真实尺寸说明（如：直径约 15cm，成年人单手可握），防止成片产品忽大忽小");
       $("inpTempProdSize")?.focus();
       return;
@@ -618,7 +792,7 @@ export function bindCreateEvents() {
     const progLabel = $("uploadProgressLabel");
     const progPct = $("uploadProgressPct");
     const progFill = $("uploadProgressFill");
-    const saveTempToLib = Boolean(state.tempProductFile && $("chkSaveTempProd")?.checked);
+    const saveTempToLib = Boolean(!isKeepRefProduct && state.tempProductFile && $("chkSaveTempProd")?.checked);
 
     btn.dataset.uploading = "1";
     btn.disabled = true;
@@ -631,29 +805,33 @@ export function bindCreateEvents() {
     try {
       const fd = new FormData();
       fd.append("reference_video", state.videoFile);
+      fd.append("product_action", state.productAction);
       const selectedLibProd = getSelectedLibraryProduct();
-      const quickLibSize = !state.tempProductFile && selectedLibProd && !selectedLibProd.size_spec
-        ? ($("inpQuickSelectedProdSize")?.value.trim() || "")
-        : "";
-      if (state.tempProductFile) {
-        fd.append("product_image", state.tempProductFile);
-        if (tempSizeSpec) {
-          fd.append("product_size_spec", tempSizeSpec);
-        }
-        if (saveTempToLib) {
-          fd.append("save_to_library", "true");
-        }
-      } else {
-        fd.append("product_id", state.selectedProductId);
-        if (quickLibSize) {
-          fd.append("product_size_spec", quickLibSize);
-          fetchJson(`/api/remake/products/${encodeURIComponent(state.selectedProductId)}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ size_spec: quickLibSize }),
-          })
-            .then(() => loadProducts())
-            .catch(() => {});
+      const quickLibSize =
+        !isKeepRefProduct && !state.tempProductFile && selectedLibProd && !selectedLibProd.size_spec
+          ? ($("inpQuickSelectedProdSize")?.value.trim() || "")
+          : "";
+      if (!isKeepRefProduct) {
+        if (state.tempProductFile) {
+          fd.append("product_image", state.tempProductFile);
+          if (tempSizeSpec) {
+            fd.append("product_size_spec", tempSizeSpec);
+          }
+          if (saveTempToLib) {
+            fd.append("save_to_library", "true");
+          }
+        } else {
+          fd.append("product_id", state.selectedProductId);
+          if (quickLibSize) {
+            fd.append("product_size_spec", quickLibSize);
+            fetchJson(`/api/remake/products/${encodeURIComponent(state.selectedProductId)}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ size_spec: quickLibSize }),
+            })
+              .then(() => loadProducts())
+              .catch(() => {});
+          }
         }
       }
       fd.append("mode", state.mode);
@@ -687,6 +865,7 @@ export function bindCreateEvents() {
       clearTempProduct();
       clearTempProductSfx();
       $("inpNote").value = "";
+      syncNoteRiskWarning();
       if ($("chkAutoDubbing")) $("chkAutoDubbing").checked = false;
       $("autoDubbingOptions")?.classList.add("hidden");
       if (saveTempToLib) {

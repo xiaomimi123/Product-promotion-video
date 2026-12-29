@@ -1,6 +1,6 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
-import { loadDubbingJobs, openDubbingForRemakeJob, renderDubLinkedPendingBar, renderDubRemakeJobOptions } from "./dubbing.js?v=1.25.1";
-import { openFeedbackForJob, renderFeedbackJobOptions } from "./feedback.js?v=1.25.1";
+import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.27.1";
+import { loadDubbingJobs, openDubbingForRemakeJob, renderDubLinkedPendingBar, renderDubRemakeJobOptions } from "./dubbing.js?v=1.27.1";
+import { openFeedbackForJob, renderFeedbackJobOptions } from "./feedback.js?v=1.27.1";
 
 /**
  * 板块 2：任务队列实时进度与倒计时、成片库多维筛选分页、任务详情弹窗。
@@ -130,7 +130,7 @@ export function renderStageStepper(job, st) {
           let icon = String(idx + 1);
           if (st.stageIdx > idx) {
             cls = "done";
-            icon = "✓";
+            icon = `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
           } else if (st.stageIdx === idx) {
             cls = st.cls === "waiting" ? "waiting" : "active";
           }
@@ -331,7 +331,7 @@ export function renderDoneBodyHtml(j, vm) {
         <div class="done-meta">${escapeHtml(j.submitter)} · ${formatTime(j.created_at)}</div>
       </div>
       <div class="done-card-actions">
-        <button type="button" class="text-action btn-dub-job" data-jid="${escapeHtml(j.job_id)}" data-dub-id="${escapeHtml(j.linked_dub_id || "")}" style="color:#1d4ed8;font-weight:600;" title="${hasLinkedDub ? "已自动送入视频配音工作台，点击直接修改英文脚本并合成" : "为该成片配欧美真人英文口播或多人对话（保留原产品声）"}">${hasLinkedDub ? "🎙️配音台" : "配音"}</button>
+        <button type="button" class="text-action btn-dub-job" data-jid="${escapeHtml(j.job_id)}" data-dub-id="${escapeHtml(j.linked_dub_id || "")}" style="color:#1d4ed8;font-weight:600;" title="${hasLinkedDub ? "已自动送入视频配音工作台，点击直接修改英文脚本并合成" : "为该成片配欧美真人英文口播或多人对话（保留原产品声）"}">${hasLinkedDub ? "去配音台" : "配音"}</button>
         <button type="button" class="text-action btn-feedback-job" data-jid="${escapeHtml(j.job_id)}" title="反馈该成片的生成问题，交由成片质检员排查">反馈</button>
         <button type="button" class="text-action btn-view-detail" data-jid="${escapeHtml(j.job_id)}" title="查看提交的参考视频、产品图与备注">素材</button>
         <button type="button" class="text-action danger btn-del-job" data-jid="${escapeHtml(j.job_id)}">删除</button>
@@ -610,7 +610,7 @@ export function buildActiveRowParts(j, bucket = "running") {
       <div class="row-title-line">
         <div class="row-title">${escapeHtml(j.title)}</div>
         <span class="mode-badge">${modeText}</span>
-        ${j.auto_dubbing ? `<span class="dub-linked-badge" title="成片合成完成后将自动导入视频配音工作台">🎙️ 出片送配音台</span>` : ""}
+        ${j.auto_dubbing ? `<span class="dub-linked-badge" title="成片合成完成后将自动导入视频配音工作台">出片送配音台</span>` : ""}
         ${queueMetaText ? `<span class="eta-badge ${etaBadgeCls}">${escapeHtml(queueMetaText)}</span>` : ""}
       </div>
       <div class="row-sub">${escapeHtml(j.submitter)} · 提交于 ${formatTime(j.created_at)}${j.note ? ` · 备注：${escapeHtml(j.note)}` : ""}</div>

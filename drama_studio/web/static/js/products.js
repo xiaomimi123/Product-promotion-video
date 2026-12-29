@@ -1,10 +1,49 @@
-import { $, escapeHtml, fetchJson, showToast, state } from "./state.js?v=1.25.1";
-import { getSelectedLibraryProduct, renderCreateProducts } from "./create.js?v=1.25.1";
-import { renderImageStudioProductOptions } from "./image_studio.js?v=1.25.1";
+import { $, buildPageNumbers, escapeHtml, fetchJson, showToast, state } from "./state.js?v=1.27.1";
+import { getSelectedLibraryProduct, renderCreateProducts } from "./create.js?v=1.27.1";
+import { renderImageStudioProductOptions } from "./image_studio.js?v=1.27.1";
 
 /**
- * 板块 3：公司共享产品库、单品尺寸规范与专属音效绑定。
+ * 板块 3：公司共享产品库、单品尺寸规范、标准分页与专属音效绑定。
  */
+
+export function renderLibraryPagination(totalItems, totalPages, startIdx, endIdx) {
+  const wrap = $("libraryPagination");
+  const rangeEl = $("libraryRangeInfo");
+  if (rangeEl) {
+    rangeEl.textContent =
+      totalItems > 0
+        ? `第 ${startIdx + 1}~${endIdx} 款 · 共 ${totalItems} 款`
+        : "共 0 款";
+  }
+  if (!wrap) return;
+  if (totalItems === 0 || totalPages <= 1) {
+    wrap.classList.add("hidden");
+    wrap.innerHTML = "";
+    return;
+  }
+  const nums = buildPageNumbers(state.libProdPage, totalPages);
+  const btnsHtml = nums
+    .map((item) =>
+      item === "..."
+        ? `<span class="page-ellipsis">…</span>`
+        : `<button type="button" class="page-btn ${item === state.libProdPage ? "active" : ""}" data-lib-page="${item}">${item}</button>`
+    )
+    .join("");
+  wrap.classList.remove("hidden");
+  wrap.innerHTML = `
+    <div class="page-info">共 <strong>${totalItems}</strong> 款产品 · 第 <strong>${state.libProdPage}</strong> / ${totalPages} 页</div>
+    <div class="page-controls">
+      <button type="button" class="page-btn" data-lib-page="${state.libProdPage - 1}" ${state.libProdPage <= 1 ? "disabled" : ""}>上一页</button>
+      ${btnsHtml}
+      <button type="button" class="page-btn" data-lib-page="${state.libProdPage + 1}" ${state.libProdPage >= totalPages ? "disabled" : ""}>下一页</button>
+      <span class="page-jump">
+        <span>跳至</span>
+        <input id="inpLibProdPageJump" class="page-jump-input" type="number" min="1" max="${totalPages}" value="${state.libProdPage}" aria-label="产品库跳转页码" />
+        <button type="button" id="btnLibProdPageJump" class="page-btn">跳转</button>
+      </span>
+    </div>
+  `;
+}
 
 export function renderProductLibrary() {
   $("navProdCount").textContent = String(state.products.length);
@@ -18,10 +57,15 @@ export function renderProductLibrary() {
     grid.innerHTML = "";
     empty.textContent = "产品库还是空的，点击右上角「+ 添加产品」上传第一张公司产品图。";
     empty.classList.remove("hidden");
+    renderLibraryPagination(0, 1, 0, 0);
     return;
   }
 
   toolbar?.classList.remove("hidden");
+  const pageSizeSel = $("selLibraryPageSize");
+  if (pageSizeSel && String(pageSizeSel.value) !== String(state.libProdPageSize)) {
+    pageSizeSel.value = String(state.libProdPageSize);
+  }
   const missingSizeCount = state.products.filter((p) => !(p.size_spec || "").trim()).length;
   const categories = Array.from(new Set(state.products.map((p) => (p.category || "").trim()).filter(Boolean)));
   if (state.libProdCat && state.libProdCat !== "__missing_size__" && !categories.includes(state.libProdCat)) {
@@ -35,7 +79,7 @@ export function renderProductLibrary() {
       `<button type="button" class="cat-chip-btn ${state.libProdCat === "" ? "active" : ""}" data-cat="">全部 (${state.products.length})</button>`,
       ...(missingSizeCount > 0
         ? [
-            `<button type="button" class="cat-chip-btn warn ${state.libProdCat === "__missing_size__" ? "active" : ""}" data-cat="__missing_size__">⚠️ 待补尺寸 (${missingSizeCount})</button>`,
+            `<button type="button" class="cat-chip-btn warn ${state.libProdCat === "__missing_size__" ? "active" : ""}" data-cat="__missing_size__">待补尺寸 (${missingSizeCount})</button>`,
           ]
         : []),
       ...categories.map(
@@ -58,11 +102,22 @@ export function renderProductLibrary() {
     grid.innerHTML = "";
     empty.textContent = "没有匹配筛选条件的产品。";
     empty.classList.remove("hidden");
+    renderLibraryPagination(0, 1, 0, 0);
     return;
   }
   empty.classList.add("hidden");
 
-  grid.innerHTML = visibleProducts
+  const totalItems = visibleProducts.length;
+  const pageSize = Math.max(8, Number(state.libProdPageSize || 16));
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  if (state.libProdPage > totalPages) state.libProdPage = totalPages;
+  if (state.libProdPage < 1) state.libProdPage = 1;
+  const startIdx = (state.libProdPage - 1) * pageSize;
+  const endIdx = Math.min(totalItems, startIdx + pageSize);
+  const pageProducts = visibleProducts.slice(startIdx, endIdx);
+  renderLibraryPagination(totalItems, totalPages, startIdx, endIdx);
+
+  grid.innerHTML = pageProducts
     .map(
       (p) => `
       <article class="lib-card">
@@ -73,16 +128,16 @@ export function renderProductLibrary() {
           <div class="lib-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
           ${
             p.size_spec
-              ? `<div class="lib-size-line" title="${escapeHtml(p.size_spec)}">📐 ${escapeHtml(p.size_spec)}</div>`
+              ? `<div class="lib-size-line" title="${escapeHtml(p.size_spec)}">尺寸：${escapeHtml(p.size_spec)}</div>`
               : `<div class="lib-quick-size-row">
-                  <input type="text" class="lib-quick-size-inp" data-pid="${escapeHtml(p.product_id)}" maxlength="80" placeholder="⚠️ 补尺寸(回车即存)：如 直径5.5cm" />
+                  <input type="text" class="lib-quick-size-inp" data-pid="${escapeHtml(p.product_id)}" maxlength="80" placeholder="补真实尺寸（回车即存）：如 直径5.5cm" />
                   <button type="button" class="btn-quick-save-size" data-pid="${escapeHtml(p.product_id)}">保存</button>
                 </div>`
           }
           <div class="lib-footer">
             <span>
               ${p.category ? `<span class="cat-tag">${escapeHtml(p.category)}</span>` : ""}
-              ${p.has_sfx ? `<span class="sfx-pill-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">🔊 ${p.sfx_duration_sec ? `${p.sfx_duration_sec}s` : "音效"}</span>` : ""}
+              ${p.has_sfx ? `<span class="sfx-pill-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">音效 ${p.sfx_duration_sec ? `${p.sfx_duration_sec}s` : ""}</span>` : ""}
             </span>
             <div class="lib-actions">
               <button type="button" class="text-action btn-edit-prod" data-pid="${escapeHtml(p.product_id)}">编辑/音效</button>
@@ -272,13 +327,50 @@ export async function loadProducts() {
 export function bindProductsEvents() {
   $("inpSearchProducts")?.addEventListener("input", (e) => {
     state.libProdQuery = e.target.value;
+    state.libProdPage = 1;
     renderProductLibrary();
   });
   $("libraryCatChips")?.addEventListener("click", (e) => {
     const chip = e.target.closest(".cat-chip-btn");
     if (!chip) return;
     state.libProdCat = chip.dataset.cat || "";
+    state.libProdPage = 1;
     renderProductLibrary();
+  });
+  $("selLibraryPageSize")?.addEventListener("change", (e) => {
+    const val = Number(e.target.value || "16");
+    if ([16, 32, 48].includes(val)) {
+      state.libProdPageSize = val;
+      state.libProdPage = 1;
+      try {
+        localStorage.setItem("remake_lib_prod_page_size", String(val));
+      } catch {
+        // ignore
+      }
+      renderProductLibrary();
+    }
+  });
+  const jumpLibProdPage = (nextPage) => {
+    const n = Number(nextPage);
+    if (!Number.isFinite(n) || n < 1) return;
+    state.libProdPage = Math.floor(n);
+    renderProductLibrary();
+    $("viewProducts")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  $("libraryPagination")?.addEventListener("click", (e) => {
+    if (e.target.closest("#btnLibProdPageJump")) {
+      jumpLibProdPage($("inpLibProdPageJump")?.value);
+      return;
+    }
+    const pageBtn = e.target.closest(".page-btn[data-lib-page]");
+    if (!pageBtn || pageBtn.disabled) return;
+    jumpLibProdPage(pageBtn.dataset.libPage);
+  });
+  $("libraryPagination")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target?.id === "inpLibProdPageJump") {
+      e.preventDefault();
+      jumpLibProdPage(e.target.value);
+    }
   });
 
   // 产品库弹窗与新建页快捷补尺寸

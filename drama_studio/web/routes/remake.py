@@ -268,6 +268,7 @@ async def api_remake_create_job(
     mode: str = Form("swap"),
     note: str = Form(""),
     product_size_spec: str = Form(""),
+    product_action: str = Form("swap_product"),
     audio_mode: str = Form("auto"),
     audio_dedupe: bool = Form(True),
     save_to_library: bool = Form(False),
@@ -292,28 +293,37 @@ async def api_remake_create_job(
     try:
         tmp_video = await _save_upload_to_temp(reference_video)
         await asyncio.to_thread(_validate_reference_video_duration, tmp_video)
+        clean_product_action = (
+            product_action
+            if product_action in ("swap_product", "keep_ref_product", "transforming_swap")
+            else "swap_product"
+        )
         prod_path: Path | None = None
         bound_sfx_path: Path | None = None
         bound_size_spec = ""
-        if product_image is not None and product_image.filename:
-            tmp_prod = await _save_upload_to_temp(product_image)
-            prod_path = tmp_prod
+        if clean_product_action != "keep_ref_product":
+            if product_image is not None and product_image.filename:
+                tmp_prod = await _save_upload_to_temp(product_image)
+                prod_path = tmp_prod
+            elif product_id.strip():
+                pid = product_id.strip()
+                prod_path = resolve_product_image(pid)
+                if prod_path is None:
+                    raise HTTPException(status_code=400, detail="选中的产品库图片不存在。")
+                bound_sfx_path = resolve_product_sfx(pid)
+                try:
+                    bound_size_spec = str(get_product(pid).get("size_spec") or "").strip()
+                except FileNotFoundError:
+                    bound_size_spec = ""
+            elif product_preset.strip():
+                prod_path = resolve_product_preset(product_preset.strip())
+                if prod_path is None:
+                    raise HTTPException(status_code=400, detail="选中的常用产品图不存在。")
+            else:
+                raise HTTPException(status_code=400, detail="请从产品库选择产品，或上传一张产品图。")
         elif product_id.strip():
-            pid = product_id.strip()
-            prod_path = resolve_product_image(pid)
-            if prod_path is None:
-                raise HTTPException(status_code=400, detail="选中的产品库图片不存在。")
-            bound_sfx_path = resolve_product_sfx(pid)
-            try:
-                bound_size_spec = str(get_product(pid).get("size_spec") or "").strip()
-            except FileNotFoundError:
-                bound_size_spec = ""
-        elif product_preset.strip():
-            prod_path = resolve_product_preset(product_preset.strip())
-            if prod_path is None:
-                raise HTTPException(status_code=400, detail="选中的常用产品图不存在。")
-        else:
-            raise HTTPException(status_code=400, detail="请从产品库选择产品，或上传一张产品图。")
+            # 沿用原片产品模式仍允许沿用已绑定的产品专属音效（如用户选了 product_sfx）
+            bound_sfx_path = resolve_product_sfx(product_id.strip())
 
         if product_sfx is not None and product_sfx.filename:
             tmp_sfx = await _save_upload_to_temp(product_sfx)
@@ -338,6 +348,7 @@ async def api_remake_create_job(
                 audio_dedupe=bool(audio_dedupe),
                 product_sfx_src=effective_sfx_src,
                 product_size_spec=effective_size_spec,
+                product_action=clean_product_action,  # type: ignore[arg-type]
                 auto_dubbing=bool(auto_dubbing),
                 auto_dub_bg_mode=auto_dub_bg_mode,
                 auto_dub_style=auto_dub_style,

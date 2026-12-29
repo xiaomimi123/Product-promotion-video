@@ -71,6 +71,7 @@ from drama_studio.remake_store import (
     get_remake_job,
     get_remake_meta,
     has_job_in_status,
+    job_keeps_reference_product,
     list_finished_jobs_with_open_terminals,
     list_remake_jobs,
     load_remake_plan,
@@ -277,12 +278,13 @@ def _write_analysis_brief(
     audio_summary: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """生成给本机 AI Agent 直接接单使用的 analysis_brief.md 与 plan_draft.json。"""
-    prod_rel = job["product_image_rel"]
+    prod_rel = str(job.get("product_image_rel") or "").strip()
     prod_clean_candidates = list((root / "assets").glob("product_clean.*"))
     default_prod_ref = (
         f"assets/{prod_clean_candidates[0].name}" if prod_clean_candidates else prod_rel
     )
     mode_label = "去重二创版 (remix)" if job["mode"] == "remix" else "纯换品版 (swap)"
+    product_action = str(job.get("product_action") or "swap_product").strip()
     audio_mode = str(job.get("audio_mode") or "auto")
     audio_dedupe = bool(job.get("audio_dedupe", True))
     product_sfx_rel = str(job.get("product_sfx_rel") or "").strip()
@@ -295,13 +297,13 @@ def _write_analysis_brief(
     }
     audio_mode_label = audio_mode_labels.get(audio_mode, audio_mode)
     audio_summary_text = (audio_summary or {}).get("summary") or ("存在音轨" if ref_audio_rel else "原视频无音轨")
-    keep_ref_product = note_keeps_reference_product(str(job.get("note") or ""))
+    keep_ref_product = job_keeps_reference_product(job)
 
     lines = [
         f"# 局域网复刻任务拉片简报：{job['title']} (`{job['job_id']}`)",
         "",
         f"- **提单人**：{job['submitter']}",
-        f"- **复刻模式**：{mode_label}",
+        f"- **复刻模式**：{mode_label} | **产品方式**：`{product_action}`",
         f"- **音频策略**：{audio_mode_label}",
         f"- **原声防判重微调**：{'开启（保原声同时做无感知声学去重）' if audio_dedupe else '关闭（完全原始波形）'}",
         f"- **绑定产品专属音效干声**：`{root / product_sfx_rel}`（已就绪，可用于 `audio_source: \"product_sfx\"` 零中文穿帮融入）" if has_product_sfx else "- **绑定产品专属音效干声**：无",
@@ -310,14 +312,20 @@ def _write_analysis_brief(
     ]
     if keep_ref_product:
         lines.append(
-            "- **原片产品保留模式**：已开启（备注明确要求沿用原片产品/不换产品 → 各镜默认设 `reference_images: []` 走 H3 原生 `v2v` 完整保留原片全阶段形态与变形过程，严禁强塞单张静态产品图锁死姿态）"
+            "- **原片产品保留模式**：已开启（默认 `reference_images: []` 走原生 `v2v` 保留原片产品与多色形态，同款多色同框防串色）"
         )
     lines.extend(
         [
-            f"- **参考视频（仅底片元数据，严禁 read_file 读取整条 mp4）**：`{root / job['reference_video_rel']}` ({meta['width']}x{meta['height']} @ {meta['fps']:.1f}fps, {meta['duration_sec']:.2f}s)",
-            f"- **参考原声音频（必听）**：`{root / ref_audio_rel}`（{audio_summary_text}）" if ref_audio_rel else f"- **参考原声音频**：无音轨（{audio_summary_text}）",
-            f"- **上传产品图**：`{root / prod_rel}`",
-            f"- **默认产品纯净图位置**：`{root / default_prod_ref}`（若原图带文字/杂乱背景，请先去字抠底覆盖到此路径）",
+            f"- **参考视频（仅底片元数据，严禁读取整条 mp4）**：`{root / job['reference_video_rel']}` ({meta['width']}x{meta['height']} @ {meta['fps']:.1f}fps, {meta['duration_sec']:.2f}s)",
+            f"- **参考原声音频**：`{root / ref_audio_rel}`（{audio_summary_text}）" if ref_audio_rel else f"- **参考原声音频**：无音轨（{audio_summary_text}）",
+            *(
+                [
+                    f"- **上传产品图**：`{root / prod_rel}`",
+                    f"- **默认产品纯净图位置**：`{root / default_prod_ref}`",
+                ]
+                if prod_rel
+                else ["- **上传产品图**：无（沿用原片产品模式）"]
+            ),
             f"- **全片总览拼图**：`{root / contact_sheet_rel}`",
             "",
             "## 已切分并对齐 H3 帧网格的镜头列表",
@@ -336,33 +344,10 @@ def _write_analysis_brief(
     lines.extend(
         [
             "",
-            "## 本机 AI 接单步骤（极速低耗版：严禁翻查源码或读整条 mp4）",
+            "## 接单关键摘要（完整规则见 `agent_prompt.md`，此处仅作速查避免重复）",
             "",
-            f"1. 并行读取 `{root / contact_sheet_rel}` 与产品图 `{root / prod_rel}`（仅对拼图看不清的特写镜最多补看 1~2 张 `frames/S*_mid.jpg`）"
-            + (
-                f"，并按需读取原片音频 `{root / ref_audio_rel}` 1 次以判断产品专属音效与中文口播；"
-                if (ref_audio_rel and audio_mode in ("auto", "product_sfx"))
-                else (
-                    f"（当前音频模式 `{audio_mode}` 已固定策略，无需读取 `{root / ref_audio_rel}`）；"
-                    if ref_audio_rel
-                    else "；"
-                )
-            ),
-            f"2. 若产品图干净则直接复用 `{default_prod_ref}`；仅带文字水印或杂乱背景时清洗去字并保存到 `{root / 'assets' / 'product_clean.png'}`；",
-            f"3. 参考 `{root / 'plan_draft.json'}` 编写最终 `{root / 'plan.json'}`：",
-            "   - 每镜补全 6 段英文 `Ref2VA` 提示词；若为 `remix` 模式可填写 `character_t2i` 让副机自动先出浅灰底宠物/主角定妆照，并在出现主角/宠物的镜头 `reference_images` 中加入 `assets/character_clean.png`；",
-            "   - **空镜/产品出画镜**：若原片某镜产品已出画或未出现，必须将该镜 `reference_images` 移除产品图（纯空镜可设 `[]` 自动走 H3 原生 `v2v`），且提示词严禁引用 `<Picture 1>` / `<Subject 1>` 或产品名称；",
-            "   - **沿用原片产品、同款多色同框防串色与多形态变形玩具防坍缩铁律**：① 若备注明确要求「沿用参考/原片产品、不换产品」或「仅换鞋子/衣服/字幕，其他保持不变」（又或原片已自带同款产品仅需局部换装/换景），无替换角色镜必须设 `reference_images: []` 走原生 `v2v`（有替换角色镜仅挂 `[\"assets/character_clean.png\"]`），严禁挂靠单张静态产品图锁死原片连续变形或错染同框其他颜色玩具；② 即便需换新产品，若属于变形/折叠双形态玩具且单张 `product_clean` 仅展示完全展开态（如站立机器人、展开六瓣飞碟），对原片处于闭合球壳/收拢初始态的过渡镜，或同框存在红/绿/粉多个同款异色产品且目标色处于折叠球态而另一颜色处于展开飞碟态的镜头，必须移除展开态产品图（设 `[]` 走 `v2v` 或仅挂角色图），防止 H3 按展开形状把参考图颜色错染到另一颜色展开飞碟上造成产品自己换色，闭合镜提示词也严禁提前堆砌尚未露出的机器人头部与四肢词；③ 严格保留 `plan_draft.json` 中 `<1.15s` 快切短镜对齐的 `total_frames: 22`，严禁擅自拉大到 `39` 帧造成画面停滞重复；",
-            "   - **小件防放大与模具保真平衡**：所有含产品的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须逐字复用完整的「尺寸锚点 + 模具凹槽/花瓣/纹理/灯环特征」（严禁跨镜删减）；中远景 `detailed_description` 保持远距自然模具质感，严禁写 `clearly visible` 强迫放大画微细节，也严禁写 `purely/strictly as a ... silhouette`、`sphere silhouette` 或 `plain smooth featureless` 等纯轮廓剪影词抹除产品模具结构；",
-            "   - **音频保留策略（防产品专属声音丢失）**：",
-            "     - 若提单选了 `product_sfx`（且存在 `assets/product_sfx.wav`）：保持 `plan.audio_source = \"product_sfx\"`、`plan.product_sfx_path = \"assets/product_sfx.wav\"`、`plan.audio_dedupe` 按提单设置、`subtitle.bgm_volume = 0.0`、`subtitle.native_audio_volume = 1.0`；非产品发声的纯过渡/对话镜头可在单镜设 `audio_source = \"generated\"`；",
-            "     - 若提单选了 `preserve_source`：保持 `plan.audio_source = \"source\"`、`plan.audio_dedupe` 按提单设置、`subtitle.bgm_volume = 0.0`、`subtitle.native_audio_volume = 1.0`；",
-            "     - 若提单选了 `auto`：听完原片音频后逐镜判定——① 若已绑定 `assets/product_sfx.wav` 且原片产品声音里混有中文人声/中式 BGM，**优先用 `audio_source = \"product_sfx\"`**（既保纯正产品发声又 0 中文穿帮）；② 若原片只有纯净产品音效无冲突中文口播，设 `audio_source = \"source\"` 并设 `subtitle.bgm_volume = 0.0`；③ 含需替换中文口播的镜头设 `audio_source = \"generated\"` 并在提示词中写英文替换解说/拟音；",
-            "     - 若提单选了 `ai_generated`：保持 `plan.audio_source = \"generated\"`、`subtitle.bgm_volume = 0.16`、`subtitle.native_audio_volume = 1.2`；",
-            f"4. 执行提交命令触发副机队列与自动出片：",
-            f"   ```bash",
-            f"   uv run drama-studio remake-submit-plan {job['job_id']}",
-            f"   ```",
+            f"- 保留 `plan_draft.json` 的 `shot_id`/`source_video`/`total_frames`；核心护栏：小件防放大与模具保真平衡（禁 `sphere silhouette`）、空镜去产品图、同款多色同框防串色、优先填顶层 `product_anchor`。",
+            f"- 完成后运行：`uv run --no-sync drama-studio remake-submit-plan {job['job_id']}`",
         ]
     )
 
@@ -383,7 +368,7 @@ def _write_analysis_brief(
 
     draft_shots: list[RemakeShotPlan] = []
     for row in shot_rows:
-        if keep_ref_product:
+        if keep_ref_product or not default_prod_ref:
             refs: list[str] = []
         else:
             refs = [default_prod_ref]

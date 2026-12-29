@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Cpolygon points='12,9 24,16 12,23' fill='%23ffffff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/remake.css?v=1.25.1" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.27.1" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -67,7 +67,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.25.1</span>
+        <span id="authVersionLabel">版本 v1.27.1</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -225,7 +225,7 @@
             <line x1="12" y1="16" x2="12" y2="12"></line>
             <line x1="12" y1="8" x2="12.01" y2="8"></line>
           </svg>
-          <span id="frontendVersionText">版本 v1.25.1</span>
+          <span id="frontendVersionText">版本 v1.27.1</span>
           <span id="versionUpdateTag" class="version-pill">更新日志</span>
         </button>
       </div>
@@ -236,7 +236,7 @@
       <!-- 实时版本更新推送横幅（服务端每次发布新版本后，所有已打开的员工页面顶部即时收到通知并可一键刷新） -->
       <div id="liveUpdatePushBar" class="live-update-push-bar hidden" role="status">
         <div class="live-update-push-left">
-          <span class="live-update-push-badge">🚀 新版本已推送</span>
+          <span class="live-update-push-badge">新版本已推送</span>
           <span id="liveUpdatePushText" class="live-update-push-text">工作台已发布新版本，刷新页面即可启用新功能</span>
         </div>
         <div class="live-update-push-actions">
@@ -244,19 +244,19 @@
           <button type="button" id="btnPushBarReload" class="btn-primary btn-xs">立即刷新启用</button>
         </div>
       </div>
-      <!-- 板块 1：新建复刻 -->
-      <section id="viewCreate" class="view-pane view-narrow">
-        <div class="view-header view-header-row">
+      <!-- 板块 1：新建复刻（方案 A：左右双栏一屏免滚工作台布局） -->
+      <section id="viewCreate" class="view-pane view-wide">
+        <div class="view-header view-header-row create-header-compact">
           <div>
             <h1>新建复刻任务</h1>
-            <p>上传参考视频并选择产品，提交后本机自动分析、副机生成并上架成片。</p>
+            <p>左侧上传参考视频并选产品，右侧选复刻方式与备注，提交后双机自动渲染并上架成片。</p>
           </div>
-          <button type="button" id="btnOpenGuideTop" class="btn-guide-pill" title="查看模式选择、备注写法与避坑说明">
+          <button type="button" id="btnOpenGuideTop" class="btn-guide-pill" title="查看复刻选型、配音联动、1688生图与备注模板">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
               <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
             </svg>
-            <span>填写前必看说明</span>
+            <span>使用说明书 &amp; 备注模板</span>
           </button>
         </div>
 
@@ -270,226 +270,271 @@
           </p>
         </div>
 
-        <div id="createGuideBanner" class="guide-banner" role="button" tabindex="0">
-          <div class="guide-banner-main">
-            <span class="guide-badge">填写前需看</span>
-            <span>不熟悉「纯换品 / 去重二创」怎么选，或不确定备注能写什么、不能写什么？先花 30 秒看说明书，避免出片穿模或返工。</span>
-          </div>
-          <span class="guide-banner-link">查看说明书 &amp; 套用模板 →</span>
-        </div>
-
-        <form id="submitForm" class="card create-card">
-          <!-- Step 1 -->
-          <div class="step-section">
-            <div class="step-label">
-              <span class="step-num">1</span>
-              <span>上传参考视频</span>
-            </div>
-            <input id="inpVideo" type="file" accept=".mp4,.mov,.m4v,.webm,.mkv,.avi,video/*" hidden />
-            <div id="videoDropzone" class="video-drop">
-              <div id="videoPlaceholder" class="drop-empty">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                  <polyline points="17 8 12 3 7 8"></polyline>
-                  <line x1="12" y1="3" x2="12" y2="15"></line>
-                </svg>
-                <div class="drop-title">拖拽或点击上传 MP4 / MOV 视频</div>
-                <div class="drop-sub">支持竖屏爆款视频（时长不超过 30 秒），提交前可直接预览确认</div>
-              </div>
-              <div id="videoSelected" class="video-preview hidden">
-                <video id="videoLocalPreview" muted playsinline controls preload="auto"></video>
-                <div id="videoPreviewNotice" class="video-preview-notice hidden"></div>
-                <button type="button" id="btnClearVideo" class="icon-close" title="重新选择">×</button>
-                <div id="videoFileName" class="video-caption"></div>
-              </div>
-            </div>
-            <div id="videoDurationError" class="video-limit-error hidden" role="alert"></div>
-          </div>
-
-          <!-- Step 2 -->
-          <div class="step-section">
-            <div class="step-label-row">
-              <div class="step-label">
-                <span class="step-num">2</span>
-                <span>选择产品</span>
-              </div>
-              <div class="step-tools">
-                <input id="inpCreateProdSearch" class="mini-search-input hidden" type="search" placeholder="筛选产品..." />
-                <button type="button" id="btnGoProducts" class="link-btn">管理产品库 →</button>
-              </div>
-            </div>
-            <input id="inpTempProduct" type="file" accept="image/*" hidden />
-            <div id="createProductGrid" class="create-prod-grid"></div>
-            <div id="createProductSizeBar" class="product-size-bar hidden">
-              <span id="createProductSizeText"></span>
-              <div id="quickSelectedProdSizeRow" class="quick-prod-size-inline hidden">
-                <input
-                  id="inpQuickSelectedProdSize"
-                  class="text-input quick-size-input"
-                  type="text"
-                  maxlength="80"
-                  placeholder="直接补真实尺寸（填一次同步存回产品库）：如 直径约5.5cm"
-                />
-                <button type="button" id="btnSaveQuickSelectedProdSize" class="btn-secondary btn-xs">保存尺寸</button>
-              </div>
-              <button type="button" id="btnEditSelectedProdSize" class="link-btn hidden">完整编辑 →</button>
-            </div>
-            <div id="tempProductSpecBox" class="temp-prod-spec-box hidden">
-              <div class="temp-prod-spec-hint">
-                <strong>单品纯图提醒：</strong>请上传<strong>单个单色产品</strong>清晰图，勿传 4 色合集图或细节拼接图（易导致视频里产品忽大忽小）。
-              </div>
-              <input
-                id="inpTempProdSize"
-                class="text-input"
-                type="text"
-                maxlength="80"
-                placeholder="产品真实尺寸（必填）：如 直径约 15cm（拍扁约 22cm），成年人单手可握"
-              />
-              <label id="saveTempProdRow" class="inline-check">
-                <input id="chkSaveTempProd" type="checkbox" checked />
-                <span>将这张临时单品图及尺寸顺便保存到公司产品库（方便下次直接点选）</span>
-              </label>
-            </div>
-          </div>
-
-          <!-- Step 3 -->
-          <div class="step-section">
-            <div class="step-label-row">
-              <div class="step-label">
-                <span class="step-num">3</span>
-                <span>复刻方式与备注</span>
-              </div>
-              <button type="button" id="btnOpenGuideStep3" class="link-btn guide-inline-link">📖 选型与备注说明（填写前需看）</button>
-            </div>
-
-            <div class="mode-cards" role="radiogroup" aria-label="复刻方式">
-              <button type="button" class="mode-card active" data-mode="swap">
-                <span class="mode-radio"></span>
-                <div>
-                  <div class="mode-title">纯换品</div>
-                  <div class="mode-desc">只换产品，保留原视频场景与人物/宠物</div>
+        <form id="submitForm" class="card create-card create-card-twocol">
+          <div class="create-twocol-grid">
+            <!-- 左栏：步骤 1 参考视频 + 步骤 2 紧凑选品 -->
+            <div class="create-col create-col-left">
+              <!-- Step 1 -->
+              <div class="step-section">
+                <div class="step-label">
+                  <span class="step-num">1</span>
+                  <span>上传参考视频</span>
                 </div>
-              </button>
-              <button type="button" class="mode-card" data-mode="remix">
-                <span class="mode-radio"></span>
-                <div>
-                  <div class="mode-title">去重二创</div>
-                  <div class="mode-desc">换产品 + 换宠物/背景，提高原创度</div>
-                </div>
-              </button>
-            </div>
-
-            <div class="audio-policy-block">
-              <div class="sub-field-label">音频处理方式（发声玩具 / 专属音效产品重点关注）</div>
-              <div class="audio-mode-cards" role="radiogroup" aria-label="音频处理方式">
-                <button type="button" class="audio-mode-card active" data-audio-mode="auto">
-                  <span class="mode-radio"></span>
-                  <div>
-                    <div class="mode-title">智能保留原声 <span class="soft-rec-tag">推荐</span></div>
-                    <div class="mode-desc">AI 听原片决策：保原声或融入专属干声，换冲突口播</div>
+                <input id="inpVideo" type="file" accept=".mp4,.mov,.m4v,.webm,.mkv,.avi,video/*" hidden />
+                <div id="videoDropzone" class="video-drop video-drop-compact">
+                  <div id="videoPlaceholder" class="drop-empty">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
+                    <div class="drop-title">拖拽或点击上传 MP4 / MOV 视频</div>
+                    <div class="drop-sub">支持 30 秒内竖屏爆款视频，上传后直接预览确认</div>
                   </div>
-                </button>
-                <button type="button" class="audio-mode-card" data-audio-mode="product_sfx">
-                  <span class="mode-radio"></span>
-                  <div>
-                    <div class="mode-title">融入产品音效</div>
-                    <div class="mode-desc">剔除中文人声，按节拍自动融入产品专属干声</div>
-                  </div>
-                </button>
-                <button type="button" class="audio-mode-card" data-audio-mode="preserve_source">
-                  <span class="mode-radio"></span>
-                  <div>
-                    <div class="mode-title">强制保留原声</div>
-                    <div class="mode-desc">全片逐镜锁死原片声音（无中文干扰原片必选）</div>
-                  </div>
-                </button>
-                <button type="button" class="audio-mode-card" data-audio-mode="ai_generated">
-                  <span class="mode-radio"></span>
-                  <div>
-                    <div class="mode-title">AI 重做拟音</div>
-                    <div class="mode-desc">全片 AI 重生成拟音 + 轻 BGM（无特殊声音）</div>
-                  </div>
-                </button>
-              </div>
-              <div id="createProductSfxBar" class="product-sfx-bar hidden">
-                <div class="product-sfx-bar-top">
-                  <span id="createProductSfxLabel" class="product-sfx-title">🔊 已关联产品专属音效</span>
-                  <div class="product-sfx-bar-actions">
-                    <input id="inpTempProductSfx" type="file" accept=".wav,.mp3,.m4a,.aac,.ogg,.mp4,.mov,audio/*,video/*" hidden />
-                    <button type="button" id="btnPickTempSfx" class="link-btn">临时替换音效</button>
-                    <button type="button" id="btnClearTempSfx" class="link-btn danger hidden">恢复默认</button>
+                  <div id="videoSelected" class="video-preview hidden">
+                    <video id="videoLocalPreview" muted playsinline controls preload="auto"></video>
+                    <div id="videoPreviewNotice" class="video-preview-notice hidden"></div>
+                    <button type="button" id="btnClearVideo" class="icon-close" title="重新选择">×</button>
+                    <div id="videoFileName" class="video-caption"></div>
                   </div>
                 </div>
-                <audio id="createProductSfxPreview" controls preload="none" class="sfx-audio-player hidden"></audio>
+                <div id="videoDurationError" class="video-limit-error hidden" role="alert"></div>
               </div>
-              <label id="audioDedupeRow" class="inline-check audio-dedupe-check">
-                <input id="chkAudioDedupe" type="checkbox" checked />
-                <span>开启原声防判重微调（极轻微音高与均衡微调，人耳无感知、保住产品原声同时降低音频查重风险）</span>
-              </label>
-            </div>
 
-            <!-- 视频配音工坊联动开关（成片完成后自动载入配音工作台供改词与合成） -->
-            <div id="autoDubbingBlock" class="dub-link-block">
-              <label class="dub-link-toggle">
-                <input id="chkAutoDubbing" type="checkbox" />
-                <div class="dub-link-toggle-main">
-                  <div class="dub-link-toggle-title">
-                    <span>🎙️ 出片后自动送入「视频配音」工作台</span>
-                    <span class="soft-rec-tag">欧美英文口播联动</span>
+              <!-- Step 2 -->
+              <div class="step-section">
+                <div class="step-label-row">
+                  <div class="step-label">
+                    <span class="step-num">2</span>
+                    <span>产品处理方式</span>
                   </div>
-                  <div class="dub-link-toggle-desc">复刻成片合成完自动将无字幕纯净版导入配音工作台、测好产品发声点并生成英文脚本初稿，方便试听微调台词后一键合成</div>
-                </div>
-              </label>
-              <div id="autoDubbingOptions" class="dub-link-options hidden">
-                <div class="img-two-col">
-                  <div class="modal-field">
-                    <label for="selAutoDubStyle">英文脚本初稿风格</label>
-                    <select id="selAutoDubStyle" class="text-input">
-                      <option value="solo_hook" selected>欧美单人强钩子带货口播</option>
-                      <option value="duo_dialogue">欧美双人情景对话种草</option>
-                      <option value="problem_solution">痛点吐槽 + 神转折安利</option>
-                    </select>
-                  </div>
-                  <div class="modal-field">
-                    <label for="selAutoDubBgMode">原视频产品声音保护</label>
-                    <select id="selAutoDubBgMode" class="text-input">
-                      <option value="keep_all" selected>保留全部原声 + 说话时柔和闪避（推荐）</option>
-                      <option value="strip_vocals">UVR5 剥离旧人声、仅留产品独立声音</option>
-                    </select>
+                  <div class="step-tools">
+                    <input id="inpCreateProdSearch" class="mini-search-input hidden" type="search" placeholder="搜索产品..." />
+                    <button type="button" id="btnGoProducts" class="link-btn">管理产品库 →</button>
                   </div>
                 </div>
-                <label class="inline-check">
-                  <input id="chkAutoDubScript" type="checkbox" checked />
-                  <span>✨ 出片后顺便让 AI 自动写好英文脚本初稿填进配音工作台（推荐，点进工作台直接试听改词）</span>
-                </label>
+                <div id="productActionBar" class="prod-action-bar" role="radiogroup" aria-label="产品处理方式">
+                  <button type="button" class="prod-action-pill active" data-prod-action="swap_product">替换为所选产品</button>
+                  <button type="button" class="prod-action-pill" data-prod-action="keep_ref_product">沿用原片产品</button>
+                  <button type="button" class="prod-action-pill" data-prod-action="transforming_swap">变形/多形态换品</button>
+                </div>
+                <div id="keepRefProductBox" class="keep-ref-product-box hidden">
+                  <div class="keep-ref-product-title">无需选择产品图 · 全片自动走原生 v2v 保原品</div>
+                  <div class="keep-ref-product-desc">完整保留原视频里的产品外观、多色同框与变形过程，仅按右侧要求更换背景、宠物、鞋衣配饰或英文口播，避免单张产品图引发串色或变形坍缩。</div>
+                </div>
+                <div id="transformingProductHint" class="transforming-prod-hint hidden">
+                  变形/双形态模式：AI 将逐镜识别闭合球壳与展开阶段分步挂图，自动提升复杂单推理精度，避免开头坍缩和同框异色串色。
+                </div>
+                <div id="createProductPickerWrap">
+                  <input id="inpTempProduct" type="file" accept="image/*" hidden />
+                  <div id="createProductGrid" class="create-prod-grid create-prod-grid-compact"></div>
+                  <button type="button" id="btnToggleMoreCreateProds" class="create-prod-expand-btn hidden">展开全部产品</button>
+                  <div id="createProductSizeBar" class="product-size-bar hidden">
+                    <span id="createProductSizeText"></span>
+                    <div id="quickSelectedProdSizeRow" class="quick-prod-size-inline hidden">
+                      <input
+                        id="inpQuickSelectedProdSize"
+                        class="text-input quick-size-input"
+                        type="text"
+                        maxlength="80"
+                        placeholder="补真实尺寸（同步存回产品库）：如 直径约5.5cm"
+                      />
+                      <button type="button" id="btnSaveQuickSelectedProdSize" class="btn-secondary btn-xs">保存尺寸</button>
+                      <div class="size-preset-row">
+                        <button type="button" class="size-preset-chip" data-size-target="inpQuickSelectedProdSize" data-size-val="直径约5.5cm，比乒乓球略大，单掌轻松握住">5.5cm 小球</button>
+                        <button type="button" class="size-preset-chip" data-size-target="inpQuickSelectedProdSize" data-size-val="直径约15cm，拍扁展开约22cm，成年人单手可握">15cm 飞碟球</button>
+                        <button type="button" class="size-preset-chip" data-size-target="inpQuickSelectedProdSize" data-size-val="长约12cm、宽约12cm，成年人单手掌心大小">12cm 掌心件</button>
+                        <button type="button" class="size-preset-chip" data-size-target="inpQuickSelectedProdSize" data-size-val="高度约25cm，需要成年人双手托握">25cm 中大件</button>
+                      </div>
+                    </div>
+                    <button type="button" id="btnEditSelectedProdSize" class="link-btn hidden">完整编辑 →</button>
+                  </div>
+                  <div id="tempProductSpecBox" class="temp-prod-spec-box hidden">
+                    <div class="temp-prod-spec-hint">
+                      <strong>单品纯图规范：</strong>请上传<strong>单个单色产品</strong>清晰图，勿传 4 色合集图或细节拼接图（避免视频里产品忽大忽小）。
+                    </div>
+                    <input
+                      id="inpTempProdSize"
+                      class="text-input"
+                      type="text"
+                      maxlength="80"
+                      placeholder="产品真实尺寸（必填）：如 直径约 15cm（拍扁约 22cm），成年人单手可握"
+                    />
+                    <div class="size-preset-row">
+                      <button type="button" class="size-preset-chip" data-size-target="inpTempProdSize" data-size-val="直径约5.5cm，比乒乓球略大，单掌轻松握住">5.5cm 小球</button>
+                      <button type="button" class="size-preset-chip" data-size-target="inpTempProdSize" data-size-val="直径约15cm，拍扁展开约22cm，成年人单手可握">15cm 飞碟球</button>
+                      <button type="button" class="size-preset-chip" data-size-target="inpTempProdSize" data-size-val="长约12cm、宽约12cm，成年人单手掌心大小">12cm 掌心件</button>
+                      <button type="button" class="size-preset-chip" data-size-target="inpTempProdSize" data-size-val="高度约25cm，需要成年人双手托握">25cm 中大件</button>
+                    </div>
+                    <label id="saveTempProdRow" class="inline-check">
+                      <input id="chkSaveTempProd" type="checkbox" checked />
+                      <span>顺便将该单品图及尺寸保存到公司产品库</span>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <input
-              id="inpNote"
-              class="text-input"
-              type="text"
-              placeholder="需求备注（选填）：例如换柯基、浅灰沙发、顶部加英文钩子文案..."
-              maxlength="220"
-            />
-            <div class="note-micro-hint">
-              <span>可留空自动生成 · 备注只写<strong>替换主角 / 新背景 / 产品特征 / 顶部字幕</strong>，<strong>切勿</strong>要求改原片动作、跨体型换人或画中加字。</span>
-            </div>
-          </div>
+            <!-- 右栏：步骤 3 复刻方式与备注 + 配音联动 + 折叠音频设置 + 提交栏 -->
+            <div class="create-col create-col-right">
+              <div class="step-section">
+                <div class="step-label-row">
+                  <div class="step-label">
+                    <span class="step-num">3</span>
+                    <span>复刻方式与备注</span>
+                  </div>
+                  <button type="button" id="btnOpenGuideStep3" class="link-btn guide-inline-link">选型说明与备注模板 →</button>
+                </div>
 
-          <div id="uploadProgressWrap" class="upload-progress-wrap hidden">
-            <div class="upload-progress-head">
-              <span id="uploadProgressLabel">正在上传参考视频...</span>
-              <span id="uploadProgressPct">0%</span>
-            </div>
-            <div class="progress-track">
-              <div id="uploadProgressFill" class="progress-fill running" style="width:0%"></div>
-            </div>
-          </div>
+                <div class="mode-cards" role="radiogroup" aria-label="复刻方式">
+                  <button type="button" class="mode-card active" data-mode="swap">
+                    <span class="mode-radio"></span>
+                    <div>
+                      <div class="mode-title">纯换品</div>
+                      <div class="mode-desc">只换产品，保留原视频场景与人物/宠物</div>
+                    </div>
+                  </button>
+                  <button type="button" class="mode-card" data-mode="remix">
+                    <span class="mode-radio"></span>
+                    <div>
+                      <div class="mode-title">去重二创</div>
+                      <div class="mode-desc">换产品 + 换宠物/背景，提高原创度</div>
+                    </div>
+                  </button>
+                </div>
 
-          <div class="create-footer">
-            <span id="submitterHint" class="muted-small"></span>
-            <button id="btnSubmit" type="submit" class="btn-primary btn-lg">提交制作</button>
+                <div class="create-note-block">
+                  <input
+                    id="inpNote"
+                    class="text-input"
+                    type="text"
+                    placeholder="需求备注（选填）：例如换柯基、浅灰沙发、顶部加英文钩子文案..."
+                    maxlength="220"
+                  />
+                  <div class="note-micro-hint">
+                    <span>可留空自动生成 · 仅写<strong>替换主角 / 新背景 / 产品特征 / 顶部字幕</strong>，勿改原片动作或跨体型换人。</span>
+                  </div>
+                  <div id="noteRiskWarning" class="note-risk-warning hidden" role="status"></div>
+                </div>
+
+                <!-- 视频配音工坊联动开关（勾选才展开细节） -->
+                <div id="autoDubbingBlock" class="dub-link-block">
+                  <label class="dub-link-toggle">
+                    <input id="chkAutoDubbing" type="checkbox" />
+                    <div class="dub-link-toggle-main">
+                      <div class="dub-link-toggle-title">
+                        <span>出片后自动送入「视频配音」工作台</span>
+                        <span class="soft-rec-tag">英文口播联动</span>
+                      </div>
+                      <div class="dub-link-toggle-desc">成片合成完自动载入纯净版、测好产品发声点并写好英文脚本初稿，方便试听微调后一键合成</div>
+                    </div>
+                  </label>
+                  <div id="autoDubbingOptions" class="dub-link-options hidden">
+                    <div class="img-two-col">
+                      <div class="modal-field">
+                        <label for="selAutoDubStyle">英文脚本初稿风格</label>
+                        <select id="selAutoDubStyle" class="text-input">
+                          <option value="solo_hook" selected>欧美单人强钩子带货口播</option>
+                          <option value="duo_dialogue">欧美双人情景对话种草</option>
+                          <option value="problem_solution">痛点吐槽 + 神转折安利</option>
+                        </select>
+                      </div>
+                      <div class="modal-field">
+                        <label for="selAutoDubBgMode">原视频产品声音保护</label>
+                        <select id="selAutoDubBgMode" class="text-input">
+                          <option value="keep_all" selected>保留全部原声 + 说话时柔和闪避（推荐）</option>
+                          <option value="strip_vocals">UVR5 剥离旧人声、仅留产品独立声音</option>
+                        </select>
+                      </div>
+                    </div>
+                    <label class="inline-check">
+                      <input id="chkAutoDubScript" type="checkbox" checked />
+                      <span>出片后顺便让 AI 自动写好英文脚本初稿填进配音工作台（推荐）</span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- 音频高级策略：默认折叠为单行摘要，避免 4 张卡片占半屏 -->
+                <div class="audio-collapse-box">
+                  <button type="button" id="btnToggleAudioPolicy" class="audio-collapse-head" aria-expanded="false">
+                    <div class="audio-collapse-head-left">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                      </svg>
+                      <span class="muted-small">音频策略：</span>
+                      <strong id="audioPolicySummaryText">智能保留原声 · 防判重微调已开启</strong>
+                    </div>
+                    <span id="audioPolicyToggleLabel" class="audio-collapse-action">展开修改</span>
+                  </button>
+
+                  <div id="audioPolicyDetail" class="audio-policy-detail hidden">
+                    <div class="audio-mode-cards" role="radiogroup" aria-label="音频处理方式">
+                      <button type="button" class="audio-mode-card active" data-audio-mode="auto">
+                        <span class="mode-radio"></span>
+                        <div>
+                          <div class="mode-title">智能保留原声 <span class="soft-rec-tag">推荐</span></div>
+                          <div class="mode-desc">AI 听原片决策：保原声或融入专属干声，换冲突口播</div>
+                        </div>
+                      </button>
+                      <button type="button" class="audio-mode-card" data-audio-mode="product_sfx">
+                        <span class="mode-radio"></span>
+                        <div>
+                          <div class="mode-title">融入产品音效</div>
+                          <div class="mode-desc">剔除中文人声，按节拍自动融入产品专属干声</div>
+                        </div>
+                      </button>
+                      <button type="button" class="audio-mode-card" data-audio-mode="preserve_source">
+                        <span class="mode-radio"></span>
+                        <div>
+                          <div class="mode-title">强制保留原声</div>
+                          <div class="mode-desc">全片逐镜锁死原片声音（无中文干扰原片必选）</div>
+                        </div>
+                      </button>
+                      <button type="button" class="audio-mode-card" data-audio-mode="ai_generated">
+                        <span class="mode-radio"></span>
+                        <div>
+                          <div class="mode-title">AI 重做拟音</div>
+                          <div class="mode-desc">全片 AI 重生成拟音 + 轻 BGM（无特殊声音）</div>
+                        </div>
+                      </button>
+                    </div>
+                    <div id="createProductSfxBar" class="product-sfx-bar hidden">
+                      <div class="product-sfx-bar-top">
+                        <span id="createProductSfxLabel" class="product-sfx-title">已关联产品专属音效</span>
+                        <div class="product-sfx-bar-actions">
+                          <input id="inpTempProductSfx" type="file" accept=".wav,.mp3,.m4a,.aac,.ogg,.mp4,.mov,audio/*,video/*" hidden />
+                          <button type="button" id="btnPickTempSfx" class="link-btn">临时替换音效</button>
+                          <button type="button" id="btnClearTempSfx" class="link-btn danger hidden">恢复默认</button>
+                        </div>
+                      </div>
+                      <audio id="createProductSfxPreview" controls preload="none" class="sfx-audio-player hidden"></audio>
+                    </div>
+                    <label id="audioDedupeRow" class="inline-check audio-dedupe-check">
+                      <input id="chkAudioDedupe" type="checkbox" checked />
+                      <span>开启原声防判重微调（极轻微音高与均衡微调，人耳无感知、降低音频查重风险）</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="create-col-right-bottom">
+                <div id="uploadProgressWrap" class="upload-progress-wrap hidden">
+                  <div class="upload-progress-head">
+                    <span id="uploadProgressLabel">正在上传参考视频...</span>
+                    <span id="uploadProgressPct">0%</span>
+                  </div>
+                  <div class="progress-track">
+                    <div id="uploadProgressFill" class="progress-fill running" style="width:0%"></div>
+                  </div>
+                </div>
+
+                <div class="create-footer">
+                  <span id="submitterHint" class="muted-small"></span>
+                  <button id="btnSubmit" type="submit" class="btn-primary btn-lg">提交制作</button>
+                </div>
+              </div>
+            </div>
           </div>
         </form>
       </section>
@@ -627,14 +672,14 @@
               <button type="button" class="mode-card active" data-img-mode="suite">
                 <span class="mode-radio"></span>
                 <div>
-                  <div class="mode-title">📸 全新生成电商套图</div>
+                  <div class="mode-title">全新生成电商套图</div>
                   <div class="mode-desc">上传 1 张单品实拍图，全新拍摄主图、3D四视图、卖点、尺寸、场景与 SKU</div>
                 </div>
               </button>
               <button type="button" class="mode-card" data-img-mode="zh_to_en">
                 <span class="mode-radio"></span>
                 <div>
-                  <div class="mode-title">🌐 1688 / 中文图直转英文版 <span class="soft-rec-tag">跨境上新利器</span></div>
+                  <div class="mode-title">1688 / 中文图直转英文版 <span class="soft-rec-tag">跨境上新</span></div>
                   <div class="mode-desc">批量拖入阿里巴巴/国内中文主图与详情图，1:1 保原图产品与版式原地译为英文图</div>
                 </div>
               </button>
@@ -644,73 +689,51 @@
               <div class="img-form-left">
                 <!-- 模式 A（常规套图）：单张产品图来源 -->
                 <div id="imgSuiteSourceField" class="modal-field">
-                  <label for="selImgStudioProduct">1. 选择产品来源（直接复用公司产品库，或上传单张产品图）</label>
+                  <label for="selImgStudioProduct">1. 选择产品（从产品库点选自动带入名称尺寸，或上传 1 张单品图）</label>
                   <div class="img-source-row">
                     <select id="selImgStudioProduct" class="text-input">
-                      <option value="">-- 从产品库选择商品（自动带入图与尺寸）--</option>
+                      <option value="">点击从产品库选择商品（自动带入图与尺寸）</option>
                     </select>
-                    <button type="button" id="btnPickImgStudioFile" class="btn-secondary">或上传产品图</button>
+                    <button type="button" id="btnPickImgStudioFile" class="btn-secondary">上传单品图</button>
                     <input id="inpImgStudioFile" type="file" accept="image/*" class="hidden" />
                   </div>
                 </div>
 
-                <!-- 模式 B（1688 中文图直转英文版）：批量多张中文图上传区 -->
-                <div id="imgZhToEnBox" class="img-zh-box hidden">
-                  <div class="img-cat-label-row">
-                    <label>1. 上传阿里巴巴 / 国内中文主图或详情图（支持多选 / 拖拽 1 ~ 10 张）</label>
-                    <div class="img-cat-presets">
-                      <span id="imgZhCountHint" class="muted-small">已选 0 张</span>
-                      <button type="button" id="btnClearImgZhFiles" class="link-btn danger hidden">清空已选</button>
-                    </div>
-                  </div>
-                  <input id="inpImgZhFiles" type="file" accept="image/*" multiple class="hidden" />
-                  <div id="imgZhDropzone" class="img-zh-dropzone" role="button" tabindex="0">
-                    <div class="img-zh-drop-title">📥 点击多选或直接拖入 1 ~ 10 张中文主图 / 详情图</div>
-                    <div class="img-zh-drop-sub">自动识别每张图宽高比（正方形主图 / 竖版详情图混传不变形；超长拼接详情长条图自动按留白无损分段）</div>
-                    <button type="button" id="btnPickImgZhFiles" class="btn-secondary btn-sm">选择中文图片</button>
-                  </div>
-                  <div id="imgZhThumbsGrid" class="img-zh-thumbs-grid hidden"></div>
-
-                  <div class="img-two-col" style="margin-top:10px;">
-                    <div class="modal-field">
-                      <label for="selImgUnitSystem">尺寸与重量单位制式</label>
-                      <select id="selImgUnitSystem" class="text-input">
-                        <option value="dual" selected>公制 + 英制双标（欧美推荐，如 5.5 cm / 2.2 in）</option>
-                        <option value="metric">保持原图数值仅译英文单位（如 厘米 → cm、克 → g）</option>
-                      </select>
-                    </div>
-                    <div class="modal-field" style="justify-content:center;">
-                      <label class="inline-check" style="margin-top:20px;">
-                        <input id="chkImgCleanWatermarks" type="checkbox" checked />
-                        <span>自动抹除 1688 / 阿里水印与“包邮/厂家直销/爆款”等国内促销牛皮癣</span>
-                      </label>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="img-two-col">
+                <!-- 模式 A 专属：产品名称与尺寸（仅常规套图在主路径展示；1688 中转英模式下自动收进高级微调） -->
+                <div id="imgMainNameSizeRow" class="img-two-col">
                   <div class="modal-field">
-                    <label id="lblImgStudioName" for="inpImgStudioName">2. 产品名称 *</label>
+                    <label id="lblImgStudioName" for="inpImgStudioName">产品名称 *</label>
                     <input id="inpImgStudioName" class="text-input" type="text" maxlength="60" placeholder="例如：智能宠物弹力球（蓝色）" />
                   </div>
                   <div class="modal-field">
-                    <label for="inpImgStudioSize">3. 产品真实尺寸（选填，辅助尺寸标注核对）</label>
-                    <input id="inpImgStudioSize" class="text-input" type="text" maxlength="100" placeholder="例如：直径 5.5cm，重 65g，约乒乓球大小" />
+                    <label for="inpImgStudioSize">产品真实尺寸（选填，辅助尺寸图精准标注）</label>
+                    <input id="inpImgStudioSize" class="text-input" type="text" maxlength="100" placeholder="例如：直径 5.5cm，单手可握" />
                   </div>
                 </div>
 
+                <!-- 模式 A 专属：3 大直白生图套餐单选 + 按需展开自定义模块 -->
                 <div id="imgSuiteCatField" class="modal-field">
                   <div class="img-cat-label-row">
-                    <label>4. 选择要生成的电商套图模块（可多选，3D 四视图按需勾选）</label>
-                    <div class="img-cat-presets">
-                      <button type="button" id="btnImgPresetOnlyMv" class="link-btn">仅生 3D 四视图</button>
-                      <span class="muted-small">·</span>
-                      <button type="button" id="btnImgPresetStd" class="link-btn">常规 5 项</button>
-                    </div>
+                    <label>2. 选择生图套餐</label>
+                    <button type="button" id="btnToggleImgCustomCats" class="link-btn">自定义勾选细项</button>
                   </div>
-                  <div id="imgStudioCatChips" class="feedback-tag-chips">
+                  <div id="imgPresetCards" class="img-preset-cards" role="radiogroup" aria-label="生图套餐快捷选择">
+                    <button type="button" class="img-preset-btn active" data-img-preset="std5">
+                      <div class="img-preset-title">标准全套电商图（5项）</div>
+                      <div class="img-preset-desc">主图 + 卖点 + 尺寸 + 场景 + SKU</div>
+                    </button>
+                    <button type="button" class="img-preset-btn" data-img-preset="only_main">
+                      <div class="img-preset-title">仅生纯净白底主图</div>
+                      <div class="img-preset-desc">去杂字洗成干净单品图存产品库</div>
+                    </button>
+                    <button type="button" class="img-preset-btn" data-img-preset="only_mv">
+                      <div class="img-preset-title">3D 多角度四视图</div>
+                      <div class="img-preset-desc">正/左/背/右白底图，支持切 4 单图</div>
+                    </button>
+                  </div>
+                  <div id="imgStudioCatChips" class="feedback-tag-chips hidden" style="margin-top:8px;">
                     <button type="button" class="fb-tag-btn active" data-img-cat="main">电商主图</button>
-                    <button type="button" class="fb-tag-btn" data-img-cat="multiview" title="选配：按需生成纯白底正视/左视/背视/右视 2×2 四视图主图">3D多角度四视图（选配）</button>
+                    <button type="button" class="fb-tag-btn" data-img-cat="multiview">3D多角度四视图</button>
                     <button type="button" class="fb-tag-btn active" data-img-cat="intro">产品介绍 / 卖点图</button>
                     <button type="button" class="fb-tag-btn active" data-img-cat="dimensions">产品尺寸详情图</button>
                     <button type="button" class="fb-tag-btn active" data-img-cat="scenarios">适用场景实拍（2张）</button>
@@ -718,82 +741,130 @@
                   </div>
                 </div>
 
-                <!-- 仅在勾选「3D多角度四视图」时按需展开，常规产品默认收起不干扰 -->
+                <!-- 仅在勾选「3D多角度四视图」时按需展开 -->
                 <div id="imgStudioMultiviewBox" class="img-multiview-box hidden">
                   <div class="img-multiview-head">
-                    <strong>🧊 3D 多角度四视图专属配置</strong>
-                    <span class="muted-small">出图后还支持一键无损切分为 4 张独立单视角白底图</span>
+                    <strong>3D 多角度四视图配置</strong>
+                    <span class="muted-small">出图后可一键切分为 4 张独立单视角白底图</span>
                   </div>
                   <div class="img-two-col">
                     <div class="modal-field">
                       <label for="selImgStudioMvStyle">四视图排布样式</label>
                       <select id="selImgStudioMvStyle" class="text-input">
-                        <option value="ortho_4" selected>标准正交四视图（正视 0° / 左侧视 90° / 背视 180° / 右侧视 270°）</option>
-                        <option value="iso_4">含立体斜视四视图（正视 0° / 45°立体斜视 / 侧视 90° / 背视 180°）</option>
+                        <option value="ortho_4" selected>标准正交四视图（正 / 左 / 背 / 右）</option>
+                        <option value="iso_4">含立体斜视四视图（正 / 45°斜视 / 侧 / 背）</option>
                       </select>
                     </div>
                     <div class="modal-field">
-                      <label for="inpImgStudioBackNotes">侧面 / 背面结构补充说明（选填，防背面瞎猜）</label>
+                      <label for="inpImgStudioBackNotes">侧面 / 背面补充说明（选填，防背面瞎猜）</label>
                       <input
                         id="inpImgStudioBackNotes"
                         class="text-input"
                         type="text"
                         maxlength="240"
-                        placeholder="如：背面为纯金圆盘无图案，或背面底部有Type-C口"
+                        placeholder="如：背面为纯色无图案，底部有充电口"
                       />
                     </div>
                   </div>
                   <div class="img-extra-ref-row">
                     <div class="img-extra-ref-left">
-                      <button type="button" id="btnPickImgStudioExtra" class="btn-secondary btn-xs">+ 补传侧面/背面实拍图（选填，最多2张）</button>
+                      <button type="button" id="btnPickImgStudioExtra" class="btn-secondary btn-xs">+ 补传侧/背面照（选填，最多2张）</button>
                       <input id="inpImgStudioExtraFiles" type="file" accept="image/*" multiple class="hidden" />
-                      <span class="muted-small">手头若有手机拍的背面/侧面草图可补传，背面细节 100% 真实还原</span>
                     </div>
                     <div id="imgStudioExtraThumbs" class="img-extra-thumbs"></div>
                   </div>
                 </div>
 
-                <div class="modal-field">
-                  <label id="lblImgStudioPoints" for="inpImgStudioPoints">5. 核心卖点与产品特点（用于产品介绍与场景图，逗号或换行分隔）</label>
-                  <textarea id="inpImgStudioPoints" class="text-area" rows="2" maxlength="500" placeholder="例如：自动滚动防卡死、食品级防咬硅胶外壳、Type-C 快充续航4小时、炫彩LED吸引猫咪"></textarea>
+                <!-- 模式 A 专属：核心卖点 -->
+                <div id="imgSuitePointsField" class="modal-field">
+                  <label id="lblImgStudioPoints" for="inpImgStudioPoints">3. 核心卖点（选填，不填自动提炼通用优势）</label>
+                  <textarea id="inpImgStudioPoints" class="text-area" rows="2" maxlength="500" placeholder="例如：自动滚动防卡死、食品级防咬硅胶、Type-C 快充续航4小时"></textarea>
                 </div>
 
-                <div id="imgSuiteSkuField" class="modal-field">
-                  <label for="inpImgStudioSkus">6. SKU 变体列表（选填，逗号或换行分隔，每个 SKU 出一张统一机位规范图）</label>
-                  <input id="inpImgStudioSkus" class="text-input" type="text" maxlength="400" placeholder="例如：蓝色单只装, 粉色单只装, 蓝粉2只超值套装（留空则出标准单品SKU图）" />
+                <!-- 模式 B（1688 中文图直转英文版）：极简 1 步拖图即出 -->
+                <div id="imgZhToEnBox" class="img-zh-box hidden">
+                  <div class="img-cat-label-row">
+                    <label>上传阿里巴巴 / 国内中文主图或详情图（拖入即可点下方生成，无需手填文案）</label>
+                    <div class="img-cat-presets">
+                      <span id="imgZhCountHint" class="muted-small">已选 0 / 10 张</span>
+                      <button type="button" id="btnClearImgZhFiles" class="link-btn danger hidden">清空已选</button>
+                    </div>
+                  </div>
+                  <input id="inpImgZhFiles" type="file" accept="image/*" multiple class="hidden" />
+                  <div id="imgZhDropzone" class="img-zh-dropzone" role="button" tabindex="0">
+                    <div class="img-zh-drop-title">点击多选或直接拖入 1 ~ 10 张中文主图 / 详情图</div>
+                    <div class="img-zh-drop-sub">自动匹配每张原图比例，超长拼接详情长条图自动按留白无损分段，一键原地译为欧美英文图</div>
+                    <button type="button" id="btnPickImgZhFiles" class="btn-secondary btn-sm">选择中文图片</button>
+                  </div>
+                  <div id="imgZhThumbsGrid" class="img-zh-thumbs-grid hidden"></div>
                 </div>
 
-                <div class="img-three-col">
-                  <div id="imgSuiteLangCol" class="modal-field">
-                    <label for="selImgStudioLang">图上文案语言</label>
-                    <select id="selImgStudioLang" class="text-input">
-                      <option value="en" selected>英文（TikTok Shop / Amazon 欧美）</option>
-                      <option value="zh">简体中文（抖音 / 淘宝国内）</option>
-                      <option value="none">纯画面无文字（后期自行排版）</option>
-                    </select>
-                  </div>
-                  <div class="modal-field">
-                    <label for="selImgStudioAspect">画幅比例</label>
-                    <select id="selImgStudioAspect" class="text-input">
-                      <option value="auto" selected>智能配比（自动跟随模块/每张原图比例）</option>
-                      <option value="1:1">全部 1:1（正方形主图/SKU）</option>
-                      <option value="3:4">全部 3:4（竖版详情页）</option>
-                      <option value="4:5">全部 4:5（社媒信息流）</option>
-                      <option value="9:16">全部 9:16（竖屏海报）</option>
-                      <option value="16:9">全部 16:9（横版横幅）</option>
-                    </select>
-                  </div>
-                  <div class="modal-field">
-                    <label for="selImgStudioRes">输出清晰度</label>
-                    <select id="selImgStudioRes" class="text-input">
-                      <option value="2K" selected>2K 超清（推荐，英文排版更锐利）</option>
-                      <option value="1K">1K 标准（出图更快）</option>
-                    </select>
+                <!-- 低频高级参数统一折叠抽屉（默认收起，保持界面清爽易上手） -->
+                <div id="imgAdvCollapseBox" class="audio-collapse-box">
+                  <button type="button" id="btnToggleImgAdv" class="audio-collapse-head" aria-expanded="false">
+                    <div class="audio-collapse-head-left">
+                      <span class="muted-small">默认参数：</span>
+                      <strong id="imgAdvSummaryText">英文文案 · 智能配比 · 2K 超清</strong>
+                    </div>
+                    <span id="imgAdvToggleLabel" class="audio-collapse-action">高级参数微调</span>
+                  </button>
+                  <div id="imgAdvDetail" class="audio-policy-detail hidden">
+                    <div id="imgSuiteSkuField" class="modal-field">
+                      <label for="inpImgStudioSkus">多颜色 / 多规格 SKU 列表（选填，逗号分隔）</label>
+                      <input id="inpImgStudioSkus" class="text-input" type="text" maxlength="400" placeholder="例如：蓝色单只装, 粉色单只装（留空则出标准单品图）" />
+                    </div>
+                    <div id="imgZhAdvFields" class="hidden">
+                      <div class="img-two-col" style="margin-bottom:8px;">
+                        <div class="modal-field">
+                          <label for="selImgUnitSystem">尺寸与重量单位制式</label>
+                          <select id="selImgUnitSystem" class="text-input">
+                            <option value="dual" selected>公制 + 英制双标（欧美推荐，如 5.5 cm / 2.2 in）</option>
+                            <option value="metric">保持原图数值仅译英文单位（cm / g）</option>
+                          </select>
+                        </div>
+                        <div class="modal-field">
+                          <label for="inpImgZhGlossary">指定英文品牌名 / 术语要求（选填）</label>
+                          <input id="inpImgZhGlossary" class="text-input" type="text" maxlength="240" placeholder="如：品牌固定写 PawJoy（留空全自动识别翻译）" />
+                        </div>
+                      </div>
+                      <label class="inline-check" style="margin-bottom:8px;">
+                        <input id="chkImgCleanWatermarks" type="checkbox" checked />
+                        <span>自动抹除 1688 / 阿里水印与“包邮/厂家直销/爆款”等国内促销贴纸</span>
+                      </label>
+                    </div>
+                    <div class="img-three-col">
+                      <div id="imgSuiteLangCol" class="modal-field">
+                        <label for="selImgStudioLang">图上文案语言</label>
+                        <select id="selImgStudioLang" class="text-input">
+                          <option value="en" selected>英文（欧美跨境）</option>
+                          <option value="zh">简体中文（国内电商）</option>
+                          <option value="none">纯画面无文字</option>
+                        </select>
+                      </div>
+                      <div class="modal-field">
+                        <label for="selImgStudioAspect">画幅比例</label>
+                        <select id="selImgStudioAspect" class="text-input">
+                          <option value="auto" selected>智能配比（自动跟随模块/每张原图比例）</option>
+                          <option value="1:1">全部 1:1（正方形）</option>
+                          <option value="3:4">全部 3:4（竖版详情）</option>
+                          <option value="4:5">全部 4:5（信息流）</option>
+                          <option value="9:16">全部 9:16（全竖屏）</option>
+                          <option value="16:9">全部 16:9（横版）</option>
+                        </select>
+                      </div>
+                      <div class="modal-field">
+                        <label for="selImgStudioRes">输出清晰度</label>
+                        <select id="selImgStudioRes" class="text-input">
+                          <option value="2K" selected>2K 超清（推荐）</option>
+                          <option value="1K">1K 标准（更快）</option>
+                        </select>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
                 <div class="feedback-form-actions">
-                  <span class="muted-small">后台独立串行队列通过 Ego Lite 自动生成并回传，不占用双 5080 视频算力</span>
+                  <span class="muted-small">后台独立队列通过 Ego Lite 自动生成并回传，不占用双 5080 视频显卡</span>
                   <button id="btnSubmitImgStudio" type="submit" class="btn-primary">开始生成产品套图</button>
                 </div>
               </div>
@@ -884,19 +955,28 @@
 
         <!-- 子页签 1：配音制作台 -->
         <div id="dubStudioPane">
+          <!-- 新建复刻勾选联动后、复刻尚在双卡渲染时的实时等待提示条 -->
+          <div id="dubLinkedPendingBar" class="dub-pending-link-bar hidden"></div>
+
+          <!-- 顶部轻量项目切换与导入折叠栏（已有在编项目时自动收起下方导入大卡片，避免上下两张大表单抢视线） -->
+          <div id="dubTopProjectBar" class="dub-top-project-bar hidden">
+            <div id="dubDraftBar" class="dub-draft-bar-inline"></div>
+            <button type="button" id="btnToggleDubImport" class="btn-secondary btn-sm">+ 导入其他视频</button>
+          </div>
+
           <form id="dubCreateForm" class="card dub-import-card">
             <div class="dub-import-head">
-              <strong>第 1 步：选择或上传待配音视频</strong>
-              <span class="muted-small">支持一键导入「成片库」纯净母版，或上传任意本地 MP4/MOV 视频</span>
+              <strong>导入待配音视频</strong>
+              <span class="muted-small">可从「成片库」一键选取纯净母版，或上传本地 MP4/MOV 视频</span>
             </div>
             <div class="dub-import-grid">
               <div class="modal-field">
                 <label for="selDubRemakeJob">从成片库选择视频</label>
                 <div class="img-source-row">
                   <select id="selDubRemakeJob" class="text-input">
-                    <option value="">-- 选择成片库视频（优先纯净版方便叠英文字幕）--</option>
+                    <option value="">点击选择成片库视频（优先纯净版方便叠英文字幕）</option>
                   </select>
-                  <button type="button" id="btnPickDubVideo" class="btn-secondary">或上传本地视频</button>
+                  <button type="button" id="btnPickDubVideo" class="btn-secondary">上传本地视频</button>
                   <input id="inpDubVideoFile" type="file" accept=".mp4,.mov,.m4v,.webm,.mkv,video/*" class="hidden" />
                 </div>
                 <div id="dubPickedFileHint" class="muted-small hidden"></div>
@@ -905,22 +985,16 @@
                 <label for="selDubInitBgMode">原视频产品声音保护方式</label>
                 <select id="selDubInitBgMode" class="text-input">
                   <option value="keep_all" selected>保留全部原声 + 说话时柔和闪避（无旧口播首选，0 损耗）</option>
-                  <option value="strip_vocals">AI 去除旧人声、仅留产品独立声音与环境音（UVR5 本地分离）</option>
+                  <option value="strip_vocals">UVR5 去除旧人声、仅留产品独立声音与环境音</option>
                   <option value="mute_bg">静音原声（仅保留新配音）</option>
                 </select>
               </div>
             </div>
             <div class="dub-import-bottom">
-              <input id="inpDubProductBrief" class="text-input" type="text" maxlength="400" placeholder="产品核心卖点（选填，供 AI 看视频写英文带货口播参考，如：智能弹力球、自动滚动、发光防咬）" />
-              <button type="submit" id="btnCreateDubProject" class="btn-primary">导入视频并分析发声点</button>
+              <input id="inpDubProductBrief" class="text-input" type="text" maxlength="400" placeholder="产品核心卖点（选填，供 AI 写英文口播参考，如：智能弹力球、自动滚动、发光防咬）" />
+              <button type="submit" id="btnCreateDubProject" class="btn-primary">导入并进入配音台</button>
             </div>
           </form>
-
-          <!-- 新建复刻勾选联动后、复刻尚在双卡渲染时的实时等待提示条 -->
-          <div id="dubLinkedPendingBar" class="dub-pending-link-bar hidden"></div>
-
-          <!-- 本人未合成的配音草稿（仅在制作台内暂存，点击一键合成后才进入配音成片库） -->
-          <div id="dubDraftBar" class="dub-draft-bar hidden"></div>
 
           <!-- 当前正在编辑的配音工作台 -->
           <div id="dubEditorWrap" class="dub-editor-wrap hidden">
@@ -941,31 +1015,31 @@
                   <video id="dubPreviewVideo" controls playsinline preload="metadata"></video>
                 </div>
                 <div id="dubPeaksBox" class="dub-peaks-box">
-                  <div class="dub-peaks-title">🔊 原视频产品发声保护分析</div>
+                  <div class="dub-peaks-title">原视频产品发声保护点（点击胶囊可跳转试听）</div>
                   <div id="dubPeaksSummary" class="muted-small"></div>
                   <div id="dubPeaksChips" class="dub-peaks-chips"></div>
                 </div>
                 <div id="dubOutputActions" class="dub-output-actions hidden">
                   <a id="btnDubDownloadVideo" class="btn-primary btn-sm" href="#">下载配音成片 MP4</a>
-                  <a id="btnDubDownloadAudio" class="btn-secondary btn-sm" href="#">下载混音 WAV</a>
+                  <a id="btnDubDownloadAudio" class="link-btn" href="#">下载混音音轨 WAV</a>
                 </div>
               </div>
 
-              <!-- 右侧：AI 看视频写脚本 + 多角色对话台词编辑 + 侧链混音 -->
+              <!-- 右侧：极简三步——AI写脚本 -> 改词试听(自动保存) -> 一键合成 -->
               <div class="card dub-script-card">
                 <div class="dub-ai-bar">
                   <div class="dub-ai-bar-top">
-                    <strong>第 2 步：AI 看视频自动写脚本 / 员工自填英文对话</strong>
-                    <span class="muted-small">自动按产品发声峰值留白，每句均可 0.5 秒即时试听</span>
+                    <strong>1. AI 自动写英文脚本（或直接在下方填改英文台词）</strong>
+                    <span id="dubAutoSaveStatus" class="muted-small">修改自动保存</span>
                   </div>
                   <div class="dub-ai-controls">
                     <select id="selDubScriptStyle" class="filter-select" aria-label="脚本风格">
-                      <option value="solo_hook">欧美单人强钩子带货口播</option>
-                      <option value="duo_dialogue">欧美双人情景对话种草</option>
-                      <option value="problem_solution">痛点吐槽 + 神转折安利</option>
+                      <option value="solo_hook">单人强钩子口播</option>
+                      <option value="duo_dialogue">双人情景对话</option>
+                      <option value="problem_solution">痛点转折安利</option>
                     </select>
-                    <input id="inpDubAiHint" class="text-input" type="text" maxlength="220" placeholder="额外要求（选填）：如强调宠物防拆家、最后引导点左下角..." />
-                    <button type="button" id="btnDubRunAiScript" class="btn-primary btn-sm">✨ AI 看视频写英文脚本</button>
+                    <input id="inpDubAiHint" class="text-input" type="text" maxlength="220" placeholder="额外要求（选填）：如强调防拆家、结尾引导点购物车..." />
+                    <button type="button" id="btnDubRunAiScript" class="btn-primary btn-sm">AI 写英文脚本</button>
                   </div>
                   <div id="dubAiStatusBanner" class="live-status-banner hidden" style="margin-top:8px;">
                     <div class="live-status-left">
@@ -976,54 +1050,67 @@
                 </div>
 
                 <div class="dub-lines-head">
-                  <div class="section-title" style="font-size:14px;">英文对话时间轴 <span id="dubLinesCount" class="soft-count">0</span></div>
+                  <div class="dub-lines-head-left">
+                    <div class="section-title" style="font-size:14px;">2. 英文台词 <span id="dubLinesCount" class="soft-count">0</span></div>
+                    <select id="selDubGlobalVoice" class="filter-select dub-global-voice-select" aria-label="统一切换主配音音色" title="一键统一切换主配音音色"></select>
+                  </div>
                   <div class="dub-lines-tools">
-                    <button type="button" id="btnDubAddLine" class="btn-secondary btn-xs">+ 加一句台词</button>
-                    <button type="button" id="btnDubAddDuoTpl" class="btn-secondary btn-xs">+ 插入双人对话示例</button>
-                    <button type="button" id="btnDubSaveDraft" class="btn-secondary btn-xs">保存草稿</button>
+                    <button type="button" id="btnToggleDubLineAdv" class="link-btn">时间/角色微调</button>
+                    <button type="button" id="btnDubAddLine" class="btn-secondary btn-xs">+ 加一句</button>
                   </div>
                 </div>
 
                 <div id="dubLinesList" class="dub-lines-list"></div>
                 <div id="dubLinesEmpty" class="empty-card" style="padding:24px 14px;">
-                  还没有英文台词。点上方「✨ AI 看视频写英文脚本」自动看画面生成，或点「+ 加一句台词」手动编写。
+                  还没有英文台词。点上方「AI 写英文脚本」自动看画面生成，或点「+ 加一句」手动输入。
                 </div>
 
-                <div class="dub-mix-box">
-                  <div class="dub-mix-title">第 3 步：原声保护混音与合成参数</div>
-                  <div class="dub-mix-grid">
-                    <div class="modal-field">
-                      <label for="selDubMixBgMode">原视频声源处理</label>
-                      <select id="selDubMixBgMode" class="text-input">
-                        <option value="keep_all">保留全部原声（0损耗）</option>
-                        <option value="strip_vocals">UVR5 去旧人声留产品声</option>
-                        <option value="mute_bg">静音原声</option>
-                      </select>
+                <!-- 混音参数默认折叠为单行摘要 + 右侧主合成按钮 -->
+                <div class="dub-render-bar">
+                  <div class="audio-collapse-box dub-mix-collapse">
+                    <div class="dub-mix-collapse-row">
+                      <button type="button" id="btnToggleDubMix" class="audio-collapse-head" aria-expanded="false">
+                        <div class="audio-collapse-head-left">
+                          <span class="muted-small">混音设置：</span>
+                          <strong id="dubMixSummaryText">保留原产品声（柔和闪避）· 烧录英文字幕</strong>
+                        </div>
+                        <span id="dubMixToggleLabel" class="audio-collapse-action">展开微调</span>
+                      </button>
+                      <button type="button" id="btnDubRender" class="btn-primary dub-render-main-btn">一键合成配音成片</button>
                     </div>
-                    <div class="modal-field">
-                      <label for="selDubDuckLevel">说话时原声闪避力度</label>
-                      <select id="selDubDuckLevel" class="text-input">
-                        <option value="light">轻度闪避（更突出产品声）</option>
-                        <option value="medium" selected>适中闪避（推荐均衡）</option>
-                        <option value="strong">强力闪避（更突出配音）</option>
-                        <option value="none">不闪避（原样叠加）</option>
-                      </select>
+                    <div id="dubMixDetail" class="audio-policy-detail hidden">
+                      <div class="dub-mix-grid">
+                        <div class="modal-field">
+                          <label for="selDubMixBgMode">原视频声源处理</label>
+                          <select id="selDubMixBgMode" class="text-input">
+                            <option value="keep_all">保留全部原声（0损耗）</option>
+                            <option value="strip_vocals">UVR5 去旧人声留产品声</option>
+                            <option value="mute_bg">静音原声</option>
+                          </select>
+                        </div>
+                        <div class="modal-field">
+                          <label for="selDubDuckLevel">说话时原声闪避力度</label>
+                          <select id="selDubDuckLevel" class="text-input">
+                            <option value="light">轻度闪避（突出产品声）</option>
+                            <option value="medium" selected>适中闪避（推荐均衡）</option>
+                            <option value="strong">强力闪避（突出配音）</option>
+                            <option value="none">不闪避</option>
+                          </select>
+                        </div>
+                        <div class="modal-field">
+                          <label for="inpDubVoiceVol">配音音量 (<span id="lblDubVoiceVol">1.15</span>x)</label>
+                          <input id="inpDubVoiceVol" type="range" min="0.5" max="2.0" step="0.05" value="1.15" />
+                        </div>
+                        <div class="modal-field">
+                          <label for="inpDubBgVol">原产品声音量 (<span id="lblDubBgVol">1.00</span>x)</label>
+                          <input id="inpDubBgVol" type="range" min="0.0" max="1.8" step="0.05" value="1.00" />
+                        </div>
+                      </div>
+                      <label class="inline-check">
+                        <input id="chkDubBurnSubs" type="checkbox" checked />
+                        <span>同步烧录 TikTok 英文字幕（双人对话自动白/黄双色区分角色）</span>
+                      </label>
                     </div>
-                    <div class="modal-field">
-                      <label for="inpDubVoiceVol">配音音量 (<span id="lblDubVoiceVol">1.15</span>x)</label>
-                      <input id="inpDubVoiceVol" type="range" min="0.5" max="2.0" step="0.05" value="1.15" />
-                    </div>
-                    <div class="modal-field">
-                      <label for="inpDubBgVol">原产品声/环境音量 (<span id="lblDubBgVol">1.00</span>x)</label>
-                      <input id="inpDubBgVol" type="range" min="0.0" max="1.8" step="0.05" value="1.00" />
-                    </div>
-                  </div>
-                  <div class="dub-mix-footer">
-                    <label class="inline-check">
-                      <input id="chkDubBurnSubs" type="checkbox" checked />
-                      <span>同步烧录 TikTok 英文字幕（双人对话自动白/黄双色区分角色）</span>
-                    </label>
-                    <button type="button" id="btnDubRender" class="btn-primary">一键合成配音成片</button>
                   </div>
                   <div id="dubRenderBanner" class="live-status-banner hidden" style="margin-top:8px;">
                     <div class="live-status-left">
@@ -1080,18 +1167,27 @@
 
         <div class="product-spec-banner">
           <strong>产品入库铁律（防视频中产品忽大忽小）：</strong>
-          <span>① <strong>只传单品单色纯图</strong>（1 张图只放 1 个产品，严禁把 4 色合集图、带局部放大圈的详情图直接入库）；② <strong>必须填写产品真实尺寸</strong>（厘米数 + 与人手比例），AI 写每镜提示词时会自动锁死比例。</span>
+          <span>1. <strong>只传单品单色纯图</strong>（1 张图只放 1 个产品，严禁把 4 色合集图、带局部放大圈的详情图直接入库）；2. <strong>必须填写产品真实尺寸</strong>（厘米数 + 与人手比例），AI 写每镜提示词时会自动锁死比例。</span>
         </div>
 
         <div id="libraryToolbar" class="library-toolbar hidden">
           <div id="libraryCatChips" class="cat-filter-row"></div>
-          <input id="inpSearchProducts" class="search-input" type="search" placeholder="搜索产品名称或分类..." />
+          <div class="toolbar-right">
+            <span id="libraryRangeInfo" class="done-range-info"></span>
+            <select id="selLibraryPageSize" class="filter-select done-pagesize-select" aria-label="每页显示产品数量">
+              <option value="16">每页 16 款</option>
+              <option value="32">每页 32 款</option>
+              <option value="48">每页 48 款</option>
+            </select>
+            <input id="inpSearchProducts" class="search-input" type="search" placeholder="搜索产品名称或分类..." />
+          </div>
         </div>
 
         <div id="libraryGrid" class="library-grid"></div>
         <div id="libraryEmpty" class="empty-card hidden">
           产品库还是空的，点击右上角「+ 添加产品」上传第一张公司产品图。
         </div>
+        <div id="libraryPagination" class="done-pagination hidden" aria-label="公司产品库分页"></div>
       </section>
 
       <!-- 板块 3.5：成片问题反馈与 AI 质检排查 -->
@@ -1210,9 +1306,9 @@
         <div class="modal-spec-notice">
           <strong>上传规范（防止生成视频产品忽大忽小）：</strong>
           <ul>
-            <li>✅ <strong>单品单色纯图</strong>：1 张图里只放 1 个产品主体（白底/浅灰底最佳，透明底系统会自动转浅灰棚拍底居中留白）</li>
-            <li>❌ <strong>严禁多色合集 / 拼图</strong>：不要把 4 个颜色的球挤在一张图里，也不要带促销文字、箭头或局部放大圈</li>
-            <li>✅ <strong>必填真实尺寸</strong>：填一次全员复用，自动注入每镜提示词锁死跨镜大小</li>
+            <li><strong>单品单色纯图</strong>：1 张图里只放 1 个产品主体（白底/浅灰底最佳，透明底系统会自动转浅灰棚拍底居中留白）</li>
+            <li><strong>严禁多色合集 / 拼图</strong>：不要把 4 个颜色的球挤在一张图里，也不要带促销文字、箭头或局部放大圈</li>
+            <li><strong>必填真实尺寸</strong>：填一次全员复用，自动注入每镜提示词锁死跨镜大小</li>
           </ul>
         </div>
 
@@ -1388,148 +1484,233 @@
     </div>
   </div>
 
-  <!-- 弹窗：填写前必看使用说明书 -->
+  <!-- 弹窗：工作台完整使用说明书（覆盖视频复刻、配音联动、1688中文图转英文与备注模板） -->
   <div id="guideModal" class="modal-backdrop hidden">
     <div class="modal-box modal-xl">
       <div class="modal-head">
         <div>
-          <h3>📖 爆款视频复刻 · 填写前必看说明书</h3>
-          <div class="changelog-sub">30 秒掌握模式选择、备注写法、6 大禁区与一键模板，减少穿模与返工</div>
+          <h3>工作台使用说明书 &amp; 备注模板</h3>
+          <div class="changelog-sub">涵盖复刻选型避坑、原声保护与配音工作台联动、产品生图与 1688 中文图转英文指南</div>
         </div>
         <button type="button" id="btnCloseGuideModal" class="modal-close">×</button>
       </div>
+      <div id="guideModalTabs" class="guide-tabs-bar" role="tablist" aria-label="说明书章节切换">
+        <button type="button" class="guide-tab-btn active" data-guide-tab="remake" role="tab" aria-selected="true">1. 复刻选型与备注模板</button>
+        <button type="button" class="guide-tab-btn" data-guide-tab="dubbing" role="tab" aria-selected="false">2. 原声保护与视频配音联动</button>
+        <button type="button" class="guide-tab-btn" data-guide-tab="imagestudio" role="tab" aria-selected="false">3. 产品生图与 1688 中文图转英文</button>
+      </div>
       <div class="modal-body guide-modal-body">
-        <div class="guide-section">
-          <div class="guide-sec-title">1. 「纯换品」vs「去重二创」怎么选？</div>
-          <div class="guide-compare-grid">
-            <div class="guide-compare-card">
-              <div class="guide-card-head">
-                <strong>纯换品</strong>
-                <span class="guide-tag tag-neutral">测品 / 自有素材</span>
+        <!-- 页签 1：复刻选型与备注模板 -->
+        <div id="guidePaneRemake" class="guide-tab-pane">
+          <div class="guide-section">
+            <div class="guide-sec-title">1. 「纯换品」vs「去重二创」怎么选？</div>
+            <div class="guide-compare-grid">
+              <div class="guide-compare-card">
+                <div class="guide-card-head">
+                  <strong>纯换品</strong>
+                  <span class="guide-tag tag-neutral">测品 / 自有素材</span>
+                </div>
+                <p><strong>做什么：</strong>只替换画面里的商品，原片的人物、宠物、手势、桌面与房间背景几乎 1:1 保留。</p>
+                <p><strong>适用场景：</strong>自家实拍老素材换新颜色/新 SKU，或仅微调人物鞋衣配饰（备注写「只换鞋子，其他保持不变」系统会自动保留原片产品）。</p>
+                <p class="guide-warn-line">注意：搬运外部他人爆款若选纯换品，平台查重风险较高。</p>
               </div>
-              <p><strong>做什么：</strong>只替换画面里的商品，原片的人物、宠物、手势、桌面与房间背景几乎 1:1 保留。</p>
-              <p><strong>适用场景：</strong>自家实拍老素材换新颜色/新 SKU，或快速测试商品上身/手持效果。</p>
-              <p class="guide-warn-line">注意：搬运外部他人爆款选纯换品，平台查重风险较高。</p>
+              <div class="guide-compare-card guide-compare-rec">
+                <div class="guide-card-head">
+                  <strong>去重二创</strong>
+                  <span class="guide-tag tag-blue">外站爆款投放推荐</span>
+                </div>
+                <p><strong>做什么：</strong>换商品 + 换主角/宠物外观 + 换房间/背景材质与装饰，只借用原片的真实物理动作与运镜节奏。</p>
+                <p><strong>适用场景：</strong>拿外部 TikTok / 抖音爆款视频做防查重二创投放（主力推荐）。</p>
+                <p class="guide-ok-line">优势：自动生成统一主角定妆照保证跨镜不串脸，原创度高、过审友好。</p>
+              </div>
             </div>
-            <div class="guide-compare-card guide-compare-rec">
-              <div class="guide-card-head">
-                <strong>去重二创</strong>
-                <span class="guide-tag tag-blue">外站爆款投放推荐</span>
+          </div>
+
+          <div class="guide-section">
+            <div class="guide-sec-title">2. 产品图与需求备注黄金法则</div>
+            <div class="guide-info-box">
+              <div class="guide-info-row">
+                <strong>单品纯图 + 真实尺寸是稳定出片关键：</strong>产品图务必只含<strong>单个单色主体</strong>（严禁 4 色拼图；带中文卖点框的 1688 图可先去「产品生图」洗出纯净主图存入产品库），并填好真实厘米尺寸（如「直径约 15cm，单手可握」），系统将逐镜锁死物理比例。
               </div>
-              <p><strong>做什么：</strong>换商品 + 换主角/宠物外观 + 换房间/背景材质与装饰，只借用原片的真实物理动作与运镜节奏。</p>
-              <p><strong>适用场景：</strong>拿外部 TikTok / 抖音爆款视频做防查重二创投放（最常用）。</p>
-              <p class="guide-ok-line">优势：自动生成统一主角定妆照保证跨镜不串脸，原创度高、过审友好。</p>
+              <div class="guide-info-row">
+                <strong>备注可留空自动生成，填写时仅聚焦 4 项：</strong>
+                <ul class="guide-list">
+                  <li><strong>指定新主角/宠物</strong>（去重二创）：如「换成棕白柯基」「换成穿米白针织衫的欧美女生手部」</li>
+                  <li><strong>指定新背景 / 去杂物</strong>（去重二创）：如「浅灰布艺沙发+木地板」「白色大理石桌面」「去掉原片圣诞树」</li>
+                  <li><strong>说明产品特殊结构</strong>：如「发光宠物球，碰撞时亮蓝灯」「双形态飞碟球，踩扁弹起」</li>
+                  <li><strong>指定顶部钩子贴字</strong>：如「不要加任何字幕」或「顶部英文钩子写：Wait till my dog sees this!」</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="guide-section">
+            <div class="guide-sec-title guide-sec-danger">3. 备注 6 大禁区（写了必穿模或显假，请严格规避）</div>
+            <div class="guide-ban-grid">
+              <div class="guide-ban-item">
+                <div class="guide-ban-title">禁区 1：不要改原片动作 / 剧情 / 时长</div>
+                <div class="guide-ban-desc">如“让狗跳更高”“加一段拆快递”。底层动作严格跟随原片物理轨迹，硬改必撕裂；需要特定动作请直接换对应参考视频。</div>
+              </div>
+              <div class="guide-ban-item">
+                <div class="guide-ban-title">禁区 2：不要跨体型换主角</div>
+                <div class="guide-ban-desc">如原片是“大金毛”却写“换小仓鼠”，或“单手握”写“双手抱”。轮廓差距过大易多肢体畸形，请换<strong>同体型</strong>宠物或人物。</div>
+              </div>
+              <div class="guide-ban-item">
+                <div class="guide-ban-title">禁区 3：不要要求画面内长出文字或价格牌</div>
+                <div class="guide-ban-desc">如“桌上立牌写 50% OFF”。视频模型生成画内文字极易乱码；文案请用顶部英文贴字或配音工作台的对话字幕。</div>
+              </div>
+              <div class="guide-ban-item">
+                <div class="guide-ban-title">禁区 4：不要写电影特效或高饱和画风词</div>
+                <div class="guide-ban-desc">如“赛博朋克、皮克斯3D、大片光影”。系统内置真实 iPhone 低饱和光学调色，堆砌画风词反而像假 AI。</div>
+              </div>
+              <div class="guide-ban-item">
+                <div class="guide-ban-title">禁区 5：不要在备注塞长篇英文口播台词</div>
+                <div class="guide-ban-desc">需要欧美真人英文口播或双人情景对话时，请直接勾选右侧<strong>「出片后自动送入视频配音工作台」</strong>，出片后即可试听改词合成。</div>
+              </div>
+              <div class="guide-ban-item">
+                <div class="guide-ban-title">禁区 6：不要写平台违禁极限词进字幕</div>
+                <div class="guide-ban-desc">严禁“全网第一 / 100%有效 / 最强 / 稳赚”等极限词，避免 TikTok 限流拒审；优先写日常体验反差钩子。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="guide-section">
+            <div class="guide-sec-title">4. 好备注模板（点击任意一条自动填入表单）</div>
+            <div class="guide-tpl-grid">
+              <button
+                type="button"
+                class="guide-tpl-btn"
+                data-tpl-mode="remix"
+                data-tpl-note="换成棕白柯基，客厅换成浅灰布艺沙发+浅木地板，去掉原片圣诞装饰，顶部加简短英文钩子"
+              >
+                <div class="guide-tpl-head">
+                  <strong>宠物玩具 · 去重二创</strong>
+                  <span>点此套用 →</span>
+                </div>
+                <div class="guide-tpl-text">换成棕白柯基，客厅换成浅灰布艺沙发+浅木地板，去掉原片圣诞装饰，顶部加简短英文钩子</div>
+              </button>
+
+              <button
+                type="button"
+                class="guide-tpl-btn"
+                data-tpl-mode="remix"
+                data-tpl-note="换成浅色橡木桌面+窗边自然光，人物袖子换成米白色针织衫，顶部英文钩子写：I wish I found this sooner"
+              >
+                <div class="guide-tpl-head">
+                  <strong>桌面好物 · 去重二创</strong>
+                  <span>点此套用 →</span>
+                </div>
+                <div class="guide-tpl-text">换成浅色橡木桌面+窗边自然光，人物袖子换成米白色针织衫，顶部英文钩子写：I wish I found this sooner</div>
+              </button>
+
+              <button
+                type="button"
+                class="guide-tpl-btn"
+                data-tpl-mode="swap"
+                data-tpl-note="产品图带中文角标请先去干净，保留原背景和人物，顶部加简短英文钩子"
+              >
+                <div class="guide-tpl-head">
+                  <strong>纯换品 · 去角标 + 英文钩子</strong>
+                  <span>点此套用 →</span>
+                </div>
+                <div class="guide-tpl-text">产品图带中文角标请先去干净，保留原背景和人物，顶部加简短英文钩子</div>
+              </button>
+
+              <button
+                type="button"
+                class="guide-tpl-btn"
+                data-tpl-mode="swap"
+                data-tpl-note="不要加任何字幕，只要无字纯净版，注意严格保留产品原外观和颜色"
+              >
+                <div class="guide-tpl-head">
+                  <strong>纯换品 · 无字纯净母版</strong>
+                  <span>点此套用 →</span>
+                </div>
+                <div class="guide-tpl-text">不要加任何字幕，只要无字纯净版，注意严格保留产品原外观和颜色</div>
+              </button>
             </div>
           </div>
         </div>
 
-        <div class="guide-section">
-          <div class="guide-sec-title">2. 需求备注：不填会怎样？填了能控制什么？</div>
-          <div class="guide-info-box">
-            <div class="guide-info-row">
-              <strong>留空不填完全没问题：</strong>系统会按安全默认规则自动出片——纯换品默认只换产品；去重二创默认换成干净的欧美日常家居背景并替换同体型主角；默认同时输出「无字幕纯净版」+「顶部英文钩子字幕版」双母版。
+        <!-- 页签 2：原声保护与视频配音工作台联动指南（新增） -->
+        <div id="guidePaneDubbing" class="guide-tab-pane hidden">
+          <div class="guide-section">
+            <div class="guide-sec-title">1. 新建复刻 × 视频配音工作台：三步无缝联动</div>
+            <div class="guide-info-box">
+              <div class="guide-info-row">
+                <strong>第一步（新建复刻勾选）：</strong>在新建复刻页右侧勾选<strong>「出片后自动送入视频配音工作台」</strong>，按需选择脚本风格（欧美单人强钩子口播 / 双人情景对话 / 痛点转折安利）。复刻排队与双卡渲染期间，可在「视频配音」顶部实时看到等待出片进度。
+              </div>
+              <div class="guide-info-row">
+                <strong>第二步（出片自动载入与 AI 写词）：</strong>复刻成片刚合成完的同一秒，系统会自动把<strong>无字幕纯净母版</strong>载入「视频配音 -> 配音制作台」，自动扫描出原视频中的产品发声高潮保护段，并由 AI 看画面自动填好英文对话脚本初稿（严格停留在制作台，不会未经确认直接塞进成片库）。
+              </div>
+              <div class="guide-info-row">
+                <strong>第三步（试听改词并一键合成）：</strong>点击左侧「视频配音」（或成片库卡片上的「去配音台」）直接进入已展开的制作台：点击任意发声峰值胶囊可定位核对原声，逐句 0.5 秒试听真人美音/英音并自由修改英文台词，满意后点<strong>「一键合成配音成片」</strong>（纯本地 CPU 合成，0 显卡占用，几秒出片入库）。
+              </div>
             </div>
-            <div class="guide-info-row">
-              <strong>填备注最有效的 4 个维度：</strong>
-              <ul class="guide-list">
-                <li><strong>指定新主角/宠物</strong>（去重二创）：如「换成棕白柯基」「换成穿米白针织衫的欧美女生手部」</li>
-                <li><strong>指定新背景 / 去杂物</strong>（去重二创）：如「浅灰布艺沙发+木地板」「白色大理石桌面」「去掉原片圣诞树」</li>
-                <li><strong>说明产品关键细节</strong>（防 AI 认错）：如「发光宠物球，被咬会亮蓝灯」「产品图带中文角标请先去干净」</li>
-                <li><strong>指定顶部字幕策略</strong>：如「不要加任何字幕」或「顶部英文钩子写：Wait till my dog sees this!」</li>
-              </ul>
+          </div>
+
+          <div class="guide-section">
+            <div class="guide-sec-title">2. 原视频产品声音保护怎么选？（不伤产品独立音效）</div>
+            <div class="guide-compare-grid">
+              <div class="guide-compare-card guide-compare-rec">
+                <div class="guide-card-head">
+                  <strong>保留全部原声 + 说话时柔和闪避</strong>
+                  <span class="guide-tag tag-blue">默认首选 · 0 音质损耗</span>
+                </div>
+                <p><strong>适用场景：</strong>复刻出片本身已无中文干扰口播，只有产品吱吱声、电机声、碰撞声或环境音。</p>
+                <p><strong>混音效果：</strong>英文口播说话时柔和压低背景音，停顿与产品发声峰值瞬间 100% 透出产品原声。</p>
+              </div>
+              <div class="guide-compare-card">
+                <div class="guide-card-head">
+                  <strong>UVR5 剥离旧人声、仅留产品独立声</strong>
+                  <span class="guide-tag tag-neutral">含旧口播视频专用</span>
+                </div>
+                <p><strong>适用场景：</strong>原视频里有人一直在说中文或杂乱旧口播，同时又夹杂着珍贵的产品真实发声。</p>
+                <p><strong>混音效果：</strong>本地 UVR5 神经网络先把旧人声剥离干净、完整保留产品机械/发声干声，再叠上全新欧美真人英文对话。</p>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="guide-section">
-          <div class="guide-sec-title guide-sec-danger">3. 备注 6 大禁区（绝对不要写，写了会穿模或一眼假 AI）</div>
-          <div class="guide-ban-grid">
-            <div class="guide-ban-item">
-              <div class="guide-ban-title">❌ 不要改原片动作 / 剧情 / 时长</div>
-              <div class="guide-ban-desc">如“让狗跳更高”“加一段拆快递”“变 30 秒慢动作”。底层动作锁死原片物理轨道，硬改必撕裂穿模；想要什么动作请直接换对应参考视频。</div>
-            </div>
-            <div class="guide-ban-item">
-              <div class="guide-ban-title">❌ 不要跨体型换主角</div>
-              <div class="guide-ban-desc">如原片是“大金毛”却写“换小仓鼠”，或“单手拿”写“双手抱”。主体轮廓对不上必出现多肢体畸形，请换<strong>同体型</strong>宠物或人物。</div>
-            </div>
-            <div class="guide-ban-item">
-              <div class="guide-ban-title">❌ 不要要求画面里长出文字 / Logo / 价格牌</div>
-              <div class="guide-ban-desc">如“桌上放牌子写 50% OFF”。视频模型生成画内文字极易乱码变形；要加字请用顶部英文贴字，或下载纯净版进剪映加字。</div>
-            </div>
-            <div class="guide-ban-item">
-              <div class="guide-ban-title">❌ 不要写电影特效 / 高饱和画风词</div>
-              <div class="guide-ban-desc">如“赛博朋克、皮克斯3D、大片光影、4K HDR”。系统已调好真实 iPhone 低饱和实拍质感，写画风词反而像假 AI。</div>
-            </div>
-            <div class="guide-ban-item">
-              <div class="guide-ban-title">❌ 不要写长段中文口播 / 对口型要求</div>
-              <div class="guide-ban-desc">若产品自带专属发声（如拳击手偶、发声球、音乐玩具），请选「智能保留原声」或「强制保留原声」；需要长段口播请下载无字纯净版后期配音。</div>
-            </div>
-            <div class="guide-ban-item">
-              <div class="guide-ban-title">❌ 不要写平台违禁极限词进字幕</div>
-              <div class="guide-ban-desc">严禁“全网第一 / 100%有效 / 最强 / 稳赚”等词，避免投放限流拒审；优先写体验反差钩子。</div>
+        <!-- 页签 3：产品生图工坊与 1688 中文图直转英文版指南（新增） -->
+        <div id="guidePaneImageStudio" class="guide-tab-pane hidden">
+          <div class="guide-section">
+            <div class="guide-sec-title">1. 「产品生图工坊」两大模式怎么用？</div>
+            <div class="guide-compare-grid">
+              <div class="guide-compare-card">
+                <div class="guide-card-head">
+                  <strong>模式一：全新生成电商套图</strong>
+                  <span class="guide-tag tag-neutral">白底/实拍图从零出套图</span>
+                </div>
+                <p><strong>功能亮点：</strong>从产品库选商品或传 1 张实拍单品图，自动驱动 Google Flow 生成 2K 高清主图、卖点介绍图、尺寸标注图、2 张生活场景实拍图与多规格 SKU 图。</p>
+                <p><strong>选配 3D 四视图：</strong>按需勾选「3D多角度四视图」（可补传侧/背面照防瞎猜），出图后点<strong>「切分4视角」</strong>0.1 秒无损切出正/左/背/右 4 张独立白底图。</p>
+              </div>
+              <div class="guide-compare-card guide-compare-rec">
+                <div class="guide-card-head">
+                  <strong>模式二：1688 / 中文图直转英文版</strong>
+                  <span class="guide-tag tag-blue">阿里巴巴国内图跨境转化</span>
+                </div>
+                <p><strong>功能亮点：</strong>一次批量拖入 <strong>1 ~ 10 张</strong>阿里巴巴/淘宝现成中文主图与详情图，无需手敲卖点，1:1 锁死原图产品外观、信息框、图标与箭头构图，原地译为地道欧美 TikTok Shop / Amazon 英文图。</p>
+                <p><strong>智能省心处理：</strong>自动适配每张原图比例；遇到超长拼接详情条漫自动按留白无损切分为多段 3:4 竖图；默认抹除 1688 水印与“包邮/厂家直销”贴纸，支持 <code>cm / in</code> 双单位换算与<strong>「对比原图」</strong>左右核对。</p>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="guide-section">
-          <div class="guide-sec-title">4. 好备注模板（点击任意一条即可一键填入表单）</div>
-          <div class="guide-tpl-grid">
-            <button
-              type="button"
-              class="guide-tpl-btn"
-              data-tpl-mode="remix"
-              data-tpl-note="换成棕白柯基，客厅换成浅灰布艺沙发+浅木地板，去掉原片圣诞装饰，顶部加简短英文钩子"
-            >
-              <div class="guide-tpl-head">
-                <strong>🐾 宠物类 · 去重二创</strong>
-                <span>点此套用 →</span>
+          <div class="guide-section">
+            <div class="guide-sec-title">2. 生图与视频复刻的高效联动技巧</div>
+            <div class="guide-info-box">
+              <div class="guide-info-row">
+                <strong>把 1688 花哨图洗成纯净复刻模具图：</strong>国内平台拿来的主图如果满屏中文促销框和标尺线，直接拿去跑视频复刻容易干扰产品比例；可先在「产品生图」生成一张<strong>纯净电商主图</strong>（或 3D 单视角白底图），点击卡片上的<strong>「存产品库」</strong>一键入库，再回「新建复刻」选用，跨镜产品一致性最佳。
               </div>
-              <div class="guide-tpl-text">换成棕白柯基，客厅换成浅灰布艺沙发+浅木地板，去掉原片圣诞装饰，顶部加简短英文钩子</div>
-            </button>
-
-            <button
-              type="button"
-              class="guide-tpl-btn"
-              data-tpl-mode="remix"
-              data-tpl-note="换成浅色橡木桌面+窗边自然光，人物袖子换成米白色针织衫，顶部英文钩子写：I wish I found this sooner"
-            >
-              <div class="guide-tpl-head">
-                <strong>🏠 桌面好物 · 去重二创</strong>
-                <span>点此套用 →</span>
+              <div class="guide-info-row">
+                <strong>单张微调与整套导出：</strong>如果翻译出的某一张英文海报有个别单词想换说法，直接点该张图下方的<strong>「改词重抽」</strong>（只重出这一张，不浪费整批时间），全部满意后点右上角<strong>「打包下载」</strong>一键导出整套高清 ZIP。
               </div>
-              <div class="guide-tpl-text">换成浅色橡木桌面+窗边自然光，人物袖子换成米白色针织衫，顶部英文钩子写：I wish I found this sooner</div>
-            </button>
-
-            <button
-              type="button"
-              class="guide-tpl-btn"
-              data-tpl-mode="swap"
-              data-tpl-note="产品图带中文角标请先去干净，保留原背景和人物，顶部加简短英文钩子"
-            >
-              <div class="guide-tpl-head">
-                <strong>🛍️ 纯换品 · 去水印 + 英文钩子</strong>
-                <span>点此套用 →</span>
-              </div>
-              <div class="guide-tpl-text">产品图带中文角标请先去干净，保留原背景和人物，顶部加简短英文钩子</div>
-            </button>
-
-            <button
-              type="button"
-              class="guide-tpl-btn"
-              data-tpl-mode="swap"
-              data-tpl-note="不要加任何字幕，只要无字纯净版，注意严格保留产品原外观和颜色"
-            >
-              <div class="guide-tpl-head">
-                <strong>🎬 纯换品 · 只要无字纯净版</strong>
-                <span>点此套用 →</span>
-              </div>
-              <div class="guide-tpl-text">不要加任何字幕，只要无字纯净版，注意严格保留产品原外观和颜色</div>
-            </button>
+            </div>
           </div>
         </div>
 
         <div class="modal-actions">
-          <button type="button" id="btnConfirmGuideModal" class="btn-primary">我已了解，继续填写</button>
+          <button type="button" id="btnConfirmGuideModal" class="btn-primary">我已了解，返回工作台</button>
         </div>
       </div>
     </div>
@@ -1573,7 +1754,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.25.1</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.27.1</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -1583,6 +1764,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/static/js/main.js?v=1.25.1"></script>
+  <script type="module" src="/static/js/main.js?v=1.27.1"></script>
 </body>
 </html>

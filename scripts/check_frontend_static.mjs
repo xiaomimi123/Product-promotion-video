@@ -386,6 +386,21 @@ function main() {
   checkDomIds("remake.html", remakeJsGroup);
   checkDomIds("index.html", studioJsGroup);
 
+  // 4. 8767 主工作台零 Emoji 视觉规范硬门禁（禁止在 remake.html 与 static/js/*.js 中放入 Emoji 图形符号）
+  const emojiBanRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{23F0}-\u{23FA}]/u;
+  const uiFilesToCheckEmoji = [path.join(STATIC_DIR, "remake.html"), ...remakeJsGroup];
+  for (const uf of uiFilesToCheckEmoji) {
+    const rel = path.relative(ROOT_DIR, uf).replace(/\\/g, "/");
+    const content = fs.readFileSync(uf, "utf8");
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(emojiBanRe);
+      if (m) {
+        errors.push(`[UI 禁用 Emoji 规范] ${rel}:${i + 1} 含有 Emoji 图标 "${m[0]}"，请改用纯文本标签、状态圆点或 SVG 线条图标`);
+      }
+    }
+  }
+
   if (errors.length > 0) {
     console.error(`前端静态硬门禁检查失败（共 ${errors.length} 项）：`);
     for (const e of errors) console.error(`  - ${e}`);

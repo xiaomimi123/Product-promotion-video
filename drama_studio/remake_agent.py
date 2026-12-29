@@ -15,6 +15,7 @@ from typing import Any
 from drama_studio import config
 from drama_studio.remake_store import (
     get_remake_job,
+    job_keeps_reference_product,
     note_keeps_reference_product,
     remake_job_dir,
     utc_now_iso,
@@ -340,7 +341,12 @@ def build_remake_analysis_prompt(
     audio_desc = audio_mode_map.get(audio_mode, audio_mode)
     raw_note = (job.get("note") or "").strip()
     note = raw_note or "无额外备注"
-    keep_ref_product = note_keeps_reference_product(raw_note)
+    product_action = str(job.get("product_action") or "swap_product").strip()
+    keep_ref_product = job_keeps_reference_product(job)
+    is_transforming_swap = (product_action == "transforming_swap") or (
+        not keep_ref_product
+        and bool(re.search(r"变形|折叠|飞碟|机器人|弹跳球|双形态|球壳", f"{job.get('title') or ''} {raw_note}"))
+    )
     product_size_spec = str(job.get("product_size_spec") or "").strip()
     size_anchor_display = product_size_spec or "未单独填写（请严格按原片中物体与成年人手掌/宠物的真实比例锁死尺寸）"
 
@@ -350,7 +356,9 @@ def build_remake_analysis_prompt(
     ref_audio_path = (root / ref_audio_rel).resolve() if ref_audio_rel else (root / "audio" / "reference_audio.wav").resolve()
     has_ref_audio = ref_audio_path.exists()
     needs_audio_listen = has_ref_audio and audio_mode in ("auto", "product_sfx")
-    product_path = (root / (job.get("product_image_rel") or "input/product.png")).resolve()
+    raw_prod_rel = str(job.get("product_image_rel") or "").strip()
+    product_path = (root / raw_prod_rel).resolve() if raw_prod_rel else None
+    has_product_image = bool(product_path is not None and product_path.exists())
     draft_path = (root / "plan_draft.json").resolve()
     plan_path = (root / "plan.json").resolve()
 
@@ -358,25 +366,31 @@ def build_remake_analysis_prompt(
     if clean_candidates:
         clean_prod_rel = f"assets/{clean_candidates[0].name}"
     else:
-        clean_prod_rel = job.get("product_image_rel") or "assets/product_clean.png"
+        clean_prod_rel = raw_prod_rel or "assets/product_clean.png"
     clean_prod_target_path = (root / "assets" / "product_clean.png").resolve()
     repo_root = config.ROOT_DIR.resolve().as_posix()
     title_label = (job.get("title") or "").strip() or "未命名任务"
     mode_short = "去重二创" if mode == "remix" else "纯换品"
+    product_action_labels = {
+        "swap_product": "替换为所选产品 (rv2v)",
+        "keep_ref_product": "沿用原片产品 (原生 v2v，不换产品)",
+        "transforming_swap": "变形/多形态玩具换品 (按闭合/展开分阶段挂图)",
+    }
+    product_action_desc = product_action_labels.get(product_action, product_action)
 
+    base_reads = [f"`{brief_path}`", f"`{draft_path}`", f"`{contact_path}`"]
+    if has_product_image and not keep_ref_product:
+        base_reads.append(f"`{product_path}`")
     if needs_audio_listen:
-        read_list = (
-            f"`{brief_path}`、`{draft_path}`、`{contact_path}`、`{product_path}`、`{ref_audio_path}`（仅听这 1 次，用于分辨产品专属音效与中文口播）"
-        )
+        base_reads.append(f"`{ref_audio_path}`（仅听这 1 次，用于分辨产品专属音效与中文口播）")
         audio_budget_rule = f"原片音频 `{ref_audio_path}` 仅在第 1 轮读取 **1 次**即可。"
     elif has_ref_audio:
-        read_list = f"`{brief_path}`、`{draft_path}`、`{contact_path}`、`{product_path}`"
         audio_budget_rule = (
             f"当前音频模式为 `{audio_mode}`（策略已确定，原片音轨 `{ref_audio_path}` 将由后端自动处理），**无需读取** `{ref_audio_path}`。"
         )
     else:
-        read_list = f"`{brief_path}`、`{draft_path}`、`{contact_path}`、`{product_path}`"
         audio_budget_rule = "原视频无音轨，无需读取音频文件。"
+    read_list = "、".join(base_reads)
 
     if audio_mode == "product_sfx":
         audio_rule_line = (
@@ -403,27 +417,49 @@ def build_remake_analysis_prompt(
             f"`plan.audio_dedupe = {str(audio_dedupe).lower()}`。"
         )
 
+    # 按当次任务类型动态裁剪写词规则（大幅压缩无关分支长度，避免模型顾此失彼或矫枉过正）
+    if keep_ref_product:
+        product_rule_bullets = [
+            "   - **沿用原片产品 & 同款多色同框防串色铁律（原生 `v2v`）**：本单明确保留原片产品，**严禁**挂入任何静态产品图（无替换角色镜 `reference_images: []`，有替换角色镜仅挂 `[\"assets/character_clean.png\"]`），提示词不写 `<Picture 1>` 产品引用；每镜须在 `retention_analysis` 与 `detailed_description` 中锁定保留原片前景手部及所有玩具各自真实颜色、当前折叠/展开阶段、模具纹理（如六瓣拼缝/机翼结构）与动作，仅改动备注要求的新背景/鞋衣/主角；若原片某镜产品出画则写 `empty floor with no toy or product visible in frame`。",
+        ]
+    else:
+        product_rule_bullets = [
+            "   - **跨镜 `<Subject 1>` 模具与尺寸 100% 恒定（优先用顶层 `product_anchor`）**：请在 `plan.product_anchor` 一次性写清完整的英文「物理尺寸锚点 + 产品标志性模具结构/表面凹槽纹理/花瓣棱面/发光灯环特征」（≤8cm 小件如 5.5cm 弹力球须用紧凑参照 `ping-pong-ball sized, smaller than a cat's paw, fits easily inside a closed fist`，禁写半张猫脸等宽泛类比），并在所有含 `<Picture 1>` 镜头的 `subject_definitions` 的 `<Subject 1>` 中完整复用（后端也会按 `product_anchor` 自动同步并补单实例防重影约束 `zero duplicate foreground copies`）。",
+            "   - **景别细节分级（防放大 & 禁纯剪影）**：近景自然呈现凹槽纹理与灯环；中远景保持自然远距模具质感（禁写 `clearly visible` / `crisp macro detail` 强迫放大，也严禁写 `sphere silhouette` / `purely as a ... silhouette` / `plain smooth featureless` 抹除模具细节），并写死 `strictly match the exact physical scale and screen footprint of the original object in the source video without shrinking or enlarging`。",
+            "   - **空镜/产品出画镜防脑补**：逐镜核对 `contact_sheet.jpg`，产品已完全出画或未出现的镜头必须移出产品图（无替换角色时设 `reference_images: []` 走原生 `v2v`），提示词禁写 `<Picture 1>` / `<Subject 1>` 或产品词，显式写 `empty floor with no toy or product visible in frame`。",
+        ]
+        if is_transforming_swap:
+            product_rule_bullets.append(
+                "   - **变形/多形态双阶段 & 同款多色同框防串色铁律**：若单张 `product_clean` 仅展示展开态（如站立机器人、展开六瓣飞碟），凡原片处于闭合球壳/收拢初始态，或同框存在多个同款异色产品且目标色处于折叠球态而另一颜色处于展开飞碟态的镜头，**必须**移除展开态产品图（设 `[]` 走 `v2v` 或仅挂角色图），闭合镜严禁提前堆砌头盔/护目镜/手臂/大腿/脚掌等展开肢体词；仅在目标主体已展开且无异色冲突镜才挂 `product_clean`。"
+            )
+
+    remix_rule_line = (
+        "   - **去重二创 (`remix`) 一致性**：需换宠物/主角时填 `character_t2i`（浅灰 `#E6E6E6` 棚拍定妆照，`output_path: \"assets/character_clean.png\"`, `1024x1024, steps: 9, cfg: 1.0`）并在主角入画镜加入 `reference_images`；**所有镜头（含近景特写）必须 100% 统一应用新背景**，换掉带卡通眼/人脸背景道具时显式写 `plain unbranded minimalist props with zero cartoon eyes, zero faces, zero decals`；**替换宠物/主角体型必须与原片同量级（禁止跨体型换宠拉偏产品比例）**，勿改原片镜头机位。"
+        if mode == "remix"
+        else "   - **纯换品 (`swap`) 场景锁定**：若无换景要求则完整保留原片场景与主角；若备注要求换背景，所有镜头（含近景特写）必须 100% 统一应用新背景且带 `zero cartoon eyes, zero faces, zero decals`。"
+    )
+
     lines = [
         f"【复刻接单】{job_id} | {title_label}（{mode_short}）",
         f"请立即自主完成复刻任务 `{job_id}` 的第 2 步（拉片写词、必要时清洗产品图、写入 `plan.json` 并入队）。全程自主执行，不要反问或等待确认。",
         "",
-        "## 硬性提速与省流铁律（严禁违背）",
-        "- **禁止翻查源码与扫仓**：本指令已含完整字段规范与命令，**严禁**读取 `SKILL.md`、`AGENTS.md` 或任何 `.py` 源码（`remake_store.py` / `remake_worker.py` / `cli.py` 等），**严禁**执行 `Get-ChildItem` / `Select-String` / `rg` 扫描仓库。",
-        "- **禁止读整条视频与批量读单帧**：本链路为 `rv2v` 视频驱动视频，动作与运镜由原片底片自动提供；**严禁**读取 `reference.mp4`，**严禁**逐镜批量读取 `S*_start/mid/end.jpg`。默认仅看总览拼图 `contact_sheet.jpg`，仅对拼图极模糊看不清的特写镜最多补看 1~2 张 `S*_mid.jpg`。",
+        "## 极速省流铁律",
+        "- **禁止翻查源码与扫仓**：严禁读取 `SKILL.md`、`AGENTS.md` 或任何 `.py` 源码（`remake_store.py` / `remake_worker.py` / `cli.py`），严禁 `Get-ChildItem` / `Select-String` / `rg` 扫仓。",
+        "- **禁止读整条视频与批量读单帧**：严禁读取 `reference.mp4`，严禁批量读 `S*_start/mid/end.jpg`；默认只看 `contact_sheet.jpg`，极模糊特写最多补看 1~2 张 `S*_mid.jpg`。",
         f"- **音频读取边界**：{audio_budget_rule}",
-        "- **目标 3~4 轮完结**：第 1 轮并行读完所有必需文件 → 仅当产品图确有水印/杂底时清洗 1 次 → 一次性写入 `plan.json` → 运行入队命令确认退出码 0。",
+        "- **目标 3~4 轮完结**：第 1 轮并行读完必需文件 → 仅当产品图确有水印/杂底时清洗 1 次 → 一次性写 `plan.json` → 运行入队命令确认退出码 0。",
         "",
         "## 任务信息",
         f"- job_id: `{job_id}` | 仓库路径: `{repo_root}` | 镜头总数: {job.get('shots_total', 0)}",
         f"- 标题: {title_label} | 提单人: {job.get('submitter', '同事')}",
-        f"- 复刻模式: {mode_desc}",
+        f"- 复刻模式: {mode_desc} | 产品处理方式: {product_action_desc}",
         f"- 音频策略: {audio_desc} | 原声防判重微调: {'开启（true）' if audio_dedupe else '关闭（false）'}",
         f"- 产品专属音效干声: `{product_sfx_path}`（已绑定，相对路径 `assets/product_sfx.wav`）" if has_product_sfx else "- 产品专属音效干声: 未绑定",
         f"- 产品真实尺寸锚点: {size_anchor_display}",
         f"- 提单备注: {note}",
         *(
             [
-                "- 原片产品保留模式: **已开启**（备注明确要求沿用原片产品/不换产品 → 无替换角色镜必须设 `reference_images: []` 走原生 `v2v`，严禁把单张静态产品图挂入 `reference_images` 锁死原片连续变形或互动过程）"
+                "- 原片产品保留模式: **已开启**（全镜不挂静态产品图，无替换角色镜设 `reference_images: []` 走原生 `v2v`）"
             ]
             if keep_ref_product
             else []
@@ -432,21 +468,19 @@ def build_remake_analysis_prompt(
         "## 极速 4 步执行流程",
         f"1. **单轮并行读取**：一次性并行调用 `read_file` 读取 {read_list}。",
         (
-            "2. **原片产品直留判定**：当前提单备注明确要求沿用参考原片中的产品本体（不换产品），**无需清洗或挂靠静态产品图**，直接进入下一步编写 `plan.json`。"
+            "2. **原片产品直留**：本单沿用参考原片中的产品本体，**无需清洗或挂靠静态产品图**，直接进入第 3 步编写 `plan.json`。"
             if keep_ref_product
-            else f"2. **产品图洁净判定**：若 `{product_path}` 已干净（无中英文水印、促销文字、价格角标、箭头或杂乱背景），**直接复用** `{clean_prod_rel}`，不要重绘、不要拉起子智能体、不要重复读图；仅当存在明显文字水印或杂乱背景时，去字去杂底并保持原模具外形与配色 100% 一致，保存到 `{clean_prod_target_path}` 并将各镜产品图引用改为 `assets/product_clean.png`。"
+            else f"2. **产品图洁净判定**：若 `{product_path}` 已干净（无中英文水印、促销角标、多图拼接或杂乱背景），**直接复用** `{clean_prod_rel}`，不重绘、不拉子智能体；仅存在明显文字水印/杂底时去字去杂底并保持模具 100% 一致，存至 `{clean_prod_target_path}` 并改引用为 `assets/product_clean.png`。"
         ),
-        f"3. **一次性写入 `{plan_path}`**（严格遵循下方精简 `RemakePlan` Schema 与 6 段 `Ref2VA` 规则，保留 `plan_draft.json` 中每个镜头的 `shot_id` / `source_video` / `total_frames`——尤其 `<1.15s` 快切短镜必须保持 `total_frames: 22` 贴合原片节奏，严禁擅自改大到 `39` 帧导致画面重复拖沓，严禁残留 `TODO`）：",
-        "   - **6 段纯英文 `Ref2VA` 提示词结构（按序）**：`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music: N/A`；",
-        "   - `<Picture 1>` 严格对应产品图（原生 `v2v` 无图镜除外）；`remix` 模式仅当需要替换宠物/人物主角时填写 `character_t2i`（浅灰 `#E6E6E6` 纯净棚拍底角色/宠物定妆照，`output_path: \"assets/character_clean.png\"`, `width: 1024, height: 1024, steps: 9, cfg: 1.0`），并在出现主角/宠物的镜头 `reference_images` 中加入 `assets/character_clean.png`；**所有镜头（包括近景与手持特写镜）必须 100% 统一应用新背景、不得漏改原片背景**，替换原片中带卡通眼/人脸/贴纸的背景道具时须显式写 `plain unbranded minimalist props with zero cartoon eyes, zero faces, zero decals`；**替换宠物/主角体型必须与原片同量级（禁止跨体型换宠拉偏产品比例）**；",
-        "   - **沿用原片产品 & 多形态/变形玩具防开头坍缩 & 同款多色同框防串色铁律（严禁单张展开态参考图锁死变形过程或错染同框异色玩具）**：① **沿用原片产品 / 仅换鞋衣配饰模式**：若提单备注明确要求沿用参考原片中的产品/不换产品，或备注仅要求换鞋子/衣服/裤子/字幕且其他保持不变（如「换一个鞋子，其他都保持不变」），又或核对 `contact_sheet.jpg` 发现原片已自带与 `product_clean` 同模具同色产品且无需换品，**严禁**将 `assets/product_clean.*` 或 `input/product.*` 挂入任何镜头的 `reference_images`（否则 `remake-submit-plan` 会直接拦截报错，且 H3 `rv2v` 会用单张静态图覆盖原片连续变形或把参考图颜色错染到同框其他颜色玩具上）；无替换角色镜必须设 `reference_images: []` 自动走 H3 原生 `v2v`（有替换角色镜仅挂 `[\"assets/character_clean.png\"]`），提示词不写 `<Picture 1>` 产品引用（严禁一边写 `Swap only the person's footwear...` 一边挂载产品参考图），改为在 `retention_analysis` 与 `detailed_description` 中锁定保留原片前景手部及所有在画玩具各自的精确颜色、当前折叠/展开阶段、几何形态与动作（`strictly preserve the original foreground hands and the exact colors, current transformation/folding stages, geometry, and motion of all toys from the source video`），仅替换备注要求改动的鞋子/服饰/背景；② **变形/折叠双形态玩具换品 & 同款异色多件同框防串色**：即便需换新产品，若产品具有闭合/展开双形态（如篮球变形机器人、蛋形变形恐龙、折叠飞碟球）且单张 `product_clean` 仅展示**完全展开形态**（如站立机器人、展开六瓣飞碟），逐镜核对 `contact_sheet.jpg`——凡原片处于**闭合球体/外壳初始或收拢过渡阶段**（尚未露出展开后的机器人头肢结构），或**画面同框存在多个同款不同色产品（如红/绿/玫粉多球同框）且目标颜色主体在本镜处于折叠圆球态、另一颜色同款正处于展开飞碟态**的镜头，**必须**从该镜 `reference_images` 移除展开态产品图（设 `[]` 走 `v2v` 或仅挂角色图，否则 H3 会按 2D 展开花瓣形状把参考图颜色错染到另一颜色的展开飞碟上导致“1-3秒自己换色”，`remake-submit-plan` 也会直接拦截），且闭合阶段提示词**严禁**提前堆砌头盔/护目镜/手臂/大腿/脚掌等展开态肢体词，仅按当前可见形态与各自真实颜色描述；仅在目标主体已展开露出对应结构且无异色同款展开态冲突的镜头才挂靠展开态 `product_clean` 图并复用完整 `<Subject 1>` 定义；",
-        "   - **产品尺寸与景别细节分级铁律（严防小件中远景膨胀 2 倍，同时严防产品退化为无纹理光面纯色剪影）**：① **跨镜 `<Subject 1>` 模具与尺寸 100% 恒定**：所有挂靠了产品图（含 `<Picture 1>`）的镜头在 `subject_definitions` 的 `<Subject 1>` 中必须**逐字复用完全一致的完整定义 = 英文物理尺寸锚点 + 产品标志性模具结构/表面凹槽纹理/花瓣棱面/发光灯环特征**（优先忠实转译上方「产品真实尺寸锚点」；对于 ≤8cm 小件如 5.5cm 弹力球，**严禁**用「半张猫脸/大半手掌」等宽泛易放大类比，必须用紧凑参照物如 `ping-pong-ball sized, smaller than a cat's paw, fits easily inside a closed fist`；**严禁**只在特写镜写模具纹理/灯环而在中远景镜的 `<Subject 1>` 中删减模具外观特征）；② **景别细节分级**：近景/手持特写与宠物低头贴近嗅闻的中近景，自然呈现产品的模具凹槽、纹理与灯环特征；中远景与远景快速运动镜保持与 `<Picture 1>` 一致的模具表面结构与远距自然柔和质感（如 `retaining its signature molded surface pattern and subtle LED accent naturally at distance without artificial zoom`），**严禁**写 `clearly visible` / `crisp macro detail` 强迫模型为画清微细节把小件放大 2 倍，同时**绝对严禁**写 `sphere silhouette` / `purely as a ... silhouette` / `strictly as a ... silhouette` / `plain smooth featureless` 等纯轮廓无纹理剪影词（否则会直接抹除 `<Picture 1>` 模具特征退化成光面纯色假球，`remake-submit-plan` 会直接拦截报错）；③ 每镜 `detailed_description` 显式写死 `strictly match the exact physical scale and screen footprint of the original object in the source video, keeping rigid consistent product proportions across every frame and shot without shrinking or enlarging`；",
-        "   - **空镜/产品出画镜防脑补铁律**：逐镜核对 `contact_sheet.jpg`，若某镜原片中**产品已完全出画或从未出现**（如纯空地板过渡、纯环境镜、纯宠物/人物反应镜），① 必须将产品图从该镜 `reference_images` 移除（若该镜也无替换主角/宠物，直接设 `reference_images: []`，后端自动路由至 H3 原生无图 `v2v` 模式）；② 该镜 `prompt` 中**严禁**出现 `<Picture 1>`、`<Subject 1>`、产品名或「弹飞/出画后飞碟」等词汇，仅描述真实在画场景并显式写 `empty floor with no toy or product visible in frame`；",
-        "   - 每镜固定 `steps: 25, width: 736, height: 1280, enabled: true`，忠实还原原片动作节奏与手部交互，末尾加去 AI 质感后缀：`Authentic raw unedited iPhone natural low-saturation tones, crisp realistic texture, subtle smartphone camera grain, zero over-saturated AI look, zero text, zero watermarks.`；",
+        f"3. **一次性写入 `{plan_path}`**（保留 `plan_draft.json` 中每个镜头的 `shot_id` / `source_video` / `total_frames`——尤其 `<1.15s` 快切短镜保持 `total_frames: 22`，禁擅自改大到 `39` 帧，禁留 `TODO`）：",
+        "   - **6 段纯英文 `Ref2VA` 结构（按序）**：`subject_definitions` → `summary` → `retention_analysis` → `detailed_description` → `overall_soundscape` → `non_diegetic_music: N/A`；",
+        remix_rule_line,
+        *product_rule_bullets,
+        "   - 每镜固定 `steps: 25, width: 736, height: 1280, enabled: true`，末尾加去 AI 质感后缀：`Authentic raw unedited iPhone natural low-saturation tones, crisp realistic texture, subtle smartphone camera grain, zero over-saturated AI look, zero text, zero watermarks.`；",
         f"   - {audio_rule_line}",
-        "   - 补全 `subtitle`（欧美 TikTok 风格简短英文 `hook_text` 与 `cta_text`，`cta_duration_sec: 2.0`；若备注要求不加字则设 `enabled: false`）。",
-        "   - **精简 `RemakePlan` 字段清单**：`{job_id, mode(\"swap\"|\"remix\"), audio_source(\"generated\"|\"source\"|\"mix\"|\"product_sfx\"), audio_dedupe(bool), product_sfx_path(str), product_sfx_volume(0.9), character_t2i(null|{prompt,output_path,width,height,steps,cfg,seed}), shots:[{shot_id,source_video,total_frames,prompt,reference_images,seed:0,steps:25,width:736,height:1280,enabled:true,audio_source(\"inherit\"|\"source\"|\"generated\"|\"mix\"|\"product_sfx\"),source_audio_volume:1.0,generated_audio_volume,product_sfx_volume:0.9,product_sfx_align:\"energy_gate\"}], subtitle:{enabled,hook_text,cta_text,cta_duration_sec:2.0,bgm_path:\"\",bgm_volume,native_audio_volume}, notes}`。",
-        f"4. **校验并入队**：执行 `uv --directory \"{repo_root}\" run drama-studio remake-submit-plan {job_id}`，确认退出码为 0 即完成（若校验报错，立即修正 `plan.json` 并重试）。若遇无法修复的素材损坏，运行 `uv --directory \"{repo_root}\" run drama-studio remake-fail {job_id} --reason \"<简明原因>\"`。",
+        "   - 补全 `subtitle`（欧美 TikTok 风格简短英文 `hook_text` / `cta_text`，`cta_duration_sec: 2.0`；若备注要求不加字则设 `enabled: false`）。",
+        "   - **精简 `RemakePlan` Schema**：`{job_id, mode(\"swap\"|\"remix\"), audio_source(\"generated\"|\"source\"|\"mix\"|\"product_sfx\"), audio_dedupe(bool), product_sfx_path(str), product_sfx_volume(0.9), product_anchor(str), character_t2i(null|{prompt,output_path,width,height,steps,cfg,seed}), shots:[{shot_id,source_video,total_frames,prompt,reference_images,seed:0,steps:25,width:736,height:1280,enabled:true,audio_source(\"inherit\"|\"source\"|\"generated\"|\"mix\"|\"product_sfx\"),source_audio_volume:1.0,generated_audio_volume,product_sfx_volume:0.9,product_sfx_align:\"energy_gate\"}], subtitle:{enabled,hook_text,cta_text,cta_duration_sec:2.0,bgm_path:\"\",bgm_volume,native_audio_volume}, notes}`。",
+        f"4. **校验并入队**：执行 `uv --directory \"{repo_root}\" run --no-sync drama-studio remake-submit-plan {job_id}`，确认退出码为 0 即完成（校验报错立即修正重试）。无法修复素材损坏时运行 `uv --directory \"{repo_root}\" run --no-sync drama-studio remake-fail {job_id} --reason \"<简明原因>\"`。",
     ]
     if _resolve_dispatch_mode(dispatch_mode) == "worker":
         lines.append(
@@ -1213,6 +1247,12 @@ def _trigger_orca_worker_for_job(
 
     chosen_model = (model if model is not None else config.REMAKE_AGENT_WORKER_MODEL).strip()
     chosen_effort = (effort if effort is not None else config.REMAKE_AGENT_WORKER_EFFORT).strip()
+    # 复杂长视频（>=8 镜）或变形玩具多阶段任务自动升档至 high 推理，降低后半程跨镜漏词率
+    if effort is None and chosen_model and chosen_effort.lower() in ("medium", "low"):
+        shots_total = int(job.get("shots_total") or 0)
+        pa = str(job.get("product_action") or "swap_product").strip()
+        if shots_total >= 8 or pa == "transforming_swap":
+            chosen_effort = "high"
     receipt = start_managed_orca_worker(
         task_title=f"复刻接单 {job_id}",
         spec_file=prompt_file,
@@ -1333,11 +1373,12 @@ def trigger_orca_agent_for_job(
         brief_path = (root / (job.get("analysis_brief_rel") or "analysis_brief.md")).resolve().as_posix()
         draft_path = (root / "plan_draft.json").resolve().as_posix()
         contact_path = (root / (job.get("contact_sheet_rel") or "contact_sheet.jpg")).resolve().as_posix()
-        product_path = (root / (job.get("product_image_rel") or "input/product.png")).resolve().as_posix()
+        raw_prod_rel = str(job.get("product_image_rel") or "").strip()
+        product_part = f" 、 {(root / raw_prod_rel).resolve().as_posix()}" if raw_prod_rel else ""
         cli_prompt = (
             f"【复刻接单】{job_id} | {title_clean}（{mode_short}）"
             f" 请在第1轮一次性并行 read_file 读取 "
-            f"{prompt_file.resolve().as_posix()} 、 {brief_path} 、 {draft_path} 、 {contact_path} 、 {product_path} "
+            f"{prompt_file.resolve().as_posix()} 、 {brief_path} 、 {draft_path} 、 {contact_path}{product_part} "
             f"（若任务指令要求听原片音频则同时读取），严格遵循任务指令自主完成写词与入队，严禁翻查项目源码或读取整条mp4，不要反问。"
         )
     else:

@@ -1,6 +1,6 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatBytes, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
-import { switchView } from "./auth.js?v=1.25.1";
-import { getMyDoneJobsForFeedback } from "./feedback.js?v=1.25.1";
+import { $, buildPageNumbers, escapeHtml, fetchJson, formatBytes, formatTime, isAdmin, showToast, state } from "./state.js?v=1.27.1";
+import { switchView } from "./auth.js?v=1.27.1";
+import { getMyDoneJobsForFeedback } from "./feedback.js?v=1.27.1";
 
 /**
  * 板块 2.9：视频配音工坊（本地 Kokoro-82M 真人英文 TTS + UVR5 保原产品声 + AI 看视频写脚本）。
@@ -65,7 +65,7 @@ export function renderDubRemakeJobOptions() {
   if (sel.dataset.optSig !== sig) {
     sel.dataset.optSig = sig;
     sel.innerHTML = [
-      `<option value="">-- 选择成片库视频（优先纯净版方便叠英文字幕）--</option>`,
+      `<option value="">点击选择成片库视频（优先纯净版方便叠英文字幕）</option>`,
       ...doneJobs.map(
         (j) =>
           `<option value="${escapeHtml(j.job_id)}">${escapeHtml(j.title || j.job_id)}（${escapeHtml(j.submitter || "同事")} · ${formatTime(j.created_at)}）</option>`
@@ -92,6 +92,69 @@ export function readDubLinesFromDom() {
   }));
 }
 
+export function renderDubGlobalVoiceSelect() {
+  const sel = $("selDubGlobalVoice");
+  if (!sel) return;
+  const voices = getDubVoicesCatalog();
+  const sig = voices.map((v) => `${v.id}:${v.label}`).join("|");
+  if (sel.dataset.optSig !== sig) {
+    sel.dataset.optSig = sig;
+    sel.innerHTML = voices
+      .map((v) => `<option value="${escapeHtml(v.id)}">主音色：${escapeHtml(v.label)}</option>`)
+      .join("");
+  }
+  const firstVoice = state.dubDraftLines?.[0]?.voice || "af_heart";
+  if (voices.some((v) => v.id === firstVoice)) {
+    sel.value = firstVoice;
+  }
+}
+
+export function syncDubImportCardVisibility() {
+  const form = $("dubCreateForm");
+  const topBar = $("dubTopProjectBar");
+  const btnToggle = $("btnToggleDubImport");
+  const hasActive = Boolean(state.dubActiveId);
+  const myDrafts = (state.dubJobs || []).filter(
+    (j) => j.status === "draft" && (!isAdmin() || j.owner_user_id === state.user?.user_id)
+  );
+  const showTopBar = hasActive || myDrafts.length > 0;
+  topBar?.classList.toggle("hidden", !showTopBar);
+  const showImportForm = !hasActive || Boolean(state.dubImportExpanded);
+  form?.classList.toggle("hidden", !showImportForm);
+  if (btnToggle) {
+    btnToggle.textContent = showImportForm && hasActive ? "收起导入面板" : "+ 导入其他视频";
+  }
+}
+
+export function syncDubMixSummaryUI() {
+  const sumEl = $("dubMixSummaryText");
+  const detailEl = $("dubMixDetail");
+  const toggleLbl = $("dubMixToggleLabel");
+  const toggleBtn = $("btnToggleDubMix");
+  const bgVal = $("selDubMixBgMode")?.value || "keep_all";
+  const duckVal = $("selDubDuckLevel")?.value || "medium";
+  const burn = $("chkDubBurnSubs")?.checked !== false;
+  const bgMap = {
+    keep_all: "保留原产品声",
+    strip_vocals: "UVR5 去旧人声留产品声",
+    mute_bg: "静音原声",
+  };
+  const duckMap = {
+    light: "轻度闪避",
+    medium: "柔和闪避",
+    strong: "强力闪避",
+    none: "不闪避",
+  };
+  if (sumEl) {
+    const duckPart = bgVal === "mute_bg" ? "" : `（${duckMap[duckVal] || "柔和闪避"}）`;
+    sumEl.textContent = `${bgMap[bgVal] || "保留原产品声"}${duckPart} · ${burn ? "烧录英文字幕" : "不烧录字幕"}`;
+  }
+  const open = Boolean(state.dubMixExpanded);
+  detailEl?.classList.toggle("hidden", !open);
+  if (toggleLbl) toggleLbl.textContent = open ? "收起" : "展开微调";
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
 export function renderDubLinesEditor() {
   const list = $("dubLinesList");
   const empty = $("dubLinesEmpty");
@@ -99,6 +162,10 @@ export function renderDubLinesEditor() {
   if (!list || !empty) return;
   const lines = state.dubDraftLines || [];
   if (cnt) cnt.textContent = String(lines.length);
+  renderDubGlobalVoiceSelect();
+  if ($("btnToggleDubLineAdv")) {
+    $("btnToggleDubLineAdv").textContent = state.dubLineAdvOpen ? "收起时间/角色微调" : "时间/角色微调";
+  }
   if (!lines.length) {
     list.innerHTML = "";
     empty.classList.remove("hidden");
@@ -106,6 +173,10 @@ export function renderDubLinesEditor() {
   }
   empty.classList.add("hidden");
   const voices = getDubVoicesCatalog();
+  const distinctSpeakers = new Set(lines.map((l) => (l.speaker || "Host").trim()));
+  const multiSpeaker = distinctSpeakers.size > 1;
+  const advCls = state.dubLineAdvOpen ? "" : "hidden";
+
   list.innerHTML = lines
     .map((ln, idx) => {
       const voiceOpts = voices
@@ -114,21 +185,26 @@ export function renderDubLinesEditor() {
             `<option value="${escapeHtml(v.id)}" ${v.id === (ln.voice || "af_heart") ? "selected" : ""}>${escapeHtml(v.label)}</option>`
         )
         .join("");
+      const spTag = multiSpeaker ? ` · ${escapeHtml(ln.speaker || "Host")}` : "";
+      const timeTag = `${Number(ln.start_sec || 0).toFixed(1)}s`;
       return `
         <div class="dub-line-row" data-line-idx="${idx}">
-          <div class="dub-line-top">
-            <span class="dub-line-num">L${String(idx + 1).padStart(2, "0")}</span>
-            <input type="text" class="dub-line-speaker" maxlength="20" value="${escapeHtml(ln.speaker || "Host")}" placeholder="角色名" title="角色名称（如 Maya / Alex）" />
-            <select class="dub-line-voice" aria-label="配音音色">${voiceOpts}</select>
+          <div class="dub-line-adv-row ${advCls}">
+            <label class="muted-small">角色</label>
+            <input type="text" class="dub-line-speaker" maxlength="20" value="${escapeHtml(ln.speaker || "Host")}" placeholder="角色名" />
+            <select class="dub-line-voice" aria-label="单句配音音色">${voiceOpts}</select>
             <label class="muted-small">开始(s)</label>
-            <input type="number" class="dub-line-num-inp dub-line-start" min="0" step="0.1" value="${Number(ln.start_sec || 0).toFixed(1)}" title="开始说话秒数" />
+            <input type="number" class="dub-line-num-inp dub-line-start" min="0" step="0.1" value="${Number(ln.start_sec || 0).toFixed(1)}" />
             <label class="muted-small">语速</label>
-            <input type="number" class="dub-line-num-inp dub-line-speed" min="0.75" max="1.45" step="0.05" value="${Number(ln.speed || 1.0).toFixed(2)}" title="语速 0.75~1.45" />
-            <button type="button" class="btn-secondary btn-xs btn-dub-preview-line" data-line-idx="${idx}" title="0.5 秒本地试听本句真人声音">▶ 试听</button>
-            <button type="button" class="text-action danger btn-dub-del-line" data-line-idx="${idx}" title="删除本句">×</button>
+            <input type="number" class="dub-line-num-inp dub-line-speed" min="0.75" max="1.45" step="0.05" value="${Number(ln.speed || 1.0).toFixed(2)}" />
           </div>
-          <div class="dub-line-bottom">
-            <textarea class="dub-line-text" rows="2" maxlength="360" placeholder="输入地道英文带货台词...">${escapeHtml(ln.text || "")}</textarea>
+          <div class="dub-line-simple-row">
+            <span class="dub-line-badge" title="点击右上角「时间/角色微调」可单独调整本句秒数与角色">L${String(idx + 1).padStart(2, "0")} · ${timeTag}${spTag}</span>
+            <textarea class="dub-line-text" rows="1" maxlength="360" placeholder="输入地道英文带货台词...">${escapeHtml(ln.text || "")}</textarea>
+            <div class="dub-line-simple-actions">
+              <button type="button" class="btn-secondary btn-xs btn-dub-preview-line" data-line-idx="${idx}" title="0.5 秒本地试听本句真人声音">试听</button>
+              <button type="button" class="text-action danger btn-dub-del-line" data-line-idx="${idx}" title="删除本句">×</button>
+            </div>
           </div>
         </div>
       `;
@@ -193,12 +269,15 @@ export function openDubbingProjectInEditor(job, { forceReloadLines = false } = {
       ? peaks
           .map(
             (p) =>
-              `<button type="button" class="dub-peak-chip" data-peak-start="${Number(p.start_sec).toFixed(2)}" title="点击跳至 ${Number(p.start_sec).toFixed(1)}s 试听此段产品原声（峰值 ${p.peak_db} dBFS，建议留白透出产品声）">🔊 ${Number(p.start_sec).toFixed(1)}~${Number(p.end_sec).toFixed(1)}s</button>`
+              `<button type="button" class="dub-peak-chip" data-peak-start="${Number(p.start_sec).toFixed(2)}" title="点击跳至 ${Number(p.start_sec).toFixed(1)}s 试听此段产品原声（峰值 ${p.peak_db} dBFS，建议留白透出产品声）">峰值 ${Number(p.start_sec).toFixed(1)}~${Number(p.end_sec).toFixed(1)}s</button>`
           )
           .join("")
       : `<span class="muted-small">无明显高能瞬态峰值，全段均可自然排布台词</span>`;
   }
 
+  if (switched) {
+    state.dubImportExpanded = false;
+  }
   if (switched || forceReloadLines) {
     state.dubDraftLines = Array.isArray(job.lines) ? job.lines.map((x) => ({ ...x })) : [];
     state.dubDirty = false;
@@ -212,8 +291,11 @@ export function openDubbingProjectInEditor(job, { forceReloadLines = false } = {
     if ($("lblDubBgVol")) $("lblDubBgVol").textContent = Number(job.bg_volume ?? 1.0).toFixed(2);
     if ($("chkDubBurnSubs")) $("chkDubBurnSubs").checked = job.burn_subtitles !== false;
     if ($("selDubScriptStyle")) $("selDubScriptStyle").value = job.script_style || "solo_hook";
+    if ($("dubAutoSaveStatus")) $("dubAutoSaveStatus").textContent = "修改自动保存";
     renderDubLinesEditor();
   }
+  syncDubMixSummaryUI();
+  syncDubImportCardVisibility();
 
   // 同步 AI 脚本生成与合成进度横幅
   const aiBanner = $("dubAiStatusBanner");
@@ -299,7 +381,7 @@ export function renderDubLinkedPendingBar() {
   bar.classList.remove("hidden");
   bar.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-      <strong>⏳ 已联动等待复刻出片（${pendingRemakes.length}）：</strong>
+      <strong>已联动等待复刻出片（${pendingRemakes.length}）：</strong>
       <div class="dub-pending-link-chips">${pills}</div>
       <span class="muted-small">出片后将自动载入下方工作台并写好英文脚本初稿，方便直接试听改词</span>
     </div>
@@ -316,30 +398,29 @@ export function renderDubGallery() {
   const allJobs = state.dubJobs || [];
   renderDubLinkedPendingBar();
 
-  // 未合成草稿只展示在「+ 配音制作台」暂存条中，绝不污染「配音成片库」
+  // 未合成草稿只展示在「+ 配音制作台」顶部切换条中，绝不污染「配音成片库」
   const draftJobs = allJobs.filter((j) => j.status === "draft" && (!isAdmin() || j.owner_user_id === state.user?.user_id));
   const draftBar = $("dubDraftBar");
   if (draftBar) {
     if (!draftJobs.length) {
-      draftBar.classList.add("hidden");
-      draftBar.innerHTML = "";
+      draftBar.innerHTML = `<span class="muted-small">当前正在编辑已合成项目</span>`;
     } else {
-      draftBar.classList.remove("hidden");
       draftBar.innerHTML =
-        `<span style="font-weight:600;color:#334155;">待合成草稿（${draftJobs.length}，试听改词后点击「一键合成」即进入成片库）：</span>` +
+        `<span style="font-weight:600;color:#334155;">待合成项目（${draftJobs.length}）：</span>` +
         draftJobs
           .slice(0, 8)
           .map((d) => {
-            const linkedPrefix = d.source_remake_job_id ? "🎙️ " : "";
+            const linkedPrefix = d.source_remake_job_id ? "[联动] " : "";
             const lineBadge =
               d.script_status === "generating"
                 ? "AI写词中..."
                 : `${(d.lines || []).length}句`;
-            return `<span class="dub-draft-chip ${d.dub_id === state.dubActiveId ? "active" : ""}" data-dub-draft-open="${escapeHtml(d.dub_id)}" title="点击在工作台编辑英文脚本并试听合成"><span>${linkedPrefix}${escapeHtml(d.title || d.dub_id)} · ${lineBadge}</span><button type="button" class="dub-draft-del" data-dub-draft-del="${escapeHtml(d.dub_id)}" title="删除草稿">×</button></span>`;
+            return `<span class="dub-draft-chip ${d.dub_id === state.dubActiveId ? "active" : ""}" data-dub-draft-open="${escapeHtml(d.dub_id)}" title="点击切换编辑该视频的英文脚本"><span>${linkedPrefix}${escapeHtml(d.title || d.dub_id)} · ${lineBadge}</span><button type="button" class="dub-draft-del" data-dub-draft-del="${escapeHtml(d.dub_id)}" title="删除草稿">×</button></span>`;
           })
           .join("");
     }
   }
+  syncDubImportCardVisibility();
 
   // 「配音成片库」仅统计与展示已发起合成 / 已出片的作品（不含 draft 草稿）
   const galleryJobs = allJobs.filter((j) => j.status !== "draft");
@@ -557,8 +638,10 @@ export async function openDubbingForRemakeJob(remakeJobId, linkedDubId = "") {
   }
 
   state.dubActiveId = "";
+  state.dubImportExpanded = true;
   state.dubDismissedAutoOpen = true;
   $("dubEditorWrap")?.classList.add("hidden");
+  syncDubImportCardVisibility();
   switchView("dubbing", { preserveDubDismiss: true });
   switchDubSubtab("studio");
   renderDubRemakeJobOptions();
@@ -568,11 +651,24 @@ export async function openDubbingForRemakeJob(remakeJobId, linkedDubId = "") {
     const parts = rjob ? [(rjob.product_size_spec || "").trim(), (rjob.note || "").trim()].filter(Boolean) : [];
     $("inpDubProductBrief").value = parts.join("；");
   }
-  showToast("已选中该成片，点击「导入视频并分析发声点」即可开始配音！");
+  showToast("已选中该成片，点击「导入并进入配音台」即可开始配音！");
 }
 
 export function bindDubbingEvents() {
   // 视频配音工坊交互事件
+  $("btnToggleDubImport")?.addEventListener("click", () => {
+    state.dubImportExpanded = !state.dubImportExpanded;
+    syncDubImportCardVisibility();
+  });
+  $("btnToggleDubLineAdv")?.addEventListener("click", () => {
+    state.dubDraftLines = readDubLinesFromDom();
+    state.dubLineAdvOpen = !state.dubLineAdvOpen;
+    renderDubLinesEditor();
+  });
+  $("btnToggleDubMix")?.addEventListener("click", () => {
+    state.dubMixExpanded = !state.dubMixExpanded;
+    syncDubMixSummaryUI();
+  });
   $("dubLinkedPendingBar")?.addEventListener("click", (e) => {
     if (e.target.closest("[data-go-remake-tasks]")) {
       switchView("tasks");
@@ -619,17 +715,18 @@ export function bindDubbingEvents() {
     try {
       const created = await fetchJson("/api/dubbing/jobs", { method: "POST", body: fd });
       state.dubFile = null;
+      state.dubImportExpanded = false;
       state.dubDismissedAutoOpen = false;
       if ($("inpDubVideoFile")) $("inpDubVideoFile").value = "";
       $("dubPickedFileHint")?.classList.add("hidden");
       await loadDubbingJobs();
       openDubbingProjectInEditor(created, { forceReloadLines: true });
-      showToast("视频已导入并完成产品发声点体检，现在可点 AI 写脚本或手填台词！");
+      showToast("视频已进入配音台，可点 AI 写英文脚本或直接输入台词！");
     } catch (err) {
       showToast(`导入失败：${err.message}`);
     } finally {
       btn.disabled = false;
-      btn.textContent = "导入视频并分析发声点";
+      btn.textContent = "导入并进入配音台";
     }
   });
   $("dubPeaksChips")?.addEventListener("click", (e) => {
@@ -656,31 +753,6 @@ export function bindDubbingEvents() {
   $("inpDubBgVol")?.addEventListener("input", (e) => {
     if ($("lblDubBgVol")) $("lblDubBgVol").textContent = Number(e.target.value || 1.0).toFixed(2);
   });
-  $("btnDubAddLine")?.addEventListener("click", () => {
-    state.dubDraftLines = readDubLinesFromDom();
-    const last = state.dubDraftLines[state.dubDraftLines.length - 1];
-    const nextStart = last ? Number(last.start_sec || 0) + 2.5 : 0.2;
-    state.dubDraftLines.push({
-      line_id: `L${String(state.dubDraftLines.length + 1).padStart(2, "0")}`,
-      speaker: last?.speaker || "Host",
-      voice: last?.voice || "af_heart",
-      start_sec: Number(nextStart.toFixed(1)),
-      speed: 1.05,
-      volume: 1.0,
-      text: "",
-    });
-    state.dubDirty = true;
-    renderDubLinesEditor();
-  });
-  $("btnDubAddDuoTpl")?.addEventListener("click", () => {
-    state.dubDraftLines = [
-      { line_id: "L01", speaker: "Maya", voice: "af_heart", start_sec: 0.2, speed: 1.05, volume: 1.0, text: "Wait, stop scrolling—have you seen what this thing actually does?" },
-      { line_id: "L02", speaker: "Alex", voice: "am_michael", start_sec: 3.4, speed: 1.05, volume: 1.0, text: "No way! Listen to that sound—my pet would go totally crazy for this." },
-      { line_id: "L03", speaker: "Maya", voice: "af_heart", start_sec: 7.2, speed: 1.05, volume: 1.0, text: "Right? Grab yours in the orange cart before it sells out!" },
-    ];
-    state.dubDirty = true;
-    renderDubLinesEditor();
-  });
   const buildDubSavePayload = () => ({
     lines: readDubLinesFromDom().filter((x) => x.text),
     bg_mode: $("selDubMixBgMode")?.value || "keep_all",
@@ -691,21 +763,65 @@ export function bindDubbingEvents() {
     product_brief: $("inpDubProductBrief")?.value.trim() ?? "",
     script_style: $("selDubScriptStyle")?.value || "solo_hook",
   });
-  $("btnDubSaveDraft")?.addEventListener("click", async () => {
+
+  const scheduleDubAutoSave = () => {
     if (!state.dubActiveId) return;
-    try {
-      const updated = await fetchJson(`/api/dubbing/jobs/${encodeURIComponent(state.dubActiveId)}/script`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildDubSavePayload()),
-      });
-      state.dubDirty = false;
-      await loadDubbingJobs();
-      openDubbingProjectInEditor(updated, { forceReloadLines: true });
-      showToast("配音草稿已保存");
-    } catch (err) {
-      showToast(`保存失败：${err.message}`);
-    }
+    state.dubDirty = true;
+    const statusEl = $("dubAutoSaveStatus");
+    if (statusEl) statusEl.textContent = "待自动保存...";
+    clearTimeout(state.dubAutoSaveTimer);
+    const targetId = state.dubActiveId;
+    state.dubAutoSaveTimer = setTimeout(async () => {
+      if (!state.dubActiveId || state.dubActiveId !== targetId) return;
+      try {
+        if (statusEl) statusEl.textContent = "自动保存中...";
+        await fetchJson(`/api/dubbing/jobs/${encodeURIComponent(targetId)}/script`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(buildDubSavePayload()),
+        });
+        if (state.dubActiveId === targetId) {
+          state.dubDirty = false;
+          if (statusEl) statusEl.textContent = "已自动保存";
+        }
+      } catch {
+        if (statusEl) statusEl.textContent = "自动保存稍后重试";
+      }
+    }, 850);
+  };
+
+  $("selDubGlobalVoice")?.addEventListener("change", (e) => {
+    const pickedVoice = e.target.value || "af_heart";
+    state.dubDraftLines = readDubLinesFromDom().map((ln) => ({ ...ln, voice: pickedVoice }));
+    renderDubLinesEditor();
+    scheduleDubAutoSave();
+    showToast("已将全篇台词统一切换为新音色");
+  });
+  for (const id of ["selDubMixBgMode", "selDubDuckLevel", "chkDubBurnSubs"]) {
+    $(id)?.addEventListener("change", () => {
+      syncDubMixSummaryUI();
+      scheduleDubAutoSave();
+    });
+  }
+  $("inpDubVoiceVol")?.addEventListener("change", () => scheduleDubAutoSave());
+  $("inpDubBgVol")?.addEventListener("change", () => scheduleDubAutoSave());
+
+  $("btnDubAddLine")?.addEventListener("click", () => {
+    state.dubDraftLines = readDubLinesFromDom();
+    const last = state.dubDraftLines[state.dubDraftLines.length - 1];
+    const nextStart = last ? Number(last.start_sec || 0) + 2.5 : 0.2;
+    const globalVoice = $("selDubGlobalVoice")?.value || last?.voice || "af_heart";
+    state.dubDraftLines.push({
+      line_id: `L${String(state.dubDraftLines.length + 1).padStart(2, "0")}`,
+      speaker: last?.speaker || "Host",
+      voice: globalVoice,
+      start_sec: Number(nextStart.toFixed(1)),
+      speed: 1.05,
+      volume: 1.0,
+      text: "",
+    });
+    state.dubDirty = true;
+    renderDubLinesEditor();
   });
   $("btnDubRunAiScript")?.addEventListener("click", async () => {
     if (!state.dubActiveId) return;
@@ -755,7 +871,10 @@ export function bindDubbingEvents() {
     }
   });
   $("dubLinesList")?.addEventListener("input", () => {
-    state.dubDirty = true;
+    scheduleDubAutoSave();
+  });
+  $("dubLinesList")?.addEventListener("change", () => {
+    scheduleDubAutoSave();
   });
   $("dubLinesList")?.addEventListener("click", async (e) => {
     const delBtn = e.target.closest(".btn-dub-del-line");
@@ -764,8 +883,8 @@ export function bindDubbingEvents() {
       const idx = Number(delBtn.dataset.lineIdx);
       if (Number.isFinite(idx) && idx >= 0 && idx < state.dubDraftLines.length) {
         state.dubDraftLines.splice(idx, 1);
-        state.dubDirty = true;
         renderDubLinesEditor();
+        scheduleDubAutoSave();
       }
       return;
     }

@@ -1,10 +1,10 @@
-import { $, FRONTEND_VERSION, escapeHtml, fetchJson, formatTime, isAdmin, setAuthExpiredHandler, showToast, state } from "./state.js?v=1.25.1";
-import { clearTempProduct, clearVideoFile, renderCreateProducts } from "./create.js?v=1.25.1";
-import { loadDubbingJobs, renderDubLinkedPendingBar, renderDubRemakeJobOptions, syncDubSubtabUI } from "./dubbing.js?v=1.25.1";
-import { loadFeedbacks, renderFeedbackJobOptions } from "./feedback.js?v=1.25.1";
-import { clearImgStudioExtraFiles, clearImgZhFiles, closeImgCompareModal, loadImageStudioJobs, renderImageStudioProductOptions, syncImgStudioModeUI, syncImgStudioOwnerControls, syncImgStudioSubtabUI } from "./image_studio.js?v=1.25.1";
-import { closeProductModal, loadProducts, renderProductLibrary } from "./products.js?v=1.25.1";
-import { closeJobDetailModal, loadJobs, releaseCardMedia, renderDoneGrid, renderTasksAndDone, syncDoneOwnerOptions } from "./tasks_done.js?v=1.25.1";
+import { $, FRONTEND_VERSION, escapeHtml, fetchJson, formatTime, isAdmin, setAuthExpiredHandler, showToast, state } from "./state.js?v=1.27.1";
+import { clearTempProduct, clearVideoFile, renderCreateProducts } from "./create.js?v=1.27.1";
+import { loadDubbingJobs, renderDubLinkedPendingBar, renderDubRemakeJobOptions, syncDubSubtabUI } from "./dubbing.js?v=1.27.1";
+import { loadFeedbacks, renderFeedbackJobOptions } from "./feedback.js?v=1.27.1";
+import { clearImgStudioExtraFiles, clearImgZhFiles, closeImgCompareModal, loadImageStudioJobs, renderImageStudioProductOptions, syncImgStudioModeUI, syncImgStudioOwnerControls, syncImgStudioSubtabUI } from "./image_studio.js?v=1.27.1";
+import { closeProductModal, loadProducts, renderProductLibrary } from "./products.js?v=1.27.1";
+import { closeJobDetailModal, loadJobs, releaseCardMedia, renderDoneGrid, renderTasksAndDone, syncDoneOwnerOptions } from "./tasks_done.js?v=1.27.1";
 
 /**
  * 页面导航切换、员工登录/注册门禁、管理员人员管理、接单开关、算力探活与版本更新日志。

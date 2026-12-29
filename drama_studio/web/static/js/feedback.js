@@ -1,6 +1,6 @@
-import { $, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
-import { switchView } from "./auth.js?v=1.25.1";
-import { openJobDetailModal } from "./tasks_done.js?v=1.25.1";
+import { $, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.27.1";
+import { switchView } from "./auth.js?v=1.27.1";
+import { openJobDetailModal } from "./tasks_done.js?v=1.27.1";
 
 /**
  * 板块 3.5：成片问题反馈、AI 质检归因统计与自动修复运维看板。
@@ -135,7 +135,7 @@ export function renderAutofixBar() {
     }
   }
   if (af.git_dirty) {
-    subExtra += ` · ⚠️ 仓库有 ${af.git_dirty_count} 个未提交改动（需先提交才能自动修）`;
+    subExtra += ` · 注意：仓库有 ${af.git_dirty_count} 个未提交改动（需先提交才能自动修）`;
   }
 
   const canRun = !running && pending > 0 && af.ready && !af.git_dirty;
@@ -143,7 +143,7 @@ export function renderAutofixBar() {
   bar.innerHTML = `
     <div class="autofix-bar-left">
       <div class="autofix-bar-title">
-        <span>🤖 ${escapeHtml(af.bot_name || "自动修复运维员")}</span>
+        <span>${escapeHtml(af.bot_name || "自动修复运维员")}</span>
         ${chipHtml}
       </div>
       <div class="autofix-bar-sub">
@@ -176,7 +176,7 @@ export function renderFeedbackStats() {
   const byCat = st.by_category || {};
   const pills = [
     { kind: "all", key: "", label: "全部反馈", num: st.total || 0, cls: "" },
-    { kind: "fix", key: "fixed", label: "✅ 已修复", num: st.fixed_count || 0, cls: "success" },
+    { kind: "fix", key: "fixed", label: "已修复", num: st.fixed_count || 0, cls: "success" },
     { kind: "fix", key: "pending_fix", label: "待系统修复", num: st.pending_code_fix_count || 0, cls: "danger" },
     { kind: "cat", key: "user_note_overload", label: "用户备注过多/越界", num: byCat.user_note_overload || 0, cls: "warn" },
     { kind: "cat", key: "bad_product_asset", label: "产品图/尺寸不规范", num: byCat.bad_product_asset || 0, cls: "warn" },
@@ -238,7 +238,7 @@ export function renderFeedbackList() {
     .map((fb) => {
       const isFixed = Boolean(fb.is_fixed);
       const st = isFixed
-        ? { text: "✅ 已修复", cls: "fixed" }
+        ? { text: "已修复", cls: "fixed" }
         : statusMap[fb.status] || { text: fb.status, cls: "running" };
       const tagsHtml = (fb.issue_tags || [])
         .map((t) => `<span class="fb-issue-pill">${escapeHtml(t)}</span>`)
@@ -298,7 +298,7 @@ export function renderFeedbackList() {
               ? `
             <div class="fb-fix-box">
               <div class="fb-fix-box-head">
-                <span>✅ 系统已修复并上线生效${isAdmin() && fb.fix_commit ? ` <span class="fb-commit-tag">${escapeHtml(fb.fix_commit)}</span>` : ""}</span>
+                <span>系统已修复并上线生效${isAdmin() && fb.fix_commit ? ` <span class="fb-commit-tag">${escapeHtml(fb.fix_commit)}</span>` : ""}</span>
                 ${fb.fixed_at ? `<span class="fb-fix-time">修复于 ${formatTime(fb.fixed_at)}</span>` : ""}
               </div>
               <div>${escapeHtml(fb.fix_summary || "该问题已完成系统升级修复，重新提交新任务即可生效。")}</div>

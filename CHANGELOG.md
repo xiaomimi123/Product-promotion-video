@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-12-29（前端 v1.27.1 · 全面升级接单 AI 稳定架构：显式产品处理开关、Prompt 动态裁剪与跨镜锚点代码化、备注红线预警及质检去重）
+- **显式产品处理方式 3 段开关（`drama_studio/remake_store.py`、`web/routes/remake.py`、`web/static/{remake.html,remake.css,js/state.js,js/create.js}`）**：
+  - 数据库与建单接口新增显式 `product_action`（`swap_product` / `keep_ref_product` / `transforming_swap`）；选择「沿用原片产品」时前端免选/免传产品图、后端直接锁定原生 `v2v`，彻底替代脆弱的中文正则猜测；
+  - 新建页补充常用产品尺寸一键填充胶囊（缓解 81% 尺寸留空问题）及备注框物理红线实时提醒（改机位/落地窗前、跨体型大型犬种、误选换品一键切换）。
+- **接单 AI 瘦身、代码级跨镜锚点装配与复杂单自动升档（`drama_studio/remake_agent.py`、`drama_studio/remake_worker.py`、`drama_studio/remake_store.py`）**：
+  - 消除 `analysis_brief.md` 与 `agent_prompt.md` 大段双份重复规则，并按 `keep_ref_product` / `swap_product` / `transforming_swap` 动态裁剪无关约束；
+  - `RemakePlan` 新增顶层 `product_anchor` 字段，由 `save_remake_plan` 代码级跨镜同步 `<Subject 1>` 模具特征并自动为结构化单品镜头注入单实例防重影句（`zero duplicate foreground copies`）；
+  - 复杂长单（`≥8` 镜）与变形/多形态单自动升级 Worker 推理档位至 `high`。
+- **问题反馈去重与质检归因校准（`drama_studio/remake_store.py`、`drama_studio/remake_qa.py`）**：
+  - 同一任务已有排队/排查中工单或 30 分钟内提交相同标签与描述时自动拦截去重；
+  - 质检取证简报自动识别并显式标出上游输入隐患（尺寸留空、改拍摄角度、大型犬种替换、极端宽幅海报图），并校准客观归因口径。
+
+## 2026-12-29（前端 v1.27.0 · 产品生图与视频配音极简上手升级、产品库标准分页补齐及全站按钮/下拉栏 UI 像素级校准）
+- **产品生图极简 2~3 步上手流程（`drama_studio/web/static/{remake.html,remake.css,js/image_studio.js}`）**：
+  - 「1688 / 中文图直转英文版」简化为「拖图 -> 一键生成」1 步直出，将公英制双标、去水印、比例与清晰度收拢进底部「高级参数微调」动态摘要条；
+  - 「全新生成电商套图」简化为「标准全套5项 / 仅生纯净白底主图 / 3D多角度四视图」3 大直白套餐单选（按需可点开自定义勾选细项），并将多 SKU、文案语言、比例与清晰度收拢进高级折叠抽屉。
+- **视频配音工作台极简瘦身与自动保存（`remake.html`、`remake.css`、`static/js/dubbing.js`）**：
+  - 已有在编项目时自动将顶部导入大表单收拢为单行切换栏（含 `+ 导入其他视频` 开关），新增「主音色」全局统一切换下拉；
+  - 每句台词行默认仅保留「序号秒数标签 + 台词输入框 + 试听 + 删除」（单句角色/秒数/语速收进「时间/角色微调」按需展开），移除冗余手动按钮并支持台词修改 0.8s 自动保存，底部混音滑块区收拢为单行动态摘要 + 右侧主合成按钮。
+- **产品库补齐标准分页与全站按钮/下拉框样式统一（`static/js/products.js`、`remake.css`）**：
+  - 产品库新增每页 `16 / 32 / 48` 款分页、范围计数与跳页（偏好持久化且快捷补尺寸不跳页）；
+  - 补齐 `.btn-sm` / `.btn-xs` 高度定义，统一全站 `<select>` 自定义 SVG 下拉箭头、30px 右侧防遮挡留白及同行按钮/输入框像素级等高对齐。
+
+## 2026-12-29（前端 v1.26.0 · 新建复刻左右双栏「一屏免滚」重构、3 页签完整说明书同步与全站无 Emoji 极简视觉升级）
+- **新建复刻左右双栏一屏布局（`drama_studio/web/static/{remake.html,remake.css,js/create.js,js/state.js}`）**：
+  - 左栏整合「上传参考视频 + 紧凑选品」（38+ 款产品默认展示 2 排 8 格并支持一键展开内滚与即时搜索，已选产品自动前置，彻底消除 8 排商品撑长页面的问题）；
+  - 右栏将高频「复刻方式 + 需求备注」前置，紧接「出片自动送配音工作台」折叠开关，并将低频 4 项音频卡片收拢为单行动态摘要条（点开即改），合并重复说明书入口，桌面端一屏免滚即可提交。
+- **使用说明书同步升级为 3 大分栏页签（`remake.html`、`create.js`）**：新增「原声保护与视频配音联动」与「产品生图与 1688 中文图转英文」专章，修正旧版过时的后期配音描述。
+- **全站清除 Emoji 图标并纳入静态门禁（`remake.html`、`static/js/*.js`、`scripts/check_frontend_static.mjs`、`AGENTS.md`）**：全面移除前端页面中的 Emoji 装饰符号，统一替换为极简 SVG 线条图标与语义胶囊标签，并在静态检查器中永久固化零 Emoji 校验规则。
+
 ## 2026-12-29（前端 v1.25.1 · 新增全员浏览器顶部「🚀 新版本已推送」实时刷新横幅与全量更新必推前端机制）
 - **实时前端更新推送横幅（`drama_studio/web/static/{remake.html,remake.css,js/auth.js,js/main.js}`）**：服务端每次发布新版本后，员工已打开的浏览器标签页在 30 秒内或切回前台时自动在主工作区顶部弹出「🚀 新版本已推送」通知条（显示最新更新标题，支持一键查看更新内容与立即刷新启用）。
 - **一键版本同步脚本与全量更新必推前端铁律（`scripts/bump_frontend_version.py`、`AGENTS.md`、`.agents/skills/remake-autofix-engineer/SKILL.md`）**：确立无论前端、后端、AI 提示词还是自动修复工单变更，一律同步递增 `version.json` 更新日志并主动执行 `remake-safe-restart` 推送至 8767 在线前端。
