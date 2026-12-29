@@ -1,6 +1,6 @@
-import { $, escapeHtml, fetchJson, showToast, state } from "./state.js?v=1.24.0";
-import { getSelectedLibraryProduct, renderCreateProducts } from "./create.js?v=1.24.0";
-import { renderImageStudioProductOptions } from "./image_studio.js?v=1.24.0";
+import { $, escapeHtml, fetchJson, showToast, state } from "./state.js?v=1.25.1";
+import { getSelectedLibraryProduct, renderCreateProducts } from "./create.js?v=1.25.1";
+import { renderImageStudioProductOptions } from "./image_studio.js?v=1.25.1";
 
 /**
  * 板块 3：公司共享产品库、单品尺寸规范与专属音效绑定。

@@ -236,15 +236,20 @@ def test_video_dubbing_studio_kokoro_uvr_and_api_lifecycle(monkeypatch, tmp_path
             ai_fail = ds_dub.mark_dubbing_script_failed(dub_id, "模拟超时")
             assert ai_fail["script_status"] == "failed"
 
-            # 8. 验证活跃任务计数（防止热重启打断正在合成的配音）
+    # 8. 验证活跃任务计数与服务重启 rendering 孤儿任务自愈保护
             ds_dub.update_dubbing_job(dub_id, status="rendering")
             busy = count_active_workbench_tasks()
             assert busy["rendering_dubbings"] == 1
             assert busy["total_busy"] >= 1
-
-            # 9. 清理删除（先将状态恢复为 done 才允许删除，顺带验证 rendering 态防误删保护）
+            # 模拟服务重启时调用 recover_interrupted_dubbing_jobs()：自动解锁为 failed 可重试/可删除
             assert emp1_client.delete(f"/api/dubbing/jobs/{dub_id}").status_code == 400
-            ds_dub.update_dubbing_job(dub_id, status="done")
+            recovered_n = ds_dub.recover_interrupted_dubbing_jobs()
+            assert recovered_n == 1
+            after_rec = ds_dub.get_dubbing_job(dub_id)
+            assert after_rec["status"] == "failed"
+            assert "重启" in after_rec["error_text"]
+
+            # 9. 清理删除
             r_del = emp1_client.delete(f"/api/dubbing/jobs/{dub_id}")
             assert r_del.status_code == 200
             assert len(emp1_client.get("/api/dubbing/jobs").json()) == 0
@@ -326,4 +331,115 @@ def test_sqlite_online_hot_backup_and_dubbing_intermediate_cleanup(monkeypatch, 
     assert done_old["dub_id"] in remaining_ids
     assert draft_new["dub_id"] in remaining_ids
     assert draft_old["dub_id"] not in remaining_ids
+
+
+def test_remake_auto_dubbing_linkage_into_studio(monkeypatch, tmp_path):
+    """验证功能 1：新建复刻勾选『出片后自动送入视频配音工作台』后，成片完成瞬间幂等创建配音工作台草稿（优先纯净版）并自动触发 AI 英文脚本初稿。"""
+    from drama_studio import config as ds_config
+    from drama_studio import dubbing as ds_dub
+    from drama_studio.remake_store import update_remake_job
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "projects" / "remake_jobs")
+    monkeypatch.setattr(ds_config, "DUBBING_JOBS_DIR", tmp_path / "projects" / "dubbing_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "REMAKE_AUTO_AGENT_ENABLED", True)
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+
+    try:
+        ref_vid = tmp_path / "ref_toy.mp4"
+        _make_product_sound_burst_video(ref_vid, duration_sec=4.0)
+        prod_img = tmp_path / "toy_prod.png"
+        Image.new("RGB", (512, 512), (30, 120, 240)).save(prod_img)
+
+        dispatched_calls: list[dict] = []
+
+        def _fake_dispatch_script(dub_id: str, *, style: str = "solo_hook", product_brief: str = "", **kw):
+            dispatched_calls.append({"dub_id": dub_id, "style": style, "product_brief": product_brief})
+            return ds_dub.update_dubbing_job(
+                dub_id,
+                script_status="generating",
+                script_progress_text="AI 正在撰写英文对话初稿...",
+            )
+
+        monkeypatch.setattr(ds_dub, "resolve_orca_bin", lambda: "orca.exe")
+        monkeypatch.setattr(ds_dub, "dispatch_dubbing_script_agent", _fake_dispatch_script)
+
+        with TestClient(app) as client:
+            _register_and_login(client, "admin_link", "pass1234", "管理员")
+            r_sub = client.post(
+                "/api/remake/jobs",
+                data={
+                    "title": "蓝色飞碟球 · 纯换品",
+                    "mode": "swap",
+                    "note": "换浅木地板，突出耐咬发声",
+                    "product_size_spec": "直径约 15cm",
+                    "auto_dubbing": "true",
+                    "auto_dub_style": "duo_dialogue",
+                    "auto_dub_bg_mode": "strip_vocals",
+                    "auto_dub_auto_script": "true",
+                },
+                files={
+                    "reference_video": ("ref_toy.mp4", ref_vid.read_bytes(), "video/mp4"),
+                    "product_image": ("toy_prod.png", prod_img.read_bytes(), "image/png"),
+                },
+            )
+            assert r_sub.status_code == 200, r_sub.text
+            created_rm = r_sub.json()
+            rm_id = created_rm["job_id"]
+            assert created_rm["auto_dubbing"] is True
+            assert created_rm["auto_dub_style"] == "duo_dialogue"
+            assert created_rm["auto_dub_bg_mode"] == "strip_vocals"
+            assert created_rm["auto_dub_auto_script"] is True
+            assert created_rm["linked_dub_id"] == ""
+
+            # 尚未完成渲染时调用 ensure_linked_dubbing_for_remake_job 应返回 None（不提前创建残缺草稿）
+            assert ds_dub.ensure_linked_dubbing_for_remake_job(rm_id) is None
+
+            # 模拟双卡渲染合成出无字幕纯净母版与贴字终稿
+            rdir = remake_job_dir(rm_id)
+            clean_mp4 = rdir / "output" / "remake_clean.mp4"
+            sub_mp4 = rdir / "output" / "remake_subtitled.mp4"
+            clean_mp4.write_bytes(ref_vid.read_bytes())
+            sub_mp4.write_bytes(ref_vid.read_bytes())
+            update_remake_job(
+                rm_id,
+                status="done",
+                output_clean_rel="output/remake_clean.mp4",
+                output_subtitled_rel="output/remake_subtitled.mp4",
+            )
+
+            # 合成完成瞬间自动送入配音工作台（status 严格保持 draft 留给员工改词试听，绝不直接塞进成片库）
+            dub_draft = ds_dub.ensure_linked_dubbing_for_remake_job(rm_id)
+            assert dub_draft is not None
+            assert dub_draft["status"] == "draft"
+            assert dub_draft["source_remake_job_id"] == rm_id
+            assert dub_draft["bg_mode"] == "strip_vocals"
+            assert dub_draft["script_style"] == "duo_dialogue"
+            assert "直径约 15cm" in dub_draft["product_brief"]
+            assert "突出耐咬发声" in dub_draft["product_brief"]
+            assert dub_draft["script_status"] == "generating"
+            assert len(dispatched_calls) == 1
+            assert dispatched_calls[0]["dub_id"] == dub_draft["dub_id"]
+
+            # 再次调用（如执行重合成 recomposite）必须 100% 幂等复用同一配音工作台项目，绝不重复建多条草稿
+            dub_again = ds_dub.ensure_linked_dubbing_for_remake_job(rm_id)
+            assert dub_again is not None
+            assert dub_again["dub_id"] == dub_draft["dub_id"]
+            assert len(dispatched_calls) == 1
+            assert len(client.get("/api/dubbing/jobs").json()) == 1
+
+            # 复刻任务详情已写回 linked_dub_id，方便前端一键打开对应配音工作台
+            updated_rm = client.get(f"/api/remake/jobs/{rm_id}").json()
+            assert updated_rm["linked_dub_id"] == dub_draft["dub_id"]
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+
 

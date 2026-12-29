@@ -1,6 +1,6 @@
-import { $, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.24.0";
-import { switchView } from "./auth.js?v=1.24.0";
-import { openJobDetailModal } from "./tasks_done.js?v=1.24.0";
+import { $, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
+import { switchView } from "./auth.js?v=1.25.1";
+import { openJobDetailModal } from "./tasks_done.js?v=1.25.1";
 
 /**
  * 板块 3.5：成片问题反馈、AI 质检归因统计与自动修复运维看板。

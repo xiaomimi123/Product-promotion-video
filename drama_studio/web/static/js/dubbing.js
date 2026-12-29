@@ -1,6 +1,6 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatBytes, formatTime, isAdmin, showToast, state } from "./state.js?v=1.24.0";
-import { switchView } from "./auth.js?v=1.24.0";
-import { getMyDoneJobsForFeedback } from "./feedback.js?v=1.24.0";
+import { $, buildPageNumbers, escapeHtml, fetchJson, formatBytes, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
+import { switchView } from "./auth.js?v=1.25.1";
+import { getMyDoneJobsForFeedback } from "./feedback.js?v=1.25.1";
 
 /**
  * 板块 2.9：视频配音工坊（本地 Kokoro-82M 真人英文 TTS + UVR5 保原产品声 + AI 看视频写脚本）。
@@ -193,7 +193,7 @@ export function openDubbingProjectInEditor(job, { forceReloadLines = false } = {
       ? peaks
           .map(
             (p) =>
-              `<span class="dub-peak-chip" title="峰值 ${p.peak_db} dBFS，建议此段留白透出产品声">🔊 ${Number(p.start_sec).toFixed(1)}~${Number(p.end_sec).toFixed(1)}s</span>`
+              `<button type="button" class="dub-peak-chip" data-peak-start="${Number(p.start_sec).toFixed(2)}" title="点击跳至 ${Number(p.start_sec).toFixed(1)}s 试听此段产品原声（峰值 ${p.peak_db} dBFS，建议留白透出产品声）">🔊 ${Number(p.start_sec).toFixed(1)}~${Number(p.end_sec).toFixed(1)}s</button>`
           )
           .join("")
       : `<span class="muted-small">无明显高能瞬态峰值，全段均可自然排布台词</span>`;
@@ -203,6 +203,7 @@ export function openDubbingProjectInEditor(job, { forceReloadLines = false } = {
     state.dubDraftLines = Array.isArray(job.lines) ? job.lines.map((x) => ({ ...x })) : [];
     state.dubDirty = false;
     state.dubActiveTrack = job.status === "done" && job.output_video_rel ? "out" : "src";
+    if ($("inpDubProductBrief")) $("inpDubProductBrief").value = job.product_brief || "";
     if ($("selDubMixBgMode")) $("selDubMixBgMode").value = job.bg_mode || "keep_all";
     if ($("selDubDuckLevel")) $("selDubDuckLevel").value = job.duck_level || "medium";
     if ($("inpDubVoiceVol")) $("inpDubVoiceVol").value = String(job.voice_volume ?? 1.15);
@@ -247,19 +248,73 @@ export function openDubbingProjectInEditor(job, { forceReloadLines = false } = {
   syncDubPlayerVideo(job);
 }
 
+export function renderDubLinkedPendingBar() {
+  const bar = $("dubLinkedPendingBar");
+  const navBadge = $("navDubbingBadge");
+  const myUid = state.user?.user_id || "";
+  const pendingRemakes = (state.jobs || []).filter(
+    (j) =>
+      j.auto_dubbing &&
+      j.status !== "done" &&
+      j.status !== "failed" &&
+      (!isAdmin() || !myUid || j.owner_user_id === myUid)
+  );
+  const allDubs = state.dubJobs || [];
+  const activeDubCount = allDubs.filter((j) => j.status === "rendering" || j.script_status === "generating").length;
+  const linkedDraftCount = allDubs.filter(
+    (j) =>
+      j.status === "draft" &&
+      Boolean(j.source_remake_job_id) &&
+      (!isAdmin() || !myUid || j.owner_user_id === myUid)
+  ).length;
+  const badgeTotal = activeDubCount + linkedDraftCount + pendingRemakes.length;
+  if (navBadge) {
+    navBadge.textContent = String(badgeTotal);
+    navBadge.classList.toggle("hidden", badgeTotal === 0);
+  }
+  if (!bar) return;
+  if (!pendingRemakes.length) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  const statusLabels = {
+    queued_preprocess: "排队切镜",
+    preprocessing: "自动切镜中",
+    waiting_analysis: "排队拉片",
+    analyzing: "智能体拉片中",
+    queued_render: "排队等渲染",
+    generating: "双卡渲染中",
+    compositing: "精修合成中",
+  };
+  const pills = pendingRemakes
+    .slice(0, 5)
+    .map((j) => {
+      const stTxt = statusLabels[j.status] || j.status;
+      const shotPct =
+        j.shots_total > 0 ? ` ${j.shots_done || 0}/${j.shots_total}镜` : "";
+      return `<span class="dub-pending-pill"><span class="live-spinner" style="width:11px;height:11px;border-width:1.8px;"></span><span>${escapeHtml(j.title || j.job_id)}（${escapeHtml(stTxt)}${escapeHtml(shotPct)}）</span></span>`;
+    })
+    .join("");
+  bar.classList.remove("hidden");
+  bar.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong>⏳ 已联动等待复刻出片（${pendingRemakes.length}）：</strong>
+      <div class="dub-pending-link-chips">${pills}</div>
+      <span class="muted-small">出片后将自动载入下方工作台并写好英文脚本初稿，方便直接试听改词</span>
+    </div>
+    <button type="button" class="link-btn" data-go-remake-tasks="1">查看渲染进度 →</button>
+  `;
+}
+
 export function renderDubGallery() {
   const list = $("dubJobList");
   const empty = $("dubEmpty");
   const cntTag = $("dubCountTag");
-  const navBadge = $("navDubbingBadge");
   if (!list || !empty) return;
 
   const allJobs = state.dubJobs || [];
-  const activeCount = allJobs.filter((j) => j.status === "rendering" || j.script_status === "generating").length;
-  if (navBadge) {
-    navBadge.textContent = String(activeCount);
-    navBadge.classList.toggle("hidden", activeCount === 0);
-  }
+  renderDubLinkedPendingBar();
 
   // 未合成草稿只展示在「+ 配音制作台」暂存条中，绝不污染「配音成片库」
   const draftJobs = allJobs.filter((j) => j.status === "draft" && (!isAdmin() || j.owner_user_id === state.user?.user_id));
@@ -271,13 +326,17 @@ export function renderDubGallery() {
     } else {
       draftBar.classList.remove("hidden");
       draftBar.innerHTML =
-        `<span style="font-weight:600;color:#334155;">待合成草稿（${draftJobs.length}，仅制作台可见，点击合成后才进入成片库）：</span>` +
+        `<span style="font-weight:600;color:#334155;">待合成草稿（${draftJobs.length}，试听改词后点击「一键合成」即进入成片库）：</span>` +
         draftJobs
           .slice(0, 8)
-          .map(
-            (d) =>
-              `<span class="dub-draft-chip ${d.dub_id === state.dubActiveId ? "active" : ""}" data-dub-draft-open="${escapeHtml(d.dub_id)}" title="点击继续编辑话术并合成"><span>${escapeHtml(d.title || d.dub_id)} · ${(d.lines || []).length}句</span><button type="button" class="dub-draft-del" data-dub-draft-del="${escapeHtml(d.dub_id)}" title="删除草稿">×</button></span>`
-          )
+          .map((d) => {
+            const linkedPrefix = d.source_remake_job_id ? "🎙️ " : "";
+            const lineBadge =
+              d.script_status === "generating"
+                ? "AI写词中..."
+                : `${(d.lines || []).length}句`;
+            return `<span class="dub-draft-chip ${d.dub_id === state.dubActiveId ? "active" : ""}" data-dub-draft-open="${escapeHtml(d.dub_id)}" title="点击在工作台编辑英文脚本并试听合成"><span>${linkedPrefix}${escapeHtml(d.title || d.dub_id)} · ${lineBadge}</span><button type="button" class="dub-draft-del" data-dub-draft-del="${escapeHtml(d.dub_id)}" title="删除草稿">×</button></span>`;
+          })
           .join("");
     }
   }
@@ -427,17 +486,33 @@ export function renderDubGallery() {
     .join("");
 }
 
-export async function loadDubbingJobs() {
+export async function loadDubbingJobs({ forceStatus = false } = {}) {
   if (!state.user) return;
   try {
     const prevActive = state.dubJobs.find((x) => x.dub_id === state.dubActiveId);
     const [jobs, st] = await Promise.all([
       fetchJson("/api/dubbing/jobs?limit=2000").catch(() => fetchJson("/api/dubbing/jobs?limit=500")),
-      fetchJson("/api/dubbing/status"),
+      !state.dubStatus || forceStatus ? fetchJson("/api/dubbing/status") : Promise.resolve(state.dubStatus),
     ]);
     state.dubJobs = Array.isArray(jobs) ? jobs : [];
     state.dubStatus = st || null;
     renderDubEngineBadge();
+
+    // 进入「配音制作台」且尚未选中项目时，自动展开本人最近一条待合成草稿，免去每次刷新后手动点选
+    if (
+      !state.dubActiveId &&
+      !state.dubDismissedAutoOpen &&
+      state.view === "dubbing" &&
+      state.dubSubtab === "studio"
+    ) {
+      const myDrafts = state.dubJobs.filter(
+        (j) => j.status === "draft" && (!isAdmin() || j.owner_user_id === state.user?.user_id)
+      );
+      if (myDrafts.length > 0) {
+        openDubbingProjectInEditor(myDrafts[0], { forceReloadLines: true });
+      }
+    }
+
     renderDubGallery();
     if (state.dubActiveId) {
       const cur = state.dubJobs.find((x) => x.dub_id === state.dubActiveId);
@@ -459,14 +534,38 @@ export async function loadDubbingJobs() {
   }
 }
 
-export async function openDubbingForRemakeJob(remakeJobId) {
-  switchView("dubbing");
+export async function openDubbingForRemakeJob(remakeJobId, linkedDubId = "") {
+  let existingDub =
+    (linkedDubId && state.dubJobs.find((x) => x.dub_id === linkedDubId)) ||
+    (remakeJobId && state.dubJobs.find((x) => x.source_remake_job_id === remakeJobId)) ||
+    null;
+  if (!existingDub && linkedDubId) {
+    await loadDubbingJobs();
+    existingDub =
+      state.dubJobs.find((x) => x.dub_id === linkedDubId) ||
+      (remakeJobId && state.dubJobs.find((x) => x.source_remake_job_id === remakeJobId)) ||
+      null;
+  }
+  if (existingDub) {
+    state.dubDismissedAutoOpen = false;
+    switchView("dubbing");
+    switchDubSubtab("studio");
+    openDubbingProjectInEditor(existingDub, { forceReloadLines: true });
+    renderDubGallery();
+    showToast("已进入该成片的配音工作台，可试听修改英文脚本后一键合成！");
+    return;
+  }
+
+  state.dubActiveId = "";
+  state.dubDismissedAutoOpen = true;
+  $("dubEditorWrap")?.classList.add("hidden");
+  switchView("dubbing", { preserveDubDismiss: true });
   switchDubSubtab("studio");
   renderDubRemakeJobOptions();
   if ($("selDubRemakeJob")) $("selDubRemakeJob").value = remakeJobId || "";
   const rjob = state.jobs.find((x) => x.job_id === remakeJobId);
-  if ($("inpDubProductBrief") && rjob) {
-    const parts = [(rjob.product_size_spec || "").trim(), (rjob.note || "").trim()].filter(Boolean);
+  if ($("inpDubProductBrief")) {
+    const parts = rjob ? [(rjob.product_size_spec || "").trim(), (rjob.note || "").trim()].filter(Boolean) : [];
     $("inpDubProductBrief").value = parts.join("；");
   }
   showToast("已选中该成片，点击「导入视频并分析发声点」即可开始配音！");
@@ -474,6 +573,11 @@ export async function openDubbingForRemakeJob(remakeJobId) {
 
 export function bindDubbingEvents() {
   // 视频配音工坊交互事件
+  $("dubLinkedPendingBar")?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-go-remake-tasks]")) {
+      switchView("tasks");
+    }
+  });
   document.querySelectorAll(".dub-subtab").forEach((btn) => {
     btn.addEventListener("click", () => switchDubSubtab(btn.dataset.dubSubtab || "studio"));
   });
@@ -515,6 +619,7 @@ export function bindDubbingEvents() {
     try {
       const created = await fetchJson("/api/dubbing/jobs", { method: "POST", body: fd });
       state.dubFile = null;
+      state.dubDismissedAutoOpen = false;
       if ($("inpDubVideoFile")) $("inpDubVideoFile").value = "";
       $("dubPickedFileHint")?.classList.add("hidden");
       await loadDubbingJobs();
@@ -526,6 +631,16 @@ export function bindDubbingEvents() {
       btn.disabled = false;
       btn.textContent = "导入视频并分析发声点";
     }
+  });
+  $("dubPeaksChips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest(".dub-peak-chip[data-peak-start]");
+    if (!chip) return;
+    const startSec = Number(chip.dataset.peakStart);
+    const vid = $("dubPreviewVideo");
+    if (!vid || !Number.isFinite(startSec)) return;
+    vid.currentTime = Math.max(0, startSec - 0.15);
+    vid.play().catch(() => {});
+    showToast(`已跳至 ${startSec.toFixed(1)}s 试听原视频产品发声段`);
   });
   document.querySelectorAll(".dub-track-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -573,6 +688,7 @@ export function bindDubbingEvents() {
     voice_volume: Number($("inpDubVoiceVol")?.value || 1.15),
     bg_volume: Number($("inpDubBgVol")?.value || 1.0),
     burn_subtitles: Boolean($("chkDubBurnSubs")?.checked),
+    product_brief: $("inpDubProductBrief")?.value.trim() ?? "",
     script_style: $("selDubScriptStyle")?.value || "solo_hook",
   });
   $("btnDubSaveDraft")?.addEventListener("click", async () => {
@@ -705,6 +821,7 @@ export function bindDubbingEvents() {
           state.dubActiveId = "";
           state.dubDraftLines = [];
           state.dubDirty = false;
+          state.dubDismissedAutoOpen = true;
           $("dubEditorWrap")?.classList.add("hidden");
         }
         await loadDubbingJobs();

@@ -1,10 +1,10 @@
-import { $, FRONTEND_VERSION, escapeHtml, fetchJson, formatTime, isAdmin, setAuthExpiredHandler, showToast, state } from "./state.js?v=1.24.0";
-import { clearTempProduct, clearVideoFile, renderCreateProducts } from "./create.js?v=1.24.0";
-import { loadDubbingJobs, renderDubRemakeJobOptions, syncDubSubtabUI } from "./dubbing.js?v=1.24.0";
-import { loadFeedbacks, renderFeedbackJobOptions } from "./feedback.js?v=1.24.0";
-import { clearImgStudioExtraFiles, loadImageStudioJobs, renderImageStudioProductOptions, syncImgStudioOwnerControls, syncImgStudioSubtabUI } from "./image_studio.js?v=1.24.0";
-import { closeProductModal, loadProducts, renderProductLibrary } from "./products.js?v=1.24.0";
-import { closeJobDetailModal, loadJobs, releaseCardMedia, renderDoneGrid, renderTasksAndDone, syncDoneOwnerOptions } from "./tasks_done.js?v=1.24.0";
+import { $, FRONTEND_VERSION, escapeHtml, fetchJson, formatTime, isAdmin, setAuthExpiredHandler, showToast, state } from "./state.js?v=1.25.1";
+import { clearTempProduct, clearVideoFile, renderCreateProducts } from "./create.js?v=1.25.1";
+import { loadDubbingJobs, renderDubLinkedPendingBar, renderDubRemakeJobOptions, syncDubSubtabUI } from "./dubbing.js?v=1.25.1";
+import { loadFeedbacks, renderFeedbackJobOptions } from "./feedback.js?v=1.25.1";
+import { clearImgStudioExtraFiles, clearImgZhFiles, closeImgCompareModal, loadImageStudioJobs, renderImageStudioProductOptions, syncImgStudioModeUI, syncImgStudioOwnerControls, syncImgStudioSubtabUI } from "./image_studio.js?v=1.25.1";
+import { closeProductModal, loadProducts, renderProductLibrary } from "./products.js?v=1.25.1";
+import { closeJobDetailModal, loadJobs, releaseCardMedia, renderDoneGrid, renderTasksAndDone, syncDoneOwnerOptions } from "./tasks_done.js?v=1.25.1";
 
 /**
  * 页面导航切换、员工登录/注册门禁、管理员人员管理、接单开关、算力探活与版本更新日志。
@@ -71,6 +71,8 @@ export function clearWorkspaceMedia() {
   state.imgStudioJobs = [];
   state.imgStudioSubtab = "create";
   clearImgStudioExtraFiles();
+  clearImgZhFiles();
+  closeImgCompareModal();
   state.imgStudioScope = "all";
   state.imgStudioOwnerFilter = "";
   state.imgStudioStatusFilter = "";
@@ -79,6 +81,7 @@ export function clearWorkspaceMedia() {
   state.imgStudioPage = 1;
   state.dubJobs = [];
   state.dubActiveId = "";
+  state.dubDismissedAutoOpen = false;
   state.dubDraftLines = [];
   state.dubDirty = false;
   state.dubFile = null;
@@ -103,9 +106,12 @@ export function handleAuthExpired() {
   showToast("登录状态已失效，请重新登录");
 }
 
-export function switchView(view) {
+export function switchView(view, opts = {}) {
   if (view === "users" && !isAdmin()) {
     view = "create";
+  }
+  if (view === "dubbing" && !opts.preserveDubDismiss) {
+    state.dubDismissedAutoOpen = false;
   }
   const prevView = state.view;
   state.view = view;
@@ -143,6 +149,7 @@ export function switchView(view) {
   }
   if (view === "imageStudio" && state.user) {
     syncImgStudioSubtabUI();
+    syncImgStudioModeUI();
     renderImageStudioProductOptions();
     if (isAdmin() && !state.users.length) {
       loadUsers();
@@ -152,6 +159,7 @@ export function switchView(view) {
   if (view === "dubbing" && state.user) {
     syncDubSubtabUI();
     renderDubRemakeJobOptions();
+    renderDubLinkedPendingBar();
     if (isAdmin() && !state.users.length) {
       loadUsers();
     }
@@ -307,6 +315,16 @@ export function syncVersionBadge() {
   if (pillEl) {
     pillEl.textContent = hasNewer ? `新版本 v${serverVer}` : "更新日志";
     pillEl.classList.toggle("has-update", hasNewer);
+  }
+  const pushBar = $("liveUpdatePushBar");
+  const pushTxt = $("liveUpdatePushText");
+  if (pushBar) {
+    pushBar.classList.toggle("hidden", !hasNewer);
+    if (hasNewer && pushTxt) {
+      const latestRel = Array.isArray(state.versionInfo?.releases) ? state.versionInfo.releases[0] : null;
+      const summary = latestRel?.title ? `：${latestRel.title}` : "";
+      pushTxt.textContent = `工作台已更新至 v${serverVer}${summary}`;
+    }
   }
 }
 
@@ -784,12 +802,29 @@ export function bindAuthAndNavEvents() {
     }
   });
 
-  // 页面切回前台时立即同步最新任务状态与公共产品库
+  // 页面切回前台时立即同步最新任务状态、前端版本推送与公共产品库
+  $("btnPushBarChangelog")?.addEventListener("click", () => openChangelogModal());
+  $("btnPushBarReload")?.addEventListener("click", () => window.location.reload());
   document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      loadVersionInfo();
+    }
     if (!document.hidden && state.user) {
       loadJobs();
       loadProducts();
       loadFeedbacks();
+      if (
+        state.view === "dubbing" ||
+        state.dubJobs.some((j) => j.status === "rendering" || j.script_status === "generating")
+      ) {
+        loadDubbingJobs();
+      }
+      if (
+        state.view === "imageStudio" ||
+        state.imgStudioJobs.some((j) => j.status === "queued" || j.status === "generating")
+      ) {
+        loadImageStudioJobs();
+      }
     }
   });
 }

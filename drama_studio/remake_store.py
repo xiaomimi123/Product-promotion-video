@@ -227,6 +227,11 @@ def init_remake_db() -> None:
                 reference_audio_rel TEXT NOT NULL DEFAULT '',
                 product_sfx_rel TEXT NOT NULL DEFAULT '',
                 product_size_spec TEXT NOT NULL DEFAULT '',
+                auto_dubbing INTEGER NOT NULL DEFAULT 0,
+                auto_dub_bg_mode TEXT NOT NULL DEFAULT 'keep_all',
+                auto_dub_style TEXT NOT NULL DEFAULT 'solo_hook',
+                auto_dub_auto_script INTEGER NOT NULL DEFAULT 1,
+                linked_dub_id TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -249,6 +254,16 @@ def init_remake_db() -> None:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_sfx_rel TEXT NOT NULL DEFAULT ''")
         if "product_size_spec" not in cols:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN product_size_spec TEXT NOT NULL DEFAULT ''")
+        if "auto_dubbing" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN auto_dubbing INTEGER NOT NULL DEFAULT 0")
+        if "auto_dub_bg_mode" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN auto_dub_bg_mode TEXT NOT NULL DEFAULT 'keep_all'")
+        if "auto_dub_style" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN auto_dub_style TEXT NOT NULL DEFAULT 'solo_hook'")
+        if "auto_dub_auto_script" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN auto_dub_auto_script INTEGER NOT NULL DEFAULT 1")
+        if "linked_dub_id" not in cols:
+            conn.execute("ALTER TABLE remake_jobs ADD COLUMN linked_dub_id TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_jobs_owner ON remake_jobs(owner_user_id)")
         conn.execute(
             """
@@ -1116,6 +1131,11 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d["reference_audio_rel"] = d.get("reference_audio_rel") or ""
     d["product_sfx_rel"] = d.get("product_sfx_rel") or ""
     d["product_size_spec"] = str(d.get("product_size_spec") or "").strip()
+    d["auto_dubbing"] = bool(d.get("auto_dubbing", 0))
+    d["auto_dub_bg_mode"] = str(d.get("auto_dub_bg_mode") or "keep_all")
+    d["auto_dub_style"] = str(d.get("auto_dub_style") or "solo_hook")
+    d["auto_dub_auto_script"] = bool(d.get("auto_dub_auto_script", 1))
+    d["linked_dub_id"] = str(d.get("linked_dub_id") or "").strip()
     raw_states = d.pop("shot_states_json", "{}") or "{}"
     try:
         parsed_states = json.loads(raw_states)
@@ -1188,6 +1208,10 @@ def create_remake_job(
     audio_dedupe: bool = True,
     product_sfx_src: Path | None = None,
     product_size_spec: str = "",
+    auto_dubbing: bool = False,
+    auto_dub_bg_mode: str = "keep_all",
+    auto_dub_style: str = "solo_hook",
+    auto_dub_auto_script: bool = True,
 ) -> dict[str, Any]:
     """创建一条新的复刻任务，复制输入素材（自动标准化透明底产品图，含可选专属音效与尺寸锚点）并写入 SQLite 队列。"""
     init_remake_db()
@@ -1230,6 +1254,12 @@ def create_remake_job(
         audio_mode if audio_mode in ("auto", "preserve_source", "product_sfx", "ai_generated") else "auto"
     )
     clean_audio_dedupe = 1 if audio_dedupe else 0
+    clean_auto_dubbing = 1 if auto_dubbing else 0
+    clean_dub_bg = auto_dub_bg_mode if auto_dub_bg_mode in ("keep_all", "strip_vocals", "mute_bg") else "keep_all"
+    clean_dub_style = (
+        auto_dub_style if auto_dub_style in ("solo_hook", "duo_dialogue", "problem_solution") else "solo_hook"
+    )
+    clean_dub_auto_script = 1 if auto_dub_auto_script else 0
     now = utc_now_iso()
 
     with _connect() as conn:
@@ -1238,8 +1268,10 @@ def create_remake_job(
             INSERT INTO remake_jobs (
                 job_id, title, submitter, mode, note, status, progress_text,
                 reference_video_rel, product_image_rel, owner_user_id,
-                audio_mode, audio_dedupe, product_sfx_rel, product_size_spec, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                audio_mode, audio_dedupe, product_sfx_rel, product_size_spec,
+                auto_dubbing, auto_dub_bg_mode, auto_dub_style, auto_dub_auto_script,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -1256,6 +1288,10 @@ def create_remake_job(
                 clean_audio_dedupe,
                 product_sfx_rel,
                 clean_size_spec,
+                clean_auto_dubbing,
+                clean_dub_bg,
+                clean_dub_style,
+                clean_dub_auto_script,
                 now,
                 now,
             ),
@@ -1321,10 +1357,19 @@ def update_remake_job(job_id: str, **fields: Any) -> dict[str, Any]:
         "audio_dedupe",
         "reference_audio_rel",
         "product_sfx_rel",
+        "auto_dubbing",
+        "auto_dub_bg_mode",
+        "auto_dub_style",
+        "auto_dub_auto_script",
+        "linked_dub_id",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
     if "audio_dedupe" in updates:
         updates["audio_dedupe"] = 1 if updates["audio_dedupe"] else 0
+    if "auto_dubbing" in updates:
+        updates["auto_dubbing"] = 1 if updates["auto_dubbing"] else 0
+    if "auto_dub_auto_script" in updates:
+        updates["auto_dub_auto_script"] = 1 if updates["auto_dub_auto_script"] else 0
     updates["updated_at"] = utc_now_iso()
     sets = ", ".join(f"{k} = ?" for k in updates)
     values = list(updates.values()) + [job_id]

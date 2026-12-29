@@ -180,6 +180,26 @@ def init_dubbing_db() -> None:
         conn.commit()
 
 
+def recover_interrupted_dubbing_jobs() -> int:
+    """服务进程启动时自愈：将上次重启/断电意外中断在 rendering 态的配音任务解锁为可重试状态。"""
+    init_dubbing_db()
+    now = utc_now_iso()
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            UPDATE dubbing_jobs
+            SET status = 'failed',
+                progress_text = '上次合成期间服务重启，请重新点击合成',
+                error_text = '上次配音合成期间工作台进程发生重启，已自动解锁；请点击「一键合成配音成片」重新生成。',
+                updated_at = ?
+            WHERE status = 'rendering'
+            """,
+            (now,),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+
+
 def is_kokoro_ready() -> bool:
     return config.KOKORO_MODEL_PATH.is_file() and config.KOKORO_VOICES_PATH.is_file()
 
@@ -745,6 +765,96 @@ def create_dubbing_job(
         )
         conn.commit()
     return get_dubbing_job(dub_id)
+
+
+def ensure_linked_dubbing_for_remake_job(
+    remake_job_id: str,
+    *,
+    auto_dispatch_script: bool | None = None,
+    orca_bin: str | None = None,
+) -> dict[str, Any] | None:
+    """复刻任务出片完成后，若勾选了联动配音，幂等创建配音工作台草稿（优先纯净无字幕母版）并按配置自动触发 AI 写英文脚本初稿。"""
+    from drama_studio.remake_store import get_remake_job, remake_job_dir, update_remake_job
+
+    try:
+        rjob = get_remake_job(remake_job_id)
+    except FileNotFoundError:
+        return None
+    if not rjob.get("auto_dubbing") or rjob.get("status") != "done":
+        return None
+
+    init_dubbing_db()
+    existing_did = str(rjob.get("linked_dub_id") or "").strip()
+    if existing_did:
+        try:
+            return get_dubbing_job(existing_did)
+        except FileNotFoundError:
+            pass
+
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM dubbing_jobs WHERE source_remake_job_id = ? ORDER BY created_at DESC LIMIT 1",
+            (remake_job_id,),
+        ).fetchone()
+    if row is not None:
+        existing_job = _dub_row_to_dict(row)
+        update_remake_job(remake_job_id, linked_dub_id=existing_job["dub_id"])
+        return existing_job
+
+    rdir = remake_job_dir(remake_job_id).resolve()
+    rel = (
+        str(rjob.get("output_clean_rel") or "").strip()
+        or str(rjob.get("output_subtitled_rel") or "").strip()
+        or str(rjob.get("reference_video_rel") or "").strip()
+    )
+    if not rel:
+        return None
+    src_video = (rdir / rel).resolve()
+    if rdir not in src_video.parents or not src_video.is_file():
+        return None
+
+    brief_parts = [
+        str(rjob.get("title") or "").strip(),
+        f"尺寸：{rjob['product_size_spec']}" if str(rjob.get("product_size_spec") or "").strip() else "",
+        f"需求备注：{rjob['note']}" if str(rjob.get("note") or "").strip() else "",
+    ]
+    brief = "；".join(p for p in brief_parts if p)[:500]
+    bg_raw = str(rjob.get("auto_dub_bg_mode") or "keep_all")
+    clean_bg: DubBgMode = bg_raw if bg_raw in ("keep_all", "strip_vocals", "mute_bg") else "keep_all"  # type: ignore[assignment]
+    style_raw = str(rjob.get("auto_dub_style") or "solo_hook")
+    clean_style: DubScriptStyle = style_raw if style_raw in DUBBING_STYLE_META else "solo_hook"  # type: ignore[assignment]
+
+    dub_title = f"{(rjob.get('title') or remake_job_id).strip()[:48]} · 配音"
+    created = create_dubbing_job(
+        src_video,
+        owner_user_id=str(rjob.get("owner_user_id") or ""),
+        submitter=str(rjob.get("submitter") or "同事"),
+        title=dub_title,
+        source_remake_job_id=remake_job_id,
+        product_brief=brief,
+        bg_mode=clean_bg,
+        script_style=clean_style,
+    )
+    update_remake_job(remake_job_id, linked_dub_id=created["dub_id"])
+
+    should_dispatch = (
+        bool(rjob.get("auto_dub_auto_script", True))
+        if auto_dispatch_script is None
+        else bool(auto_dispatch_script)
+    )
+    if should_dispatch:
+        exe = (orca_bin if orca_bin is not None else resolve_orca_bin()).strip()
+        if exe and config.REMAKE_AUTO_AGENT_ENABLED:
+            try:
+                created = dispatch_dubbing_script_agent(
+                    created["dub_id"],
+                    style=clean_style,
+                    product_brief=brief,
+                    orca_bin=exe,
+                )
+            except Exception:
+                created = get_dubbing_job(created["dub_id"])
+    return created
 
 
 def get_dubbing_job(dub_id: str) -> dict[str, Any]:

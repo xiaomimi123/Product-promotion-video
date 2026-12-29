@@ -1290,6 +1290,15 @@ def run_remake_render_pipeline(
                     progress_text=f"全部完成（共 {len(target_aj.enabled_shots)} 镜），可直接在线预览与下载成片！",
                     error_text="",
                 )
+                if done_row.get("auto_dubbing"):
+                    try:
+                        from drama_studio.dubbing import ensure_linked_dubbing_for_remake_job
+
+                        linked_dub = ensure_linked_dubbing_for_remake_job(target_aj.job_id)
+                        if linked_dub is not None:
+                            done_row = get_remake_job(target_aj.job_id)
+                    except Exception as dub_exc:
+                        print(f"[remake-worker] 联动创建配音工作台草稿异常 ({target_aj.job_id}): {dub_exc}", flush=True)
                 with work_cond:
                     results_map[target_aj.job_id] = done_row
                     work_cond.notify_all()
@@ -1775,7 +1784,7 @@ def recomposite_remake_job(job_id: str) -> dict[str, Any]:
     plan = load_remake_plan(job_id)
     enabled_shots = [s for s in plan.shots if s.enabled]
     clean_rel, subtitled_rel = composite_remake_masters(job_id, plan)
-    return update_remake_job(
+    done_row = update_remake_job(
         job_id,
         status="done",
         shots_total=len(enabled_shots),
@@ -1785,6 +1794,15 @@ def recomposite_remake_job(job_id: str) -> dict[str, Any]:
         progress_text=f"全部完成（共 {len(enabled_shots)} 镜），可直接在线预览与下载成片！",
         error_text="",
     )
+    if done_row.get("auto_dubbing"):
+        try:
+            from drama_studio.dubbing import ensure_linked_dubbing_for_remake_job
+
+            if ensure_linked_dubbing_for_remake_job(job_id) is not None:
+                done_row = get_remake_job(job_id)
+        except Exception:
+            pass
+    return done_row
 
 
 def run_remake_render_job(

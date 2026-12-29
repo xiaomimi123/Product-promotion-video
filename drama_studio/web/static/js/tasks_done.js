@@ -1,6 +1,6 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.24.0";
-import { openDubbingForRemakeJob, renderDubRemakeJobOptions } from "./dubbing.js?v=1.24.0";
-import { openFeedbackForJob, renderFeedbackJobOptions } from "./feedback.js?v=1.24.0";
+import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
+import { loadDubbingJobs, openDubbingForRemakeJob, renderDubLinkedPendingBar, renderDubRemakeJobOptions } from "./dubbing.js?v=1.25.1";
+import { openFeedbackForJob, renderFeedbackJobOptions } from "./feedback.js?v=1.25.1";
 
 /**
  * 板块 2：任务队列实时进度与倒计时、成片库多维筛选分页、任务详情弹窗。
@@ -300,7 +300,16 @@ export function buildDoneCardViewModel(j) {
 
   const isNew = state.justFinishedIds.has(j.job_id);
   const trackSig = `${track}|${Boolean(j.output_subtitled_rel)}|${Boolean(j.reference_video_rel)}`;
-  const bodySig = JSON.stringify([j.title || "", j.submitter || "", j.created_at || "", isNew, subUrl, cleanUrl]);
+  const bodySig = JSON.stringify([
+    j.title || "",
+    j.submitter || "",
+    j.created_at || "",
+    isNew,
+    subUrl,
+    cleanUrl,
+    j.linked_dub_id || "",
+    Boolean(j.auto_dubbing),
+  ]);
 
   return { track, videoSrc, subUrl, cleanUrl, isNew, trackSig, bodySig };
 }
@@ -314,6 +323,7 @@ export function renderTrackSwitchHtml(j, track) {
 }
 
 export function renderDoneBodyHtml(j, vm) {
+  const hasLinkedDub = Boolean(j.linked_dub_id);
   return `
     <div class="done-title-row">
       <div style="min-width:0;">
@@ -321,7 +331,7 @@ export function renderDoneBodyHtml(j, vm) {
         <div class="done-meta">${escapeHtml(j.submitter)} · ${formatTime(j.created_at)}</div>
       </div>
       <div class="done-card-actions">
-        <button type="button" class="text-action btn-dub-job" data-jid="${escapeHtml(j.job_id)}" style="color:#1d4ed8;font-weight:600;" title="为该成片配欧美真人英文口播或多人对话（保留原产品声）">配音</button>
+        <button type="button" class="text-action btn-dub-job" data-jid="${escapeHtml(j.job_id)}" data-dub-id="${escapeHtml(j.linked_dub_id || "")}" style="color:#1d4ed8;font-weight:600;" title="${hasLinkedDub ? "已自动送入视频配音工作台，点击直接修改英文脚本并合成" : "为该成片配欧美真人英文口播或多人对话（保留原产品声）"}">${hasLinkedDub ? "🎙️配音台" : "配音"}</button>
         <button type="button" class="text-action btn-feedback-job" data-jid="${escapeHtml(j.job_id)}" title="反馈该成片的生成问题，交由成片质检员排查">反馈</button>
         <button type="button" class="text-action btn-view-detail" data-jid="${escapeHtml(j.job_id)}" title="查看提交的参考视频、产品图与备注">素材</button>
         <button type="button" class="text-action danger btn-del-job" data-jid="${escapeHtml(j.job_id)}">删除</button>
@@ -600,6 +610,7 @@ export function buildActiveRowParts(j, bucket = "running") {
       <div class="row-title-line">
         <div class="row-title">${escapeHtml(j.title)}</div>
         <span class="mode-badge">${modeText}</span>
+        ${j.auto_dubbing ? `<span class="dub-linked-badge" title="成片合成完成后将自动导入视频配音工作台">🎙️ 出片送配音台</span>` : ""}
         ${queueMetaText ? `<span class="eta-badge ${etaBadgeCls}">${escapeHtml(queueMetaText)}</span>` : ""}
       </div>
       <div class="row-sub">${escapeHtml(j.submitter)} · 提交于 ${formatTime(j.created_at)}${j.note ? ` · 备注：${escapeHtml(j.note)}` : ""}</div>
@@ -632,7 +643,7 @@ export function buildActiveRowParts(j, bucket = "running") {
     ${j.error_text ? `<div class="row-err">${escapeHtml(j.error_text)}</div>` : ""}
   `;
 
-  const topSig = JSON.stringify([j.title, j.mode, j.submitter, j.note, j.status, st.text, st.pct, j.product_image_rel, aheadN, etaMin, bucket, queueMetaText]);
+  const topSig = JSON.stringify([j.title, j.mode, j.submitter, j.note, j.status, st.text, st.pct, j.product_image_rel, aheadN, etaMin, bucket, queueMetaText, Boolean(j.auto_dubbing)]);
   return { rowStateCls, topHtml, progressHtml, topSig };
 }
 
@@ -795,6 +806,7 @@ export function renderTasksAndDone() {
   renderDoneGrid(allDone);
   renderFeedbackJobOptions();
   renderDubRemakeJobOptions();
+  renderDubLinkedPendingBar();
   // 若正在查看某个任务的素材详情弹窗，仅同步状态文字，不打断视频播放
   syncOpenJobDetailModal();
 }
@@ -930,16 +942,25 @@ export async function loadJobs() {
       nextJobs = await fetchJson("/api/remake/jobs?limit=500");
     }
     const hasPrev = Object.keys(state.prevStatuses).length > 0;
+    let needReloadDubbing = false;
     for (const j of nextJobs) {
       const prev = state.prevStatuses[j.job_id];
       if (hasPrev && prev && prev !== "done" && j.status === "done") {
         state.justFinishedIds.add(j.job_id);
-        showToast(`「${j.title || j.job_id}」制作完成，已上架成片库！`);
+        if (j.auto_dubbing) {
+          needReloadDubbing = true;
+          showToast(`「${j.title || j.job_id}」制作完成，已自动载入「视频配音」工作台！`);
+        } else {
+          showToast(`「${j.title || j.job_id}」制作完成，已上架成片库！`);
+        }
       }
       state.prevStatuses[j.job_id] = j.status;
     }
     state.jobs = nextJobs;
     renderTasksAndDone();
+    if (needReloadDubbing) {
+      loadDubbingJobs();
+    }
   } catch {
     // silent poll
   } finally {
@@ -1079,7 +1100,7 @@ export function bindTasksAndDoneEvents() {
 
     const dubBtn = e.target.closest(".btn-dub-job");
     if (dubBtn) {
-      openDubbingForRemakeJob(dubBtn.dataset.jid);
+      openDubbingForRemakeJob(dubBtn.dataset.jid, dubBtn.dataset.dubId || "");
       return;
     }
 

@@ -105,6 +105,7 @@ def api_image_studio_list_jobs(
 async def api_image_studio_create_job(
     product_image: UploadFile | None = File(default=None),
     extra_images: list[UploadFile] = File(default=[]),
+    zh_images: list[UploadFile] = File(default=[]),
     product_id: str = Form(""),
     product_name: str = Form(""),
     size_spec: str = Form(""),
@@ -116,35 +117,65 @@ async def api_image_studio_create_job(
     resolution: str = Form("2K"),
     multiview_style: str = Form("ortho_4"),
     back_detail_notes: str = Form(""),
+    studio_mode: str = Form("suite"),
+    clean_watermarks: bool = Form(True),
+    unit_system: str = Form("dual"),
     user: dict[str, Any] = Depends(_require_user),
 ) -> dict[str, Any]:
     tmp_img: Path | None = None
     tmp_extras: list[Path] = []
+    tmp_zh_files: list[tuple[Path, str]] = []
     try:
         src_path: Path | None = None
         clean_pid = (product_id or "").strip()
         final_name = (product_name or "").strip()
         final_size = (size_spec or "").strip()
+        is_zh_to_en = (studio_mode or "").strip() == "zh_to_en"
 
-        if product_image is not None and product_image.filename:
-            tmp_img = await _save_upload_to_temp(product_image)
-            src_path = tmp_img
-        elif clean_pid:
-            prod = get_product(clean_pid)
-            src_path = resolve_product_image(clean_pid)
-            if not final_name:
-                final_name = str(prod.get("name") or "")
-            if not final_size:
-                final_size = str(prod.get("size_spec") or "")
+        if is_zh_to_en and zh_images:
+            for idx, z_up in enumerate(zh_images[:10], start=1):
+                if z_up is not None and z_up.filename:
+                    saved_z = await _save_upload_to_temp(z_up)
+                    lbl = Path(z_up.filename).stem[:28] or f"图{idx:02d}"
+                    tmp_zh_files.append((saved_z, lbl))
+            if tmp_zh_files:
+                src_path = tmp_zh_files[0][0]
+                if not final_name:
+                    final_name = tmp_zh_files[0][1]
+
+        if src_path is None:
+            if product_image is not None and product_image.filename:
+                tmp_img = await _save_upload_to_temp(product_image)
+                src_path = tmp_img
+                if is_zh_to_en:
+                    lbl = Path(product_image.filename).stem[:28] or "图01"
+                    tmp_zh_files.append((tmp_img, lbl))
+                    if not final_name:
+                        final_name = lbl
+            elif clean_pid:
+                prod = get_product(clean_pid)
+                src_path = resolve_product_image(clean_pid)
+                if not final_name:
+                    final_name = str(prod.get("name") or "")
+                if not final_size:
+                    final_size = str(prod.get("size_spec") or "")
+                if is_zh_to_en and src_path is not None:
+                    tmp_zh_files.append((src_path, final_name or "产品库原图"))
 
         if src_path is None or not src_path.exists():
-            raise HTTPException(status_code=400, detail="请从产品库选择一款产品，或上传一张产品参考图。")
+            raise HTTPException(
+                status_code=400,
+                detail="请先上传至少 1 张需要转英文版的中文产品图（或从产品库选择商品）。"
+                if is_zh_to_en
+                else "请从产品库选择一款产品，或上传一张产品参考图。",
+            )
 
-        for ex_up in (extra_images or [])[:2]:
-            if ex_up is not None and ex_up.filename:
-                tmp_extras.append(await _save_upload_to_temp(ex_up))
+        if not is_zh_to_en:
+            for ex_up in (extra_images or [])[:2]:
+                if ex_up is not None and ex_up.filename:
+                    tmp_extras.append(await _save_upload_to_temp(ex_up))
 
-        cat_list = [c.strip() for c in (categories or "").split(",") if c.strip()]
+        cat_list = ["zh_to_en"] if is_zh_to_en else [c.strip() for c in (categories or "").split(",") if c.strip()]
         submitter = user.get("display_name") or user.get("username") or "同事"
         created = create_image_studio_job(
             source_image_src=src_path,
@@ -156,12 +187,16 @@ async def api_image_studio_create_job(
             selling_points=selling_points,
             sku_specs=sku_specs,
             categories=cat_list,
-            target_language=target_language,
+            target_language="en" if is_zh_to_en else target_language,
             aspect_ratio=aspect_ratio,
             resolution=resolution,
             multiview_style=multiview_style,
             back_detail_notes=back_detail_notes,
             extra_reference_images=tmp_extras,
+            studio_mode="zh_to_en" if is_zh_to_en else "suite",
+            zh_source_images=tmp_zh_files if is_zh_to_en else None,
+            clean_watermarks=bool(clean_watermarks),
+            unit_system=unit_system,
         )
         image_studio_worker.trigger()
         return created
@@ -176,6 +211,11 @@ async def api_image_studio_create_job(
             tmp_img.unlink(missing_ok=True)
         for p in tmp_extras:
             p.unlink(missing_ok=True)
+        for zp, _ in tmp_zh_files:
+            if zp != src_path or tmp_img is not None:
+                # 避免误删产品库原图（resolve_product_image 返回的持久化文件）
+                if str(zp).startswith(tempfile.gettempdir()):
+                    zp.unlink(missing_ok=True)
 
 
 @router.post("/api/image-studio/jobs/{job_id}/retry")

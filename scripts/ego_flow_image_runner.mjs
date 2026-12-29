@@ -463,19 +463,22 @@ async function clearPromptTextOnly(page) {
   if (clearBtn) {
     await page.click('button[aria-label="清除提示"], button[aria-label*="Clear prompt"]', { label: "clear previous prompt" });
     await page.waitForTimeout(450);
-    return;
   }
-  // 若上一张提交后文本框仍有残留文字或旧参考图，在重新进入 /image 与挂参考图之前安全清空
+  // 若上一张提交后文本框仍有残留文字或上一张附着的参考图 chip，在挂本张专属参考图前彻底清空（防多张 1688 中文图批量转英文时串图）
   const hasResidue = await page.evaluate(() => {
     const box = document.querySelector('div[role="textbox"], [contenteditable="true"][role="textbox"]');
-    return Boolean(box && (box.innerText || "").trim().length > 0);
+    if (!box) return false;
+    if ((box.innerText || "").trim().length > 0) return true;
+    return Boolean(box.querySelector('img, [data-chip], button[aria-label*="移除"], button[aria-label*="Remove"], button[aria-label*="删除"]'));
   });
   if (hasResidue) {
     await page.click('div[role="textbox"], [contenteditable="true"][role="textbox"]', { label: "focus prompt to clear" });
     await page.waitForTimeout(150);
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Backspace");
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(150);
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(250);
   }
 }
 
@@ -593,8 +596,15 @@ export async function runFlowImageBatch(specPath, egoCtx) {
           count: 1,
         });
 
-        // 按子项策略附着参考图：3D多角度四视图可同时挂入主图+侧面/背面多张参考图，其余常规主图/SKU仅挂主正面参考图防正反混淆
-        const itemRefs = it.use_all_refs ? refImages : (primaryRef ? [primaryRef] : []);
+        // 按子项策略附着参考图：优先使用单子项专属参考图（如 1688 批量中文图逐张转英文版），其次 3D 四视图多参考图，最后常规主参考图
+        const itemRefs =
+          Array.isArray(it.reference_images) && it.reference_images.length > 0
+            ? it.reference_images
+            : it.use_all_refs
+              ? refImages
+              : primaryRef
+                ? [primaryRef]
+                : [];
         if (itemRefs.length > 0) {
           const preAttachImgs = await collectGridAsbImages(page, { minLongEdge: 256 });
           for (const refPath of itemRefs) {

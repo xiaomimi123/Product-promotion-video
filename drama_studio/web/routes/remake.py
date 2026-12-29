@@ -271,6 +271,10 @@ async def api_remake_create_job(
     audio_mode: str = Form("auto"),
     audio_dedupe: bool = Form(True),
     save_to_library: bool = Form(False),
+    auto_dubbing: bool = Form(False),
+    auto_dub_bg_mode: str = Form("keep_all"),
+    auto_dub_style: str = Form("solo_hook"),
+    auto_dub_auto_script: bool = Form(True),
     user: dict[str, Any] = Depends(_require_user),
 ) -> dict[str, Any]:
     intake = _load_intake_state()
@@ -334,6 +338,10 @@ async def api_remake_create_job(
                 audio_dedupe=bool(audio_dedupe),
                 product_sfx_src=effective_sfx_src,
                 product_size_spec=effective_size_spec,
+                auto_dubbing=bool(auto_dubbing),
+                auto_dub_bg_mode=auto_dub_bg_mode,
+                auto_dub_style=auto_dub_style,
+                auto_dub_auto_script=bool(auto_dub_auto_script),
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

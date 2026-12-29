@@ -1,7 +1,7 @@
-import { $, escapeHtml, fetchJson, formatBytes, isAdmin, showToast, state } from "./state.js?v=1.24.0";
-import { closeGuideModal, handleAuthExpired, loadIntakeState, openGuideModal, switchView, syncIntakeUI } from "./auth.js?v=1.24.0";
-import { loadProducts } from "./products.js?v=1.24.0";
-import { loadJobs } from "./tasks_done.js?v=1.24.0";
+import { $, escapeHtml, fetchJson, formatBytes, isAdmin, showToast, state } from "./state.js?v=1.25.1";
+import { closeGuideModal, handleAuthExpired, loadIntakeState, openGuideModal, switchView, syncIntakeUI } from "./auth.js?v=1.25.1";
+import { loadProducts } from "./products.js?v=1.25.1";
+import { loadJobs } from "./tasks_done.js?v=1.25.1";
 
 /**
  * 板块 1：新建复刻任务（视频上传 H.265 转码预览、时长校验、产品选择、音效与备注模板）。
@@ -581,6 +581,11 @@ export function bindCreateEvents() {
     renderCreateProducts();
   });
 
+  // 视频配音工作台联动开关
+  $("chkAutoDubbing")?.addEventListener("change", (e) => {
+    $("autoDubbingOptions")?.classList.toggle("hidden", !e.target.checked);
+  });
+
   // 提交复刻任务（支持实时上传进度百分比、自定义标题、临时产品同步入库）
   $("submitForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -659,6 +664,13 @@ export function bindCreateEvents() {
       }
       fd.append("title", buildAutoJobTitle());
       fd.append("note", $("inpNote").value.trim());
+      const autoDub = Boolean($("chkAutoDubbing")?.checked);
+      fd.append("auto_dubbing", autoDub ? "true" : "false");
+      if (autoDub) {
+        fd.append("auto_dub_style", $("selAutoDubStyle")?.value || "solo_hook");
+        fd.append("auto_dub_bg_mode", $("selAutoDubBgMode")?.value || "keep_all");
+        fd.append("auto_dub_auto_script", $("chkAutoDubScript")?.checked !== false ? "true" : "false");
+      }
 
       await uploadJobWithProgress(fd, (pct) => {
         if (progPct) progPct.textContent = `${pct}%`;
@@ -675,6 +687,8 @@ export function bindCreateEvents() {
       clearTempProduct();
       clearTempProductSfx();
       $("inpNote").value = "";
+      if ($("chkAutoDubbing")) $("chkAutoDubbing").checked = false;
+      $("autoDubbingOptions")?.classList.add("hidden");
       if (saveTempToLib) {
         await loadProducts();
       } else {
@@ -682,7 +696,11 @@ export function bindCreateEvents() {
       }
       await loadJobs();
       switchView("tasks");
-      showToast(saveTempToLib ? "任务已提交，且产品图已存入公司产品库" : "任务已提交，正在排队切镜");
+      if (autoDub) {
+        showToast("任务已提交！成片渲染完成后将自动载入「视频配音」工作台");
+      } else {
+        showToast(saveTempToLib ? "任务已提交，且产品图已存入公司产品库" : "任务已提交，正在排队切镜");
+      }
     } catch (err) {
       showToast(`提交失败：${err.message}`);
     } finally {

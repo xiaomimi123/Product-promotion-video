@@ -23,15 +23,15 @@
 3. **交付前强制双门禁（未过红灯严禁报“已完成”）**：
    - **静态硬门禁**：运行 `node scripts/check_frontend_static.mjs`（已内置于 `tests/test_frontend_guard.py`），0.2 秒拦截语法错误、未定义函数调用、ES Module 导入符号/版本号漏升以及拼错的 `$("domId")`；
    - **真浏览器零报错冒烟验收**：凡涉及 `drama_studio/web/` 前后端页面交互改动，交付前必须运行 `uv run --no-sync drama-studio smoke-web`（8767 未重启测静态改动时可加 `--skip-version-check`），确保全页签 `pageErrors / unhandledRejections / consoleErrors / badFetches` 全部为 0；
-   - **安全热重启铁律**：修改后端 Python 代码后先检查活跃渲染任务，优先用 `uv run --no-sync drama-studio remake-safe-restart --port 8767` 在 0 活跃任务时无损热重启，有双卡活跃渲染任务时须先征得用户确认。
+   - **每次更新必推前端铁律（版本日志 + 在线热重启）**：**任何实质功能升级、优化或缺陷修复（不论改了前端还是仅改后端/提示词/自动修复工单）**，都必须同步递增 `version.json` 并写入前端更新日志（可一键运行 `uv run --no-sync python scripts/bump_frontend_version.py --version <X.Y.Z> --title "..." --change "..."`），且在测试通过后**主动推送到 8767 在线前端**——执行 `uv run --no-sync drama-studio remake-safe-restart --port 8767 --wait-sec 180`（0 活跃任务时立即无损热重启；若有双卡活跃渲染任务则等待空闲自动重启或提示用户，绝不强杀正在渲染的显卡任务）。
 
 ---
 
-## 二、前端版本管理与 ES 模块防缓存铁律
+## 二、全量更新必推前端与 ES 模块防缓存铁律
 
-**凡是修改 `drama_studio/web/static/` 下任何前端文件（HTML / CSS / JS），必须同步升级前端版本号并写清本次升级内容**（由 `tests/test_frontend_guard.py` 与 `scripts/check_frontend_static.mjs` 自动强校验）：
+**凡是本项目的任何实质更新（包括前端交互、后端逻辑、AI 提示词护栏及自动修复运维工单），一律必须同步升级前端版本号并推送到前端更新日志**（由 `tests/test_frontend_guard.py` 与 `scripts/check_frontend_static.mjs` 自动强校验）：
 
-1. **升级单源版本文件** `drama_studio/web/static/version.json`：按 SemVer（`X.Y.Z`）递增 `version` 并更新 `updated_at`，在 `releases` 顶部新增中文更新条目。
+1. **一键同步全套版本号与更新日志**：运行 `uv run --no-sync python scripts/bump_frontend_version.py --version <X.Y.Z> --title "<更新标题>" --change "<更新点1>"`（自动递增 `drama_studio/web/static/version.json`，并同步更新 `remake.html`、`index.html`、`app.js` 及 `static/js/*.js` 全部 `FRONTEND_VERSION` 与 ES Module `?v=<X.Y.Z>` 参数；员工已打开的浏览器页面会在 30 秒内或切回标签页时自动弹出顶部「🚀 新版本已推送」刷新横幅）。
 2. **同步全部前端版本号与模块导入后缀**：
    - 更新 `drama_studio/web/static/remake.html` 中 `remake.css?v=<X.Y.Z>`、入口模块 `?v=<X.Y.Z>` 及默认显示文本；
    - 更新 `drama_studio/web/static/index.html` 中 `styles.css?v=<X.Y.Z>`、`app.js?v=<X.Y.Z>` 及默认显示文本；

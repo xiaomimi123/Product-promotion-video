@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-29（前端 v1.25.1 · 新增全员浏览器顶部「🚀 新版本已推送」实时刷新横幅与全量更新必推前端机制）
+- **实时前端更新推送横幅（`drama_studio/web/static/{remake.html,remake.css,js/auth.js,js/main.js}`）**：服务端每次发布新版本后，员工已打开的浏览器标签页在 30 秒内或切回前台时自动在主工作区顶部弹出「🚀 新版本已推送」通知条（显示最新更新标题，支持一键查看更新内容与立即刷新启用）。
+- **一键版本同步脚本与全量更新必推前端铁律（`scripts/bump_frontend_version.py`、`AGENTS.md`、`.agents/skills/remake-autofix-engineer/SKILL.md`）**：确立无论前端、后端、AI 提示词还是自动修复工单变更，一律同步递增 `version.json` 更新日志并主动执行 `remake-safe-restart` 推送至 8767 在线前端。
+
+## 2026-12-29（前端 v1.25.0 · 新增「新建复刻 × 视频配音工作台」自动联动与「1688/中文图批量直转英文版」生图模式）
+- **新建复刻一键联动配音工作台（`drama_studio/{remake_store,remake_worker,dubbing}.py`、`web/routes/remake.py`、`static/js/{create,dubbing,tasks_done}.js`）**：
+  - 「新建复刻」第 3 步新增「🎙️ 出片后自动送入视频配音工作台」开关（可选口播/双人对话/痛点反转风格与原声保护方式）：复刻排队/双卡渲染期间在配音工作台顶部实时展示 `⏳ 已联动等待复刻出片` 进度条，成片合成完成瞬间自动将无字幕纯净母版载入配音工作台、完成 `🔊` 产品发声峰值分析并自动派单生成英文对话脚本初稿，员工进入配音工作台即可直接试听修改台词并点击「一键合成配音成片」出片入库。
+- **产品生图新增「1688 / 国内中文图批量直转英文版」独立模式（`drama_studio/image_studio.py`、`web/routes/image_studio.py`、`scripts/ego_flow_image_runner.mjs`、`static/js/image_studio.js`）**：
+  - 支持一次拖拽或多选上传 `1 ~ 10` 张阿里巴巴/1688/淘宝中文主图与详情图，`ego_flow_image_runner.mjs` 升级支持同批次逐张切换独立原图参考并清空上一张残留防串图；
+  - 每张中文图自动读取真实分辨率匹配 Google Flow 画幅比例，遇到高宽比 `>2.35` 的 1688 超长拼接详情长条图自动按行间留白无损切分为多段 `3:4` 单屏图逐段英文化；
+  - 支持自动抹除 1688/阿里水印与“包邮/厂家直销/爆款”等国内促销贴纸、公英制（`cm / in`）双标换算，并在画廊卡片新增一键「对比原图」左右高清对照弹窗。
+
+## 2026-12-29（前端 v1.24.1 · 打磨「视频配音工坊」5 项交互体验与服务重启自愈保护）
+- **进入制作台自动展开最近待合成草稿（`drama_studio/web/static/js/{dubbing,auth,state}.js`）**：进入「视频配音 -> + 配音制作台」且当前未打开项目时，自动挂载最近一条 `draft` 草稿（立即展示左侧视频预览、产品发声峰值与右侧台词编辑器），同时保留从「成片库」点「配音」跳转时的干净新建流程。
+- **产品发声峰值胶囊一键跳转试听（`drama_studio/web/static/js/dubbing.js`、`remake.css`）**：点击 `🔊 X.X~Y.Ys` 发声峰值胶囊即可将左侧视频自动定位至峰值前 `0.15s` 并播放，方便核对留白点位。
+- **多草稿切换时卖点输入框同步与持久化（`drama_studio/web/static/js/dubbing.js`）**：打开或切换不同配音草稿时自动回填对应的 `product_brief`，并在「保存草稿 / 一键合成」时一并持久化，杜绝跨单卖点串味。
+- **服务重启孤儿合成单自愈与轮询减负（`drama_studio/dubbing.py`、`drama_studio/web/app.py`、`static/js/{dubbing,auth}.js`）**：新增启动期 `recover_interrupted_dubbing_jobs()` 自动将服务重启中断的孤儿 `rendering` 配音单置为可重试 `failed`；前端缓存引擎就绪状态消除每 4 秒重复请求 `/api/dubbing/status`，并在浏览器切回前台（`visibilitychange`）时即时同步配音与生图进度。
+
 ## 2026-12-29（自动修复批次 `af_20261229_023001_a351f6` · 根治仅换鞋衣配饰诉求误走 `rv2v` 与同款多色同框展开/折叠错位串色问题）
 - **根治质检工单 `fb_20261228_091432_01b1ce`（关联任务 `rm_20261226_143012_58c85d`，员工备注「换一个鞋子，其他都保持不变」，原片红/绿/玫粉 3 个同款异色飞碟球同框时 S01 脚踩红色展开飞碟被单张玫粉色展开态参考图错染成玫粉色、S02/S04 又变回红色）**：
   - **仅换鞋衣配饰且其他不变自动路由原生 `v2v`（`drama_studio/remake_store.py`）**：扩充 `note_keeps_reference_product()` 精准识别「换一个鞋子/衣服/字幕，其他都保持不变」及「保留原片三个球各自颜色 / 勿改玩具颜色」等局部非产品修改诉求（严格排除「只换产品/按上传产品图」等正常换品备注零误伤），预处理生成 `plan_draft.json` 时自动默认 `reference_images: []` 走 H3 原生 `v2v` 完整保留原片各色玩具原貌。

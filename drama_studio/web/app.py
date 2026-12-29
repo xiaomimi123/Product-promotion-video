@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 
 from drama_studio.config import ensure_base_dirs
-from drama_studio.dubbing import init_dubbing_db
+from drama_studio.dubbing import init_dubbing_db, recover_interrupted_dubbing_jobs
 from drama_studio.image_studio import image_studio_worker, init_image_studio_db
 from drama_studio.remake_agent import RemakeAgentError
 from drama_studio.remake_store import cleanup_expired_sessions, count_users, init_remake_db
@@ -91,6 +91,10 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_remake_db()
     init_image_studio_db()
     init_dubbing_db()
+    try:
+        recover_interrupted_dubbing_jobs()
+    except Exception:
+        pass
     try:
         cleanup_expired_sessions()
     except Exception:

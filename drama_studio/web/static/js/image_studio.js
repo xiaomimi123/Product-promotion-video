@@ -1,5 +1,194 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.24.0";
-import { loadProducts } from "./products.js?v=1.24.0";
+import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.25.1";
+import { loadProducts } from "./products.js?v=1.25.1";
+
+function snapClientAspectRatio(w, h) {
+  if (!w || !h) return "1:1";
+  const r = w / h;
+  const cands = [
+    ["1:1", 1.0],
+    ["4:5", 0.8],
+    ["3:4", 0.75],
+    ["9:16", 9 / 16],
+    ["4:3", 4 / 3],
+    ["16:9", 16 / 9],
+  ];
+  let best = "1:1";
+  let bestDist = 999;
+  for (const [name, target] of cands) {
+    const d = Math.abs(Math.log(r / target));
+    if (d < bestDist) {
+      bestDist = d;
+      best = name;
+    }
+  }
+  return best;
+}
+
+function probeImageFileMeta(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => {
+      const w = im.naturalWidth || 0;
+      const h = im.naturalHeight || 0;
+      const isTall = w > 0 && h / w > 2.35;
+      resolve({
+        file,
+        url,
+        width: w,
+        height: h,
+        aspect: snapClientAspectRatio(w, h),
+        isTall,
+      });
+    };
+    im.onerror = () => {
+      resolve({ file, url, width: 0, height: 0, aspect: "1:1", isTall: false });
+    };
+    im.src = url;
+  });
+}
+
+export function clearImgZhFiles() {
+  for (const item of state.imgZhFiles || []) {
+    if (item?.url) {
+      try {
+        URL.revokeObjectURL(item.url);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  state.imgZhFiles = [];
+  if ($("inpImgZhFiles")) $("inpImgZhFiles").value = "";
+  renderImgZhThumbs();
+}
+
+export function renderImgZhThumbs() {
+  const grid = $("imgZhThumbsGrid");
+  const hint = $("imgZhCountHint");
+  const btnClear = $("btnClearImgZhFiles");
+  const list = state.imgZhFiles || [];
+  if (hint) hint.textContent = `已选 ${list.length} / 10 张`;
+  btnClear?.classList.toggle("hidden", list.length === 0);
+  if (!grid) return;
+  if (!list.length) {
+    grid.classList.add("hidden");
+    grid.innerHTML = "";
+    if (state.imgStudioMode === "zh_to_en") {
+      updateImageStudioRefPreview("", "请在左侧拖入或选择 1 ~ 10 张阿里巴巴/国内中文主图或详情图");
+    }
+    return;
+  }
+  grid.classList.remove("hidden");
+  grid.innerHTML = list
+    .map((item, idx) => {
+      const badgeTxt = item.isTall
+        ? `📏 超长图自动分段 (${item.width}×${item.height})`
+        : item.width && item.height
+          ? `${item.aspect} · ${item.width}×${item.height}`
+          : item.file.name;
+      return `
+        <div class="img-zh-thumb-card" title="${escapeHtml(item.file.name)}">
+          <img src="${escapeHtml(item.url)}" alt="中文原图 ${idx + 1}" />
+          <div class="img-zh-thumb-meta ${item.isTall ? "tall" : ""}">${escapeHtml(badgeTxt)}</div>
+          <button type="button" class="img-zh-thumb-del" data-zh-idx="${idx}" title="移除该图">×</button>
+        </div>
+      `;
+    })
+    .join("");
+  if (state.imgStudioMode === "zh_to_en" && list[0]?.url) {
+    updateImageStudioRefPreview(list[0].url);
+  }
+}
+
+export async function addImgZhFiles(rawFiles) {
+  const picked = Array.from(rawFiles || []).filter(
+    (f) => f && (f.type?.startsWith("image/") || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || ""))
+  );
+  if (!picked.length) return;
+  const remain = Math.max(0, 10 - (state.imgZhFiles?.length || 0));
+  if (remain <= 0) {
+    showToast("单次最多批量上传 10 张中文图，可分批提交");
+    return;
+  }
+  if (picked.length > remain) {
+    showToast(`单批上限 10 张，已自动取前 ${remain} 张`);
+  }
+  const metas = await Promise.all(picked.slice(0, remain).map((f) => probeImageFileMeta(f)));
+  state.imgZhFiles.push(...metas);
+  if ($("inpImgStudioName") && !$("inpImgStudioName").value.trim() && metas[0]?.file?.name) {
+    $("inpImgStudioName").value = metas[0].file.name.replace(/\.[^.]+$/, "").slice(0, 40);
+  }
+  renderImgZhThumbs();
+}
+
+export function syncImgStudioModeUI() {
+  const isZh = state.imgStudioMode === "zh_to_en";
+  document.querySelectorAll("#imgStudioModeBar .mode-card[data-img-mode]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.imgMode === state.imgStudioMode);
+  });
+  $("imgSuiteSourceField")?.classList.toggle("hidden", isZh);
+  $("imgZhToEnBox")?.classList.toggle("hidden", !isZh);
+  $("imgSuiteCatField")?.classList.toggle("hidden", isZh);
+  $("imgSuiteSkuField")?.classList.toggle("hidden", isZh);
+  $("imgSuiteLangCol")?.classList.toggle("hidden", isZh);
+  if (isZh) {
+    $("imgStudioMultiviewBox")?.classList.add("hidden");
+  } else {
+    $("imgStudioMultiviewBox")?.classList.toggle("hidden", !state.imgStudioCats.has("multiview"));
+  }
+  if ($("lblImgStudioName")) {
+    $("lblImgStudioName").textContent = isZh
+      ? "2. 产品英文名 / 备注名（选填，留空自动按原图命名）"
+      : "2. 产品名称 *";
+  }
+  if ($("inpImgStudioName")) {
+    $("inpImgStudioName").placeholder = isZh
+      ? "选填：如 Smart Interactive Cat Ball（辅助统一英文品名）"
+      : "例如：智能宠物弹力球（蓝色）";
+  }
+  if ($("lblImgStudioPoints")) {
+    $("lblImgStudioPoints").textContent = isZh
+      ? "4. 专用术语 / 品牌词 / 特殊翻译要求（选填，留空自动识别原图全部中文翻译）"
+      : "5. 核心卖点与产品特点（用于产品介绍与场景图，逗号或换行分隔）";
+  }
+  if ($("inpImgStudioPoints")) {
+    $("inpImgStudioPoints").placeholder = isZh
+      ? "选填：例如品牌名固定写 PawJoy、把“买一送一”改成 Free USB Cable Included 等"
+      : "例如：自动滚动防卡死、食品级防咬硅胶外壳、Type-C 快充续航4小时、炫彩LED吸引猫咪";
+  }
+  if ($("btnSubmitImgStudio") && !$("btnSubmitImgStudio").disabled) {
+    $("btnSubmitImgStudio").textContent = isZh ? "一键批量生成英文版图片" : "开始生成产品套图";
+  }
+  if (isZh) {
+    const firstZh = state.imgZhFiles?.[0]?.url || "";
+    updateImageStudioRefPreview(firstZh, "请在左侧拖入或选择 1 ~ 10 张阿里巴巴/国内中文主图或详情图");
+  } else {
+    const pid = $("selImgStudioProduct")?.value || "";
+    const curUrl = state.imgStudioFileUrl || (pid ? `/api/remake/products/${encodeURIComponent(pid)}/image` : "");
+    updateImageStudioRefPreview(curUrl);
+  }
+}
+
+export function openImgCompareModal(srcUrl, outUrl, title, dlUrl) {
+  const modal = $("imgCompareModal");
+  if (!modal) return;
+  if ($("imgCompareTitle")) $("imgCompareTitle").textContent = `${title || "中文图转英文版"} · 左右对照`;
+  if ($("imgCompareSrc")) $("imgCompareSrc").src = srcUrl || "";
+  if ($("imgCompareOut")) $("imgCompareOut").src = outUrl || "";
+  if ($("btnDownloadCompareOut")) {
+    $("btnDownloadCompareOut").href = dlUrl || outUrl || "#";
+  }
+  modal.classList.remove("hidden");
+}
+
+export function closeImgCompareModal() {
+  const modal = $("imgCompareModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  if ($("imgCompareSrc")) $("imgCompareSrc").removeAttribute("src");
+  if ($("imgCompareOut")) $("imgCompareOut").removeAttribute("src");
+}
 
 /**
  * 板块 2.8：产品生图工坊（Ego Lite × Google Flow 电商套图与 3D 多角度四视图）。
@@ -257,9 +446,11 @@ export function buildImgStudioItemViewModel(j, it) {
   const isSliced = Boolean(it.is_sliced || it.category === "multiview_slice");
   const canRegen = j.status !== "generating" && !isSliced;
   const canSplitMv = isDone && it.category === "multiview";
+  const hasCompareSrc = isDone && Boolean(it.source_rel);
   const sig = JSON.stringify([
     it.status,
     it.output_rel || "",
+    it.source_rel || "",
     stamp,
     it.width || 0,
     it.height || 0,
@@ -269,6 +460,7 @@ export function buildImgStudioItemViewModel(j, it) {
     it.resolution || j.resolution || "2K",
     canRegen,
     canSplitMv,
+    hasCompareSrc,
   ]);
 
   let stageHtml = "";
@@ -292,6 +484,7 @@ export function buildImgStudioItemViewModel(j, it) {
       <div class="img-item-sub">${it.width && it.height ? `${it.width}×${it.height} · ` : ""}${escapeHtml(it.resolution || j.resolution || "2K")}</div>
       <div class="img-item-actions">
         ${dlUrl ? `<a class="text-action" href="${escapeHtml(dlUrl)}">下载</a>` : ""}
+        ${hasCompareSrc ? `<button type="button" class="text-action btn-img-compare" style="color:#1d4ed8;font-weight:600;" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}" title="左右对比上传的阿里巴巴原中文图与 2K 英文版成图">对比原图</button>` : ""}
         ${canSplitMv ? `<button type="button" class="text-action btn-img-split-mv" style="color:#1d4ed8;font-weight:600;" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}" title="本地0.1秒无损切出正/左/背/右4张独立单视角白底图">切分4视角</button>` : ""}
         ${isDone && imgUrl ? `<button type="button" class="text-action btn-img-save-lib" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}">存产品库</button>` : ""}
         ${canRegen ? `<button type="button" class="text-action btn-img-regen" data-jid="${escapeHtml(j.job_id)}" data-iid="${escapeHtml(it.item_id)}">改词重抽</button>` : ""}
@@ -471,14 +664,15 @@ export function renderImageStudioJobs() {
     const delLabel = j.status === "queued" ? "取消排队" : "删除";
     const pct = totalN > 0 ? Math.round((doneN / totalN) * 100) : 0;
 
-    const headSig = JSON.stringify([j.product_name, j.submitter, j.created_at, j.target_language, j.resolution, doneN, totalN, j.size_spec, j.status, canRetry, canDel]);
+    const headSig = JSON.stringify([j.product_name, j.submitter, j.created_at, j.target_language, j.studio_mode || "suite", j.resolution, doneN, totalN, j.size_spec, j.status, canRetry, canDel]);
+    const modeMetaText = j.studio_mode === "zh_to_en" ? "🌐 1688中文转英文" : (langMap[j.target_language] || "英文文案");
     const headHtml = `
       <div class="img-job-head-left">
         ${refUrl ? `<img class="img-job-ref-thumb" src="${escapeHtml(refUrl)}" alt="参考图" loading="lazy" />` : ""}
         <div style="min-width:0;">
           <div class="img-job-title">${escapeHtml(j.product_name)}</div>
           <div class="img-job-meta">
-            ${escapeHtml(j.submitter || "同事")} · ${formatTime(j.created_at)} · ${langMap[j.target_language] || "英文文案"} · ${escapeHtml(j.resolution || "2K")} · 已出 ${doneN}/${totalN} 张
+            ${escapeHtml(j.submitter || "同事")} · ${formatTime(j.created_at)} · ${escapeHtml(modeMetaText)} · ${escapeHtml(j.resolution || "2K")} · 已出 ${doneN}/${totalN} 张
             ${j.size_spec ? ` · 尺寸：${escapeHtml(j.size_spec)}` : ""}
           </div>
         </div>
@@ -592,6 +786,68 @@ export async function loadImageStudioJobs() {
 }
 
 export function bindImageStudioEvents() {
+  // 顶部双模式切换（全新生成电商套图 vs 1688/中文图直转英文版）
+  $("imgStudioModeBar")?.addEventListener("click", (e) => {
+    const btn = e.target.closest(".mode-card[data-img-mode]");
+    if (!btn) return;
+    const nextMode = btn.dataset.imgMode === "zh_to_en" ? "zh_to_en" : "suite";
+    if (state.imgStudioMode !== nextMode) {
+      state.imgStudioMode = nextMode;
+      syncImgStudioModeUI();
+    }
+  });
+
+  // 1688 / 国内中文图批量拖拽与多选上传
+  $("btnPickImgZhFiles")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("inpImgZhFiles")?.click();
+  });
+  $("imgZhDropzone")?.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    $("inpImgZhFiles")?.click();
+  });
+  $("imgZhDropzone")?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    $("imgZhDropzone")?.classList.add("dragover");
+  });
+  $("imgZhDropzone")?.addEventListener("dragleave", () => {
+    $("imgZhDropzone")?.classList.remove("dragover");
+  });
+  $("imgZhDropzone")?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    $("imgZhDropzone")?.classList.remove("dragover");
+    if (e.dataTransfer?.files?.length) {
+      addImgZhFiles(e.dataTransfer.files);
+    }
+  });
+  $("inpImgZhFiles")?.addEventListener("change", (e) => {
+    const files = e.target.files;
+    if (files?.length) addImgZhFiles(files);
+    e.target.value = "";
+  });
+  $("btnClearImgZhFiles")?.addEventListener("click", () => clearImgZhFiles());
+  $("imgZhThumbsGrid")?.addEventListener("click", (e) => {
+    const delBtn = e.target.closest(".img-zh-thumb-del[data-zh-idx]");
+    if (!delBtn) return;
+    const idx = Number(delBtn.dataset.zhIdx);
+    if (Number.isFinite(idx) && idx >= 0 && idx < state.imgZhFiles.length) {
+      const [removed] = state.imgZhFiles.splice(idx, 1);
+      if (removed?.url) {
+        try {
+          URL.revokeObjectURL(removed.url);
+        } catch {
+          // ignore
+        }
+      }
+      renderImgZhThumbs();
+    }
+  });
+
+  // 原中文图 vs 英文成图对比弹窗关闭
+  $("btnCloseImgCompare")?.addEventListener("click", () => closeImgCompareModal());
+  $("imgCompareModal")?.addEventListener("click", (e) => {
+    if (e.target.id === "imgCompareModal") closeImgCompareModal();
+  });
   // 产品生图工坊事件
   $("selImgStudioProduct")?.addEventListener("change", (e) => {
     const pid = e.target.value || "";
@@ -683,32 +939,56 @@ export function bindImageStudioEvents() {
   });
   $("imgStudioForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const isZh = state.imgStudioMode === "zh_to_en";
     const pid = $("selImgStudioProduct")?.value || "";
     const name = $("inpImgStudioName")?.value.trim() || "";
-    if (!pid && !state.imgStudioFile) {
-      showToast("请先从产品库选商品，或上传一张产品图");
-      return;
-    }
-    if (!name) {
-      showToast("请填写产品名称");
-      return;
-    }
     const fd = new FormData();
-    if (state.imgStudioFile) fd.append("product_image", state.imgStudioFile);
-    if (pid) fd.append("product_id", pid);
-    fd.append("product_name", name);
-    fd.append("size_spec", $("inpImgStudioSize")?.value.trim() || "");
-    fd.append("selling_points", $("inpImgStudioPoints")?.value.trim() || "");
-    fd.append("sku_specs", $("inpImgStudioSkus")?.value.trim() || "");
-    fd.append("categories", Array.from(state.imgStudioCats).join(","));
-    fd.append("target_language", $("selImgStudioLang")?.value || "en");
-    fd.append("aspect_ratio", $("selImgStudioAspect")?.value || "auto");
-    fd.append("resolution", $("selImgStudioRes")?.value || "2K");
-    if (state.imgStudioCats.has("multiview")) {
-      fd.append("multiview_style", $("selImgStudioMvStyle")?.value || "ortho_4");
-      fd.append("back_detail_notes", $("inpImgStudioBackNotes")?.value.trim() || "");
-      for (const exf of state.imgStudioExtraFiles.slice(0, 2)) {
-        fd.append("extra_images", exf);
+
+    if (isZh) {
+      if (!state.imgZhFiles.length) {
+        showToast("请先拖入或选择至少 1 张需要转英文版的中文主图/详情图");
+        return;
+      }
+      fd.append("studio_mode", "zh_to_en");
+      for (const item of state.imgZhFiles.slice(0, 10)) {
+        fd.append("zh_images", item.file);
+      }
+      fd.append("product_name", name || state.imgZhFiles[0].file.name.replace(/\.[^.]+$/, "").slice(0, 40));
+      fd.append("size_spec", $("inpImgStudioSize")?.value.trim() || "");
+      fd.append("selling_points", $("inpImgStudioPoints")?.value.trim() || "");
+      fd.append("categories", "zh_to_en");
+      fd.append("target_language", "en");
+      fd.append("aspect_ratio", $("selImgStudioAspect")?.value || "auto");
+      fd.append("resolution", $("selImgStudioRes")?.value || "2K");
+      fd.append("unit_system", $("selImgUnitSystem")?.value || "dual");
+      fd.append("clean_watermarks", $("chkImgCleanWatermarks")?.checked !== false ? "true" : "false");
+    } else {
+      if (!pid && !state.imgStudioFile) {
+        showToast("请先从产品库选商品，或上传一张产品图");
+        return;
+      }
+      if (!name) {
+        showToast("请填写产品名称");
+        $("inpImgStudioName")?.focus();
+        return;
+      }
+      fd.append("studio_mode", "suite");
+      if (state.imgStudioFile) fd.append("product_image", state.imgStudioFile);
+      if (pid) fd.append("product_id", pid);
+      fd.append("product_name", name);
+      fd.append("size_spec", $("inpImgStudioSize")?.value.trim() || "");
+      fd.append("selling_points", $("inpImgStudioPoints")?.value.trim() || "");
+      fd.append("sku_specs", $("inpImgStudioSkus")?.value.trim() || "");
+      fd.append("categories", Array.from(state.imgStudioCats).join(","));
+      fd.append("target_language", $("selImgStudioLang")?.value || "en");
+      fd.append("aspect_ratio", $("selImgStudioAspect")?.value || "auto");
+      fd.append("resolution", $("selImgStudioRes")?.value || "2K");
+      if (state.imgStudioCats.has("multiview")) {
+        fd.append("multiview_style", $("selImgStudioMvStyle")?.value || "ortho_4");
+        fd.append("back_detail_notes", $("inpImgStudioBackNotes")?.value.trim() || "");
+        for (const exf of state.imgStudioExtraFiles.slice(0, 2)) {
+          fd.append("extra_images", exf);
+        }
       }
     }
 
@@ -717,7 +997,7 @@ export function bindImageStudioEvents() {
     btn.textContent = "提交中...";
     try {
       const typedSize = $("inpImgStudioSize")?.value.trim() || "";
-      if (pid && typedSize) {
+      if (!isZh && pid && typedSize) {
         const libProd = state.products.find((p) => p.product_id === pid);
         if (libProd && !(libProd.size_spec || "").trim()) {
           fetchJson(`/api/remake/products/${encodeURIComponent(pid)}`, {
@@ -730,17 +1010,24 @@ export function bindImageStudioEvents() {
         }
       }
       await fetchJson("/api/image-studio/jobs", { method: "POST", body: fd });
+      if (isZh) {
+        clearImgZhFiles();
+      }
       state.imgStudioPage = 1;
       state.imgStudioStatusFilter = "";
       if ($("selImgStudioStatus")) $("selImgStudioStatus").value = "";
       await loadImageStudioJobs();
       switchImgStudioSubtab("gallery");
-      showToast("已提交至 Ego Lite · Google Flow 生图队列，正在实时跟踪出图！");
+      showToast(
+        isZh
+          ? "已提交中文图批量转英文版队列，正在通过 Google Flow 逐张生成！"
+          : "已提交至 Ego Lite · Google Flow 生图队列，正在实时跟踪出图！"
+      );
     } catch (err) {
       showToast(`提交失败：${err.message}`);
     } finally {
       btn.disabled = false;
-      btn.textContent = "开始生成产品套图";
+      btn.textContent = isZh ? "一键批量生成英文版图片" : "开始生成产品套图";
     }
   });
   document.querySelectorAll(".img-subtab").forEach((btn) => {
@@ -845,6 +1132,24 @@ export function bindImageStudioEvents() {
     }
   });
   $("imgStudioJobList")?.addEventListener("click", async (e) => {
+    const compareBtn = e.target.closest(".btn-img-compare");
+    if (compareBtn) {
+      const jid = compareBtn.dataset.jid;
+      const iid = compareBtn.dataset.iid;
+      const job = state.imgStudioJobs.find((x) => x.job_id === jid);
+      const item = (job?.items || []).find((x) => x.item_id === iid);
+      if (job && item && item.source_rel && item.output_rel) {
+        const srcUrl = `/image-studio-files/${job.job_id}/${item.source_rel}`;
+        const stamp = item.completed_at ? `?t=${encodeURIComponent(item.completed_at)}` : "";
+        const outUrl = `/image-studio-files/${job.job_id}/${item.output_rel}${stamp}`;
+        const extMatch = String(item.output_rel || "").match(/\.[a-z0-9]+$/i);
+        const dlExt = extMatch ? extMatch[0] : ".jpg";
+        const dlName = `${job.product_name || job.job_id}_${item.title || item.item_id}${dlExt}`;
+        const dlUrl = `/image-studio-files/${job.job_id}/${item.output_rel}?download=1&name=${encodeURIComponent(dlName)}`;
+        openImgCompareModal(srcUrl, outUrl, item.title || job.product_name, dlUrl);
+      }
+      return;
+    }
     const retryBtn = e.target.closest(".btn-img-retry");
     if (retryBtn) {
       try {

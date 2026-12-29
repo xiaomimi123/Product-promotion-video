@@ -2,7 +2,7 @@
  * 全局响应式状态树、版本号单源与通用 DOM/网络工具函数（无上层业务依赖）。
  */
 
-export const FRONTEND_VERSION = "1.24.0";
+export const FRONTEND_VERSION = "1.25.1";
 
 function loadSavedDonePageSize() {
   try {
@@ -78,6 +78,7 @@ const state = {
   modalHasExistingSfx: false,
 
   // 产品生图工坊状态
+  imgStudioMode: "suite", // suite | zh_to_en
   imgStudioSubtab: "create", // create | gallery
   imgStudioJobs: [],
   imgStudioStatus: null,
@@ -85,6 +86,7 @@ const state = {
   imgStudioFileUrl: "",
   imgStudioExtraFiles: [],
   imgStudioExtraUrls: [],
+  imgZhFiles: [], // [{ file, url, width, height, aspect, isTall }]
   imgStudioCats: new Set(["main", "intro", "dimensions", "scenarios", "sku"]),
   imgStudioScope: "all", // all | mine
   imgStudioOwnerFilter: "",
@@ -100,6 +102,7 @@ const state = {
   dubStatus: null,
   dubFile: null,
   dubActiveId: "",
+  dubDismissedAutoOpen: false,
   dubActiveTrack: "src", // src | out
   dubDraftLines: [],
   dubDirty: false,

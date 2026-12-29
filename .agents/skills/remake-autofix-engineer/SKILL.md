@@ -19,11 +19,10 @@ description: Dedicated autonomous bug-fix, regression-test, and safe-release wor
    - 严禁删改、注释或放宽任何既有测试断言；
    - 严禁用空 `try/except` 吞掉根因异常；
    - 严禁伪造测试结果。
-3. **前端版本一致性铁律**：
-   - 若本次修复修改了 `drama_studio/web/static/` 下任何 HTML/CSS/JS 文件（含 `static/js/*.js` 原生 ES 模块），必须同步升级：
-     - `drama_studio/web/static/version.json`（递增 SemVer 并在 `releases` 顶部新增条目）
-     - `drama_studio/web/static/remake.html`、`index.html`、`app.js`、`static/js/state.js` 中的版本号及 `static/js/*.js` 相对导入的 `?v=<X.Y.Z>` 参数
-     - 根目录 `CHANGELOG.md`
+3. **每次修复必推前端版本与更新日志铁律**：
+   - **无论本次修复改了前端文件还是仅改了后端 Python / AI 提示词护栏**，只要产生了代码提交，**一律必须**把修复内容同步推送到前端更新日志（方便员工和管理员在网页端直观看到每次系统升级）：
+     - 运行一键同步脚本：`uv run --no-sync python scripts/bump_frontend_version.py --version <递增后的X.Y.Z> --title "自动修复：<直白中文修复摘要>" --change "<具体修复点说明>"`（自动同步 `version.json`、`remake.html`、`index.html`、`app.js` 及 `static/js/*.js` 全部 `?v=<X.Y.Z>` 参数）；
+     - 同步更新根目录 `CHANGELOG.md`；
    - 并确认 `node scripts/check_frontend_static.mjs` 与 `tests/test_frontend_guard.py` 全部通过。
 4. **排错熔断与自动回滚（最多 2～3 轮）**：
    - 若同一报错连续修复 2～3 轮仍未使 `uv run pytest -q` 全绿，或经核查发现工单属于模型物理不可解局限/高危破坏性重构：

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -34,7 +35,8 @@ from drama_studio.remake_store import (
     utc_now_iso,
 )
 
-ImageStudioCategory = Literal["main", "multiview", "intro", "dimensions", "scenarios", "sku"]
+ImageStudioCategory = Literal["main", "multiview", "intro", "dimensions", "scenarios", "sku", "zh_to_en"]
+ImageStudioMode = Literal["suite", "zh_to_en"]
 MultiviewStyle = Literal["ortho_4", "iso_4"]
 ImageStudioLanguage = Literal["en", "zh", "none"]
 ImageStudioStatus = Literal["queued", "generating", "done", "failed", "needs_login"]
@@ -84,6 +86,13 @@ IMAGE_STUDIO_CATEGORY_META: dict[str, dict[str, str]] = {
         "default_thinking": "中",
         "desc": "按颜色/套装规格生成统一机位与光影的标准 SKU 卡片",
     },
+    "zh_to_en": {
+        "label": "1688/中文图直转英文版",
+        "short": "中图转英",
+        "default_aspect": "1:1",
+        "default_thinking": "高",
+        "desc": "保留原图产品模具与排版构图，将国内主图/详情图全部中文原地译为欧美电商英文",
+    },
 }
 
 VALID_IMAGE_CATEGORIES = tuple(IMAGE_STUDIO_CATEGORY_META.keys())
@@ -97,12 +106,101 @@ _PIL_FORMAT_TO_EXT = {
 }
 
 
-def _flow_ref_filename(job_id: str, extra_idx: int = 0) -> str:
+def _flow_ref_filename(job_id: str, extra_idx: int = 0, tag: str = "") -> str:
     """为每个生图任务生成全局唯一的参考图上传文件名，彻底杜绝 Google Flow 素材库同名串图。"""
     safe = re.sub(r"[^a-zA-Z0-9_-]", "", job_id) or "job"
+    if tag:
+        clean_tag = re.sub(r"[^a-zA-Z0-9_-]", "", tag)
+        return f"ref_{safe}_{clean_tag}.jpg"
     if extra_idx > 0:
         return f"ref_{safe}_extra{int(extra_idx)}.jpg"
     return f"ref_{safe}.jpg"
+
+
+_FLOW_NATIVE_ASPECT_RATIOS: tuple[tuple[str, float], ...] = (
+    ("1:1", 1.0),
+    ("4:5", 4.0 / 5.0),
+    ("3:4", 3.0 / 4.0),
+    ("9:16", 9.0 / 16.0),
+    ("4:3", 4.0 / 3.0),
+    ("16:9", 16.0 / 9.0),
+)
+
+
+def snap_aspect_ratio_for_dimensions(width: int, height: int) -> str:
+    """根据原图真实宽高自动吸附到最接近的 Google Flow 原生画幅比例，确保主图与竖版详情图不变形。"""
+    if width <= 0 or height <= 0:
+        return "1:1"
+    ratio = max(0.2, min(5.0, float(width) / float(height)))
+    best_name = "1:1"
+    best_dist = 999.0
+    for name, target in _FLOW_NATIVE_ASPECT_RATIOS:
+        dist = abs(math.log(ratio / target))
+        if dist < best_dist:
+            best_dist = dist
+            best_name = name
+    return best_name
+
+
+def slice_ultra_tall_detail_image(
+    src_path: Path,
+    out_dir: Path,
+    *,
+    stem_prefix: str = "zh_slice",
+    max_slices: int = 5,
+    tall_ratio_threshold: float = 2.35,
+) -> list[tuple[Path, int, int, bool]]:
+    """检测阿里巴巴/1688 超长拼接详情条漫图（高宽比 > 2.35）：
+    - 普通单屏主图/详情图原样返回 [(src_path, w, h, False)]；
+    - 超长拼接图自动寻找行间浅色留白/低梯度分隔带，无损切分为多张约 3:4 单屏图，避免文字被压成蚂蚁大小。
+    """
+    import numpy as np
+
+    with Image.open(src_path) as raw:
+        im = ImageOps.exif_transpose(raw)
+        w, h = im.size
+        if w <= 0 or h <= 0 or (float(h) / float(w)) <= tall_ratio_threshold or max_slices <= 1:
+            return [(src_path, max(1, w), max(1, h), False)]
+        rgb = im.convert("RGB")
+
+    gray = np.asarray(rgb.convert("L"), dtype=np.float32)
+    row_std = np.std(gray, axis=1)
+    row_dy = np.zeros(h, dtype=np.float32)
+    if h > 1:
+        row_dy[1:] = np.mean(np.abs(gray[1:] - gray[:-1]), axis=1)
+    raw_energy = row_std + 1.6 * row_dy
+    # 7 行滑动平均，精准定位两屏之间的干净背景留白带
+    kernel = np.ones(7, dtype=np.float32) / 7.0
+    smooth_energy = np.convolve(raw_energy, kernel, mode="same")
+
+    target_h = max(240, int(round(w * 4.0 / 3.0)))
+    cut_points: list[int] = [0]
+    cur_y = 0
+    while (h - cur_y) > int(round(target_h * 1.42)) and (len(cut_points) < max_slices):
+        win_lo = min(h - 64, cur_y + int(round(target_h * 0.68)))
+        win_hi = min(h - max(120, int(round(target_h * 0.42))), cur_y + int(round(target_h * 1.32)))
+        if win_hi <= win_lo + 8:
+             fallback_y = min(h - 64, cur_y + target_h)
+             if fallback_y <= cur_y + 64:
+                 break
+             best_y = fallback_y
+        else:
+            best_y = win_lo + int(np.argmin(smooth_energy[win_lo:win_hi]))
+        cut_points.append(best_y)
+        cur_y = best_y
+    cut_points.append(h)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    slices: list[tuple[Path, int, int, bool]] = []
+    for idx in range(len(cut_points) - 1):
+        y0, y1 = cut_points[idx], cut_points[idx + 1]
+        if y1 - y0 < 48:
+            continue
+        crop = rgb.crop((0, y0, w, y1))
+        out_p = (out_dir / f"{stem_prefix}_p{idx + 1:02d}.jpg").resolve()
+        crop.save(out_p, format="JPEG", quality=94, optimize=True)
+        slices.append((out_p, crop.width, crop.height, True))
+    return slices or [(src_path, w, h, False)]
 
 
 def _normalize_saved_image_extension(file_path: Path) -> tuple[Path, int, int]:
@@ -259,6 +357,9 @@ def init_image_studio_db() -> None:
             ("multiview_style", "TEXT NOT NULL DEFAULT 'ortho_4'"),
             ("back_detail_notes", "TEXT NOT NULL DEFAULT ''"),
             ("extra_images_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("studio_mode", "TEXT NOT NULL DEFAULT 'suite'"),
+            ("clean_watermarks", "INTEGER NOT NULL DEFAULT 1"),
+            ("unit_system", "TEXT NOT NULL DEFAULT 'dual'"),
         ):
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE image_studio_jobs ADD COLUMN {col_name} {col_def}")
@@ -638,6 +739,95 @@ def build_ecommerce_image_plan(
     return items
 
 
+def build_zh_to_en_image_plan(
+    *,
+    product_name: str,
+    prepared_sources: list[dict[str, Any]],
+    glossary_notes: str = "",
+    size_spec: str = "",
+    aspect_ratio: str = "auto",
+    resolution: str = "2K",
+    clean_watermarks: bool = True,
+    unit_system: str = "dual",
+) -> list[dict[str, Any]]:
+    """为阿里巴巴/1688 国内中文主图与详情图生成 1:1 保留产品模具与排版构图的原地英文版生图方案。"""
+    clean_name = (product_name or "").strip() or "E-Commerce Product"
+    res = "1K" if str(resolution or "2K").upper() == "1K" else "2K"
+    clean_glossary = re.sub(r"\s+", " ", (glossary_notes or "").strip())[:320]
+    formatted_size = format_size_spec_for_language(size_spec, "en")
+
+    if unit_system == "metric":
+        unit_clause = (
+            "Preserve the exact original numeric measurements on the chart/image and translate only the Chinese unit words "
+            "into standard English abbreviations (e.g., 厘米 -> cm, 毫米 -> mm, 克 -> g, 千克 -> kg, 英寸 -> in). "
+            "NEVER alter or invent conflicting numbers."
+        )
+    else:
+        unit_clause = (
+            "For any physical dimensions, sizes, capacities, or weights shown on the image, keep the exact original metric numbers "
+            "and present buyer-friendly US/UK English units (adding accurate inch/oz conversions in parentheses where helpful, "
+            "e.g., '5.5 cm (2.2 in)', '65 g (2.3 oz)' — NEVER invent conflicting measurements)."
+        )
+
+    watermark_clause = (
+        "Cleanly remove any semi-transparent domestic marketplace watermarks (such as 1688, Alibaba, Taobao store watermarks/logos) "
+        "and irrelevant domestic promotional stickers (such as '厂家直销', '包邮', '新品爆款', '跨店满减'), inpainting the underlying background seamlessly. "
+        if clean_watermarks
+        else ""
+    )
+    context_parts: list[str] = [f"Product context: '{clean_name}'."]
+    if formatted_size:
+        context_parts.append(f"Verified product specification: {formatted_size}.")
+    if clean_glossary:
+        context_parts.append(f"Preferred English terminology / translation notes: {clean_glossary}.")
+    context_clause = " ".join(context_parts)
+
+    items: list[dict[str, Any]] = []
+    for idx, src in enumerate(prepared_sources, start=1):
+        chosen_aspect = (
+            aspect_ratio
+            if (aspect_ratio and aspect_ratio != "auto" and aspect_ratio in VALID_ASPECT_RATIOS)
+            else str(src.get("aspect_ratio") or "1:1")
+        )
+        was_sliced = bool(src.get("was_sliced"))
+        label = str(src.get("label") or f"原图{idx:02d}").strip()
+        items.append(
+            {
+                "item_id": f"zhen_{idx:02d}",
+                "category": "zh_to_en",
+                "category_label": "长图分段转英" if was_sliced else "中文图转英文",
+                "title": f"{clean_name} · {label}（英文版）",
+                "aspect_ratio": chosen_aspect,
+                "resolution": res,
+                "thinking": "高",
+                "status": "pending",
+                "source_rel": str(src.get("source_rel") or ""),
+                "flow_ref_rel": str(src.get("flow_ref_rel") or ""),
+                "was_sliced": was_sliced,
+                "output_rel": "",
+                "completed_at": "",
+                "width": 0,
+                "height": 0,
+                "error": "",
+                "prompt": (
+                    "Localize and translate the attached Chinese e-commerce product main/detail image into a native, high-converting "
+                    "US/UK English e-commerce product graphic suitable for TikTok Shop and Amazon US. "
+                    f"{context_clause} "
+                    "1) STRICT VISUAL & LAYOUT LOCK: Preserve 100% of the exact physical 3D product mold, silhouette, colors, material textures, "
+                    "studio/scene lighting, background composition, infographic callout boxes, comparison grids, feature icons, and dimension pointer arrows "
+                    "from the attached reference image. "
+                    "2) COMPLETE IN-PLACE ENGLISH TRANSLATION: Detect EVERY Simplified or Traditional Chinese heading, subheading, feature badge, "
+                    "icon caption, comparison table cell, and specification label in the image, and replace each one in-place with natural, idiomatic, "
+                    "concise commercial English copy matching the original font hierarchy, text color contrast, alignment, and visual balance. "
+                    f"{unit_clause} {watermark_clause}"
+                    "3) ZERO CHINESE RESIDUE: Render crisp, modern sans-serif English e-commerce typography with zero spelling errors and "
+                    "STRICTLY ZERO remaining Chinese characters (汉字) anywhere in the entire image."
+                ),
+            }
+        )
+    return items
+
+
 def _job_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     for col, key in (
@@ -653,6 +843,9 @@ def _job_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
             d[key] = []
     d["multiview_style"] = str(d.get("multiview_style") or "ortho_4")
     d["back_detail_notes"] = str(d.get("back_detail_notes") or "")
+    d["studio_mode"] = str(d.get("studio_mode") or "suite")
+    d["clean_watermarks"] = bool(d.get("clean_watermarks", 1))
+    d["unit_system"] = str(d.get("unit_system") or "dual")
     items = d["items"]
     d["items_total"] = len(items)
     d["items_done"] = sum(1 for it in items if isinstance(it, dict) and it.get("status") == "done")
@@ -676,18 +869,31 @@ def create_image_studio_job(
     multiview_style: str = "ortho_4",
     back_detail_notes: str = "",
     extra_reference_images: list[Path] | None = None,
+    studio_mode: str = "suite",
+    zh_source_images: list[tuple[Path, str]] | None = None,
+    clean_watermarks: bool = True,
+    unit_system: str = "dual",
 ) -> dict[str, Any]:
-    """创建一条产品套图生图任务并写入 SQLite 队列。"""
+    """创建一条产品套图生图任务（或 1688 中文图批量直转英文版任务）并写入 SQLite 队列。"""
     init_image_studio_db()
+    clean_mode: ImageStudioMode = "zh_to_en" if (studio_mode == "zh_to_en" or categories == ["zh_to_en"]) else "suite"
     clean_name = (product_name or "").strip()[:60]
+    if not clean_name and clean_mode == "zh_to_en":
+        first_lbl = (zh_source_images[0][1] if zh_source_images else source_image_src.stem) or "跨境产品"
+        clean_name = first_lbl.strip()[:60] or "跨境产品"
     if not clean_name:
         raise ValueError("请填写产品名称。")
     if not source_image_src.exists() or not source_image_src.is_file():
         raise ValueError("找不到产品参考图文件。")
 
-    chosen_cats = [c for c in (categories or list(DEFAULT_SELECTED_IMAGE_CATEGORIES)) if c in IMAGE_STUDIO_CATEGORY_META]
-    if not chosen_cats:
-        raise ValueError("请至少勾选 1 种要生成的电商套图类型。")
+    if clean_mode == "zh_to_en":
+        chosen_cats = ["zh_to_en"]
+    else:
+        chosen_cats = [
+            c for c in (categories or list(DEFAULT_SELECTED_IMAGE_CATEGORIES)) if c in IMAGE_STUDIO_CATEGORY_META and c != "zh_to_en"
+        ]
+        if not chosen_cats:
+            raise ValueError("请至少勾选 1 种要生成的电商套图类型。")
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     job_id = f"img_{ts}_{uuid.uuid4().hex[:6]}"
@@ -700,38 +906,98 @@ def create_image_studio_job(
     shutil.copy2(source_image_src, orig_dest)
     _prepare_flow_upload_jpeg(orig_dest, root / "input" / _flow_ref_filename(job_id))
 
-    extra_rels: list[str] = []
-    valid_extras = [p for p in (extra_reference_images or []) if p is not None and p.exists() and p.is_file()][:2]
-    for idx, ex_src in enumerate(valid_extras, start=1):
-        ex_ext = ex_src.suffix.lower()
-        if ex_ext not in IMAGE_EXTS:
-            ex_ext = ".png"
-        ex_dest = root / "input" / f"extra_{idx}{ex_ext}"
-        shutil.copy2(ex_src, ex_dest)
-        _prepare_flow_upload_jpeg(ex_dest, root / "input" / _flow_ref_filename(job_id, extra_idx=idx))
-        extra_rels.append(f"input/{ex_dest.name}")
-
-    clean_lang = target_language if target_language in ("en", "zh", "none") else "en"
+    clean_lang = "en" if clean_mode == "zh_to_en" else (target_language if target_language in ("en", "zh", "none") else "en")
     clean_aspect = aspect_ratio if aspect_ratio in VALID_ASPECT_RATIOS else "auto"
     clean_res = "1K" if str(resolution or "2K").upper() == "1K" else "2K"
     clean_mv_style = "iso_4" if multiview_style == "iso_4" else "ortho_4"
     clean_back_notes = (back_detail_notes or "").strip()[:300]
+    clean_unit = "metric" if unit_system == "metric" else "dual"
+    clean_wm_int = 1 if clean_watermarks else 0
 
-    items = build_ecommerce_image_plan(
-        product_name=clean_name,
-        size_spec=size_spec,
-        selling_points=selling_points,
-        sku_specs=sku_specs,
-        categories=chosen_cats,
-        target_language=clean_lang,
-        aspect_ratio=clean_aspect,
-        resolution=clean_res,
-        multiview_style=clean_mv_style,
-        back_detail_notes=clean_back_notes,
-        extra_ref_count=len(extra_rels),
-    )
+    extra_rels: list[str] = []
+    if clean_mode == "zh_to_en":
+        raw_zh_list = list(zh_source_images or [])
+        if not raw_zh_list:
+            raw_zh_list = [(source_image_src, source_image_src.stem or "图01")]
+        valid_zh = [(p, lbl) for p, lbl in raw_zh_list if p is not None and p.exists() and p.is_file()][:10]
+        if not valid_zh:
+            valid_zh = [(orig_dest, "图01")]
+
+        prepared_sources: list[dict[str, Any]] = []
+        seq_idx = 0
+        max_total_slices = 12
+        for img_i, (zh_p, raw_lbl) in enumerate(valid_zh, start=1):
+            if len(prepared_sources) >= max_total_slices:
+                break
+            base_lbl = re.sub(r"\s+", " ", (raw_lbl or f"图{img_i:02d}").strip())[:28] or f"图{img_i:02d}"
+            rem_slots = max(1, max_total_slices - len(prepared_sources))
+            sliced_parts = slice_ultra_tall_detail_image(
+                zh_p,
+                root / "input" / "slices_tmp",
+                stem_prefix=f"raw_{img_i:02d}",
+                max_slices=min(5, rem_slots),
+            )
+            for part_i, (part_path, pw, ph, was_sliced) in enumerate(sliced_parts, start=1):
+                if len(prepared_sources) >= max_total_slices:
+                    break
+                seq_idx += 1
+                p_ext = part_path.suffix.lower() if part_path.suffix.lower() in IMAGE_EXTS else ".jpg"
+                saved_src = root / "input" / f"zh_src_{seq_idx:02d}{p_ext}"
+                shutil.copy2(part_path, saved_src)
+                flow_name = _flow_ref_filename(job_id, tag=f"zh{seq_idx:02d}")
+                _prepare_flow_upload_jpeg(saved_src, root / "input" / flow_name)
+                part_label = f"{base_lbl}-分段{part_i}" if was_sliced else (base_lbl if len(valid_zh) > 1 else "主图/详情图")
+                prepared_sources.append(
+                    {
+                        "label": part_label,
+                        "source_rel": f"input/{saved_src.name}",
+                        "flow_ref_rel": f"input/{flow_name}",
+                        "aspect_ratio": snap_aspect_ratio_for_dimensions(pw, ph),
+                        "was_sliced": was_sliced,
+                    }
+                )
+        shutil.rmtree(root / "input" / "slices_tmp", ignore_errors=True)
+        items = build_zh_to_en_image_plan(
+            product_name=clean_name,
+            prepared_sources=prepared_sources,
+            glossary_notes=selling_points,
+            size_spec=size_spec,
+            aspect_ratio=clean_aspect,
+            resolution=clean_res,
+            clean_watermarks=bool(clean_watermarks),
+            unit_system=clean_unit,
+        )
+    else:
+        valid_extras = [p for p in (extra_reference_images or []) if p is not None and p.exists() and p.is_file()][:2]
+        for idx, ex_src in enumerate(valid_extras, start=1):
+            ex_ext = ex_src.suffix.lower()
+            if ex_ext not in IMAGE_EXTS:
+                ex_ext = ".png"
+            ex_dest = root / "input" / f"extra_{idx}{ex_ext}"
+            shutil.copy2(ex_src, ex_dest)
+            _prepare_flow_upload_jpeg(ex_dest, root / "input" / _flow_ref_filename(job_id, extra_idx=idx))
+            extra_rels.append(f"input/{ex_dest.name}")
+
+        items = build_ecommerce_image_plan(
+            product_name=clean_name,
+            size_spec=size_spec,
+            selling_points=selling_points,
+            sku_specs=sku_specs,
+            categories=chosen_cats,
+            target_language=clean_lang,
+            aspect_ratio=clean_aspect,
+            resolution=clean_res,
+            multiview_style=clean_mv_style,
+            back_detail_notes=clean_back_notes,
+            extra_ref_count=len(extra_rels),
+        )
 
     now = utc_now_iso()
+    init_msg = (
+        f"已提交（共 {len(items)} 张中文图转英文版），排队等待 Ego Lite 调用 Google Flow..."
+        if clean_mode == "zh_to_en"
+        else f"已提交（共 {len(items)} 张），排队等待 Ego Lite 调用 Google Flow..."
+    )
     with _connect() as conn:
         conn.execute(
             """
@@ -740,9 +1006,10 @@ def create_image_studio_job(
                 size_spec, selling_points, sku_specs, target_language,
                 aspect_ratio, resolution, categories_json,
                 multiview_style, back_detail_notes, extra_images_json,
+                studio_mode, clean_watermarks, unit_system,
                 status, progress_text, error_text, source_image_rel, flow_project_url,
                 items_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?, ?)
             """,
             (
                 job_id,
@@ -760,8 +1027,11 @@ def create_image_studio_job(
                 clean_mv_style,
                 clean_back_notes,
                 json.dumps(extra_rels, ensure_ascii=False),
+                clean_mode,
+                clean_wm_int,
+                clean_unit,
                 "queued",
-                f"已提交（共 {len(items)} 张），排队等待 Ego Lite 调用 Google Flow...",
+                init_msg,
                 f"input/{orig_dest.name}",
                 json.dumps(items, ensure_ascii=False),
                 now,
@@ -1325,6 +1595,17 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
         existing_out = _find_existing_item_output(outputs_dir, iid, str(it.get("output_rel") or ""), root)
         out_abs = existing_out if existing_out is not None else (outputs_dir / f"{iid}.jpg").resolve()
         use_all = bool(it.get("use_all_refs") or it.get("category") == "multiview")
+        item_refs: list[str] = []
+        flow_ref_rel = str(it.get("flow_ref_rel") or "").strip()
+        if flow_ref_rel:
+            item_flow_p = (root / flow_ref_rel).resolve()
+            if root in item_flow_p.parents:
+                if not item_flow_p.exists() and it.get("source_rel"):
+                    src_alt = (root / str(it.get("source_rel"))).resolve()
+                    if root in src_alt.parents and src_alt.is_file():
+                        _prepare_flow_upload_jpeg(src_alt, item_flow_p)
+                if item_flow_p.is_file():
+                    item_refs.append(item_flow_p.as_posix())
         spec_items.append(
             {
                 "item_id": iid,
@@ -1335,6 +1616,7 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
                 "thinking": it.get("thinking", "中"),
                 "prompt": it.get("prompt", ""),
                 "use_all_refs": use_all,
+                "reference_images": item_refs,
                 "output_abs": out_abs.as_posix(),
                 "output_rel": it.get("output_rel", ""),
                 "skip_existing": (it.get("status") == "done" and existing_out is not None) or bool(it.get("is_sliced")),

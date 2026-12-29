@@ -488,3 +488,151 @@ def test_optional_multiview_turnaround_extra_refs_and_quadrant_split(monkeypatch
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
         image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
         image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
+
+
+def test_zh_to_en_batch_aspect_snapping_and_ultra_tall_detail_auto_slicing(monkeypatch, tmp_path):
+    """验证功能 2：1688/国内中文主图与详情图批量直转英文版（比例自动吸附、超长拼接详情条漫自动按留白分段、单子项独立参考图防串图与原图对比可访问）。"""
+    from PIL import ImageDraw
+
+    from drama_studio import config as ds_config
+    from drama_studio import image_studio
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "projects" / "remake_jobs")
+    monkeypatch.setattr(ds_config, "IMAGE_STUDIO_DIR", tmp_path / "projects" / "image_studio_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(image_studio, "resolve_ego_browser_bin", lambda: "ego-browser.exe")
+
+    # 1. 画幅吸附单测
+    assert image_studio.snap_aspect_ratio_for_dimensions(800, 800) == "1:1"
+    assert image_studio.snap_aspect_ratio_for_dimensions(750, 1000) == "3:4"
+    assert image_studio.snap_aspect_ratio_for_dimensions(800, 1000) == "4:5"
+    assert image_studio.snap_aspect_ratio_for_dimensions(750, 1334) == "9:16"
+    assert image_studio.snap_aspect_ratio_for_dimensions(1600, 900) == "16:9"
+
+    # 2. 构造 1 张 800x800 正方主图 + 1 张 600x2100 超长拼接 1688 详情长条图（带 3 段深色模块与白色分隔带）
+    zh_main = tmp_path / "阿里主图01.jpg"
+    Image.new("RGB", (800, 800), (245, 246, 250)).save(zh_main, format="JPEG", quality=92)
+
+    zh_tall = tmp_path / "阿里长详情02.jpg"
+    tall_canvas = Image.new("RGB", (600, 2100), (255, 255, 255))
+    draw = ImageDraw.Draw(tall_canvas)
+    for band_y, col in ((40, (35, 95, 210)), (760, (210, 85, 45)), (1480, (40, 165, 95))):
+        draw.rectangle([40, band_y, 560, band_y + 560], fill=col)
+    tall_canvas.save(zh_tall, format="JPEG", quality=92)
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    orig_img_start = image_studio.image_studio_worker.start
+    orig_img_trigger = image_studio.image_studio_worker.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.start = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.trigger = lambda: None  # type: ignore[method-assign]
+
+    try:
+        with TestClient(app) as client:
+            _register_and_login(client, "admin_zhen", "pass1234", "管理员")
+            r_post = client.post(
+                "/api/image-studio/jobs",
+                data={
+                    "studio_mode": "zh_to_en",
+                    "product_name": "Mini Knight Figurines",
+                    "size_spec": "高约 2.8cm",
+                    "selling_points": "Brand: KnightCraft; 树脂摆件译为 Resin Collectible Figurine",
+                    "aspect_ratio": "auto",
+                    "resolution": "2K",
+                    "unit_system": "dual",
+                    "clean_watermarks": "true",
+                },
+                files=[
+                    ("zh_images", ("阿里主图01.jpg", zh_main.read_bytes(), "image/jpeg")),
+                    ("zh_images", ("阿里长详情02.jpg", zh_tall.read_bytes(), "image/jpeg")),
+                ],
+            )
+            assert r_post.status_code == 200, r_post.text
+            job = r_post.json()
+            jid = job["job_id"]
+            assert job["studio_mode"] == "zh_to_en"
+            assert job["target_language"] == "en"
+            assert job["clean_watermarks"] is True
+            assert job["unit_system"] == "dual"
+            items = job["items"]
+            # 1 张正方主图 + 超长条漫自动切出 3 段 => 共 3~4 张子项
+            assert len(items) >= 3
+            assert items[0]["aspect_ratio"] == "1:1"
+            assert items[0]["was_sliced"] is False
+            assert any(it["was_sliced"] is True and it["aspect_ratio"] in ("3:4", "4:5", "1:1") for it in items[1:])
+
+            # 校验提示词包含原地英文化、公英制双标与去 1688 水印指令，且每张图拥有独立原图与独立 Flow 参考图
+            seen_flow_refs: set[str] = set()
+            for it in items:
+                assert it["category"] == "zh_to_en"
+                assert "ZERO remaining Chinese characters" in it["prompt"]
+                assert "1688" in it["prompt"]
+                assert "KnightCraft" in it["prompt"]
+                assert it["source_rel"] and it["flow_ref_rel"]
+                seen_flow_refs.add(it["flow_ref_rel"])
+                # 前端「对比原图」弹窗直接访问该 URL，必须 200 可读取
+                r_src = client.get(f"/image-studio-files/{jid}/{it['source_rel']}")
+                assert r_src.status_code == 200 and len(r_src.content) > 1000
+            assert len(seen_flow_refs) == len(items)
+
+            # 3. 校验 run_image_studio_job 生成的 flow_run_spec.json 中每个子项均携带各自独立的 reference_images，彻底杜绝多图串品
+            captured_spec: dict = {}
+
+            class FakeZhEnPopen:
+                def __init__(self, cmd, **kwargs):
+                    self.returncode = 0
+                    root = image_studio.image_studio_job_dir(jid)
+                    spec = json.loads((root / "flow_run_spec.json").read_text(encoding="utf-8"))
+                    captured_spec.update(spec)
+                    results = {}
+                    for spec_it in spec["items"]:
+                        out_p = Path(spec_it["output_abs"])
+                        out_p.parent.mkdir(parents=True, exist_ok=True)
+                        Image.new("RGB", (1536, 2048), (250, 252, 255)).save(out_p, format="JPEG", quality=90)
+                        results[spec_it["item_id"]] = {
+                            "status": "done",
+                            "output_path": out_p.as_posix(),
+                            "width": 1536,
+                            "height": 2048,
+                            "error": "",
+                        }
+                    (root / "flow_progress.json").write_text(
+                        json.dumps(
+                            {
+                                "phase": "done",
+                                "project_url": "https://flow.google.com/project/mock-zhen-01",
+                                "message": "已完成中文图批量转英文版",
+                                "results": results,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+
+                def poll(self):
+                    return 0
+
+                def communicate(self, timeout=15):
+                    return ("FLOW_BATCH_RESULT:{\"ok\":true}", "")
+
+                def kill(self):
+                    pass
+
+            monkeypatch.setattr(image_studio.subprocess, "Popen", FakeZhEnPopen)
+            finished = image_studio.run_image_studio_job(jid)
+            assert finished["status"] == "done"
+            assert finished["items_done"] == len(items)
+            per_item_refs = [tuple(si["reference_images"]) for si in captured_spec["items"]]
+            assert all(len(r) == 1 for r in per_item_refs)
+            assert len(set(per_item_refs)) == len(items), "每张中文图必须绑定各自唯一的参考图文件，严禁多图复用同一参考图"
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+        image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
+        image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
+
