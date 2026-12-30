@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from drama_studio.web.media_cache import cached_file_response
 from pydantic import BaseModel
 
 from drama_studio import config as ds_config
@@ -39,12 +40,15 @@ from drama_studio.image_studio import (
     build_image_job_zip_bytes,
     create_image_studio_job,
     delete_image_studio_job,
+    enrich_image_jobs_queue_eta,
     get_image_studio_job,
     get_image_studio_status,
     image_studio_job_dir,
     image_studio_worker,
     list_image_studio_jobs,
+    pause_image_studio_queue,
     regenerate_image_studio_item,
+    resume_image_studio_queue,
     retry_image_studio_job,
     save_image_item_to_library,
     split_multiview_image_item,
@@ -72,8 +76,28 @@ def _assert_image_job_access(job: dict[str, Any], user: dict[str, Any]) -> None:
         raise HTTPException(status_code=403, detail="无权访问其他员工提交的产品生图任务。")
 
 
+class PauseImageQueueReq(BaseModel):
+    reason: str = ""
+
+
 @router.get("/api/image-studio/status")
 def api_image_studio_status(_user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
+    return get_image_studio_status()
+
+
+@router.post("/api/image-studio/queue/resume")
+def api_image_studio_resume_queue(_user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
+    """在本机 Ego Lite 完成 Google 登录或人机验证后，一键解除生图队列熔断并自动将受阻工单与后续排队单恢复续跑。"""
+    return resume_image_studio_queue(requeue_needs_login=True)
+
+
+@router.post("/api/image-studio/queue/pause")
+def api_image_studio_pause_queue(
+    req: PauseImageQueueReq,
+    _admin: dict[str, Any] = Depends(_require_admin),
+) -> dict[str, Any]:
+    """管理员手动暂停产品生图后台出队（已提交任务仍安全保存在队列中）。"""
+    pause_image_studio_queue(req.reason, auto_circuit_open=False)
     return get_image_studio_status()
 
 
@@ -94,11 +118,12 @@ def api_image_studio_list_jobs(
         effective_owner = owner_user_id
     else:
         effective_owner = None
-    return list_image_studio_jobs(
+    items = list_image_studio_jobs(
         owner_user_id=effective_owner,
         status=status or None,
         limit=limit,
     )
+    return enrich_image_jobs_queue_eta(items)
 
 
 @router.post("/api/image-studio/jobs")
@@ -340,10 +365,11 @@ def api_image_studio_delete_job(
 def serve_image_studio_file(
     job_id: str,
     rel_path: str,
+    request: Request,
     download: int = Query(default=0),
     name: str = Query(default=""),
     user: dict[str, Any] = Depends(_require_user),
-) -> FileResponse:
+) -> Response:
     try:
         job = get_image_studio_job(job_id)
     except FileNotFoundError as exc:
@@ -353,7 +379,5 @@ def serve_image_studio_file(
     target = (root / rel_path).resolve()
     if root not in target.parents or not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="图片文件不存在")
-    if download:
-        dl_name = (name or target.name).strip() or target.name
-        return FileResponse(str(target), filename=dl_name)
-    return FileResponse(str(target))
+    dl_name = ((name or target.name).strip() or target.name) if download else ""
+    return cached_file_response(request, target, immutable=not bool(download), max_age=86400, download_name=dl_name)

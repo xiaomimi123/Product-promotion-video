@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import sys
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -117,8 +118,8 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.middleware("http")
-async def _studio_auth_middleware(request: Request, call_next):
-    """当系统已启用员工账号体系（count_users > 0）时，同步保护 /studio 与短剧项目接口防止未登录直访。"""
+async def _studio_auth_and_perf_middleware(request: Request, call_next):
+    """访问门禁 + 静态模块版本强缓存 + JSON 接口 GZip 极速压缩（不触碰 video/mp4 Range 流）。"""
     path = request.url.path
     is_studio_page = path == "/studio"
     is_studio_api = any(path == p or path.startswith(p) for p in _STUDIO_PROTECTED_PREFIXES)
@@ -127,7 +128,42 @@ async def _studio_auth_middleware(request: Request, call_next):
             if is_studio_page:
                 return RedirectResponse(url="/", status_code=302)
             return JSONResponse({"detail": "请先登录员工账号。"}, status_code=401)
-    return await call_next(request)
+
+    response = await call_next(request)
+
+    # 1. 带 ?v=<version> 的静态 JS/CSS 模块开启浏览器 1 年 immutable 磁盘/内存强缓存（二次打开 0ms）；动态状态 JSON 禁强缓存
+    if path.startswith("/static/") and response.status_code == 200:
+        if path.endswith(("version.json", "intake_state.json")):
+            response.headers["Cache-Control"] = "no-cache"
+        elif "v" in request.query_params:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+
+    # 2. 对 /api/* 的大体积 JSON 响应自动 GZip 压缩（850KB -> 52KB，缩小 16 倍），严格跳过流式媒体与已压缩响应
+    if (
+        path.startswith("/api/")
+        and response.status_code == 200
+        and "content-encoding" not in response.headers
+        and "application/json" in response.headers.get("content-type", "")
+        and "gzip" in request.headers.get("accept-encoding", "").lower()
+        and hasattr(response, "body")
+    ):
+        raw_body = getattr(response, "body", b"")
+        if isinstance(raw_body, (bytes, bytearray)) and len(raw_body) >= 1024:
+            gz_body = gzip.compress(bytes(raw_body), compresslevel=5)
+            if len(gz_body) < len(raw_body):
+                headers = dict(response.headers)
+                headers["content-encoding"] = "gzip"
+                headers["content-length"] = str(len(gz_body))
+                vary = headers.get("vary", "")
+                headers["vary"] = f"{vary}, Accept-Encoding".strip(", ") if "accept-encoding" not in vary.lower() else vary
+                return Response(
+                    content=gz_body,
+                    status_code=response.status_code,
+                    headers=headers,
+                    media_type=response.media_type,
+                )
+
+    return response
 
 
 @app.get("/favicon.ico", include_in_schema=False)

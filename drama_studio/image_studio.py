@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any, Literal
 from urllib.parse import quote
@@ -1105,19 +1105,203 @@ def update_image_studio_job(job_id: str, **fields: Any) -> dict[str, Any]:
     return get_image_studio_job(job_id)
 
 
+AVG_SEC_PER_FLOW_IMAGE = 32.0
+FLOW_PROJECT_SETUP_SEC = 12.0
+EXPRESS_SMALL_JOB_MAX_ITEMS = 2
+ANTI_STARVATION_WAIT_SEC = 600.0
+
+_RR_SEQ_COUNTER = 0
+_OWNER_LAST_SERVED_SEQ: dict[tuple[str, str], int] = {}
+
+
+def _next_rr_seq() -> int:
+    global _RR_SEQ_COUNTER
+    _RR_SEQ_COUNTER += 1
+    return _RR_SEQ_COUNTER
+
+
+def _build_owner_last_served_map(conn: sqlite3.Connection) -> dict[str, int]:
+    """构建每位员工最近一次被调度服务的先后序号（从未跑过的员工为 -1 最优先，严格实现 N 人公平轮转 A->B->C->A）。"""
+    db_k = str(config.IMAGE_STUDIO_DIR.resolve())
+    rows = conn.execute(
+        """
+        SELECT owner_user_id FROM image_studio_jobs
+        WHERE status IN ('generating', 'done', 'failed', 'needs_login')
+        ORDER BY updated_at ASC, rowid ASC
+        """
+    ).fetchall()
+    out: dict[str, int] = {}
+    for idx, r in enumerate(rows, start=1):
+        uid = str(r["owner_user_id"] or "")
+        if uid:
+            mem_seq = _OWNER_LAST_SERVED_SEQ.get((db_k, uid), 0)
+            out[uid] = max(idx, mem_seq * 10000)
+    for (dk, uid), mem_seq in _OWNER_LAST_SERVED_SEQ.items():
+        if dk == db_k and uid:
+            out[uid] = max(out.get(uid, 0), mem_seq * 10000)
+    return out
+
+
+def _queue_state_file() -> Path:
+    config.ensure_base_dirs()
+    return config.IMAGE_STUDIO_DIR / "queue_state.json"
+
+
+def get_image_studio_queue_state() -> dict[str, Any]:
+    """读取产品生图全局队列熔断/暂停状态（当遇到 Google 登录过期或人机验证时自动熔断保护后续排队单）。"""
+    p = _queue_state_file()
+    if not p.is_file():
+        return {"paused": False, "reason": "", "blocked_job_id": "", "paused_at": "", "auto_circuit_open": False}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {
+                "paused": bool(raw.get("paused", False)),
+                "reason": str(raw.get("reason") or ""),
+                "blocked_job_id": str(raw.get("blocked_job_id") or ""),
+                "paused_at": str(raw.get("paused_at") or ""),
+                "auto_circuit_open": bool(raw.get("auto_circuit_open", False)),
+            }
+    except Exception:
+        pass
+    return {"paused": False, "reason": "", "blocked_job_id": "", "paused_at": "", "auto_circuit_open": False}
+
+
+def pause_image_studio_queue(
+    reason: str = "",
+    *,
+    blocked_job_id: str = "",
+    auto_circuit_open: bool = True,
+) -> dict[str, Any]:
+    """暂停产品生图队列，防止 Google Flow 未登录或触发验证码时后续排队任务连环撞墙报错。"""
+    state = {
+        "paused": True,
+        "reason": (reason or "").strip() or "生图队列已暂停，请在 Ego Lite 检查 Google Flow 登录/验证状态后恢复。",
+        "blocked_job_id": (blocked_job_id or "").strip(),
+        "paused_at": utc_now_iso(),
+        "auto_circuit_open": bool(auto_circuit_open),
+    }
+    p = _queue_state_file()
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(p)
+    return state
+
+
+def _clear_image_studio_queue_pause() -> dict[str, Any]:
+    state = {"paused": False, "reason": "", "blocked_job_id": "", "paused_at": "", "auto_circuit_open": False}
+    p = _queue_state_file()
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(p)
+    return state
+
+
+def _count_pending_items_in_list(items: list[Any]) -> int:
+    cnt = 0
+    for it in items or []:
+        if not isinstance(it, dict) or it.get("is_sliced"):
+            continue
+        if it.get("status") != "done":
+            cnt += 1
+    return max(1, cnt) if items else 1
+
+
+def compute_image_job_timeout_sec(pending_items_count: int) -> int:
+    """按本单实际待生成图片张数动态计算超时上限（基础值不低于配置值，多图长条切分单按每张 135s 自动放宽，上限 3600s）。"""
+    base_cfg = max(120, int(config.IMAGE_STUDIO_JOB_TIMEOUT_SEC))
+    n = max(1, int(pending_items_count))
+    adaptive = 180 + n * 135
+    return min(3600, max(base_cfg, adaptive))
+
+
+def _order_queued_image_rows(
+    queued_rows: list[sqlite3.Row],
+    *,
+    owner_last_served: dict[str, int] | None = None,
+    now_dt: datetime | None = None,
+) -> list[tuple[sqlite3.Row, int]]:
+    """对所有 queued 任务执行「防饥饿 + 小单/单张重抽优先 + 多员工最少近期服务公平轮转(LRS Round-Robin) + FIFO」确定性排序。"""
+    if not queued_rows:
+        return []
+    ref_now = now_dt or datetime.now(timezone.utc)
+    served_map = owner_last_served or {}
+    distinct_owners = {str(r["owner_user_id"] or "") for r in queued_rows if str(r["owner_user_id"] or "")}
+    enable_rr = len(distinct_owners) > 1
+
+    # 先按同员工内部 FIFO 排好每位员工自己的第 1 单、第 2 单、第 3 单（round_idx = 0, 1, 2...），实现严格的「第1轮每人1单 -> 第2轮每人1单」
+    raw_entries: list[dict[str, Any]] = []
+    for r in queued_rows:
+        try:
+            items = json.loads(r["items_json"] or "[]")
+        except Exception:
+            items = []
+        pending_n = _count_pending_items_in_list(items if isinstance(items, list) else [])
+        queue_ts = str(r["updated_at"] or r["created_at"] or "")
+        waited_sec = 0.0
+        if queue_ts:
+            try:
+                dt = datetime.fromisoformat(queue_ts)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                waited_sec = max(0.0, (ref_now - dt).total_seconds())
+            except ValueError:
+                waited_sec = 0.0
+        rowid_val = int(r["rowid"]) if "rowid" in r.keys() else 0
+        raw_entries.append(
+            {
+                "row": r,
+                "pending_n": pending_n,
+                "queue_ts": queue_ts,
+                "waited_sec": waited_sec,
+                "rowid": rowid_val,
+                "owner": str(r["owner_user_id"] or ""),
+                "express_tier": 0 if pending_n <= EXPRESS_SMALL_JOB_MAX_ITEMS else 1,
+            }
+        )
+
+    raw_entries.sort(key=lambda e: (e["express_tier"], e["queue_ts"], e["rowid"]))
+    per_owner_turn: dict[tuple[int, str], int] = {}
+    scored: list[tuple[tuple[int, int, int, int, str, int], sqlite3.Row, int]] = []
+    for e in raw_entries:
+        anti_starve = 0 if e["waited_sec"] >= ANTI_STARVATION_WAIT_SEC else 1
+        exp = e["express_tier"]
+        owner = e["owner"]
+        if enable_rr and owner:
+            t_key = (exp, owner)
+            turn_idx = per_owner_turn.get(t_key, 0)
+            per_owner_turn[t_key] = turn_idx + 1
+            last_srv = served_map.get(owner, -1)
+        else:
+            turn_idx = 0
+            last_srv = 0
+        key = (anti_starve, exp, turn_idx, last_srv, e["queue_ts"], e["rowid"])
+        scored.append((key, e["row"], e["pending_n"]))
+
+    scored.sort(key=lambda x: x[0])
+    return [(item[1], item[2]) for item in scored]
+
+
 def claim_next_image_studio_job() -> dict[str, Any] | None:
-    """原子认领最早一条 queued 状态的生图任务（FIFO）。"""
+    """原子认领下一条 queued 生图任务（支持熔断暂停保护、<=2张小单优先、多员工公平轮转与防饥饿）。"""
     init_image_studio_db()
-    now = utc_now_iso()
+    if get_image_studio_queue_state().get("paused"):
+        return None
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat(timespec="seconds")
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT job_id FROM image_studio_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
-        ).fetchone()
-        if row is None:
+        queued_rows = conn.execute(
+            "SELECT rowid, * FROM image_studio_jobs WHERE status = 'queued'"
+        ).fetchall()
+        if not queued_rows:
             conn.commit()
             return None
-        jid = str(row["job_id"])
+        served_map = _build_owner_last_served_map(conn)
+        ordered = _order_queued_image_rows(queued_rows, owner_last_served=served_map, now_dt=now_dt)
+        chosen_row, _ = ordered[0]
+        jid = str(chosen_row["job_id"])
+        chosen_owner = str(chosen_row["owner_user_id"] or "")
         conn.execute(
             """
             UPDATE image_studio_jobs
@@ -1130,6 +1314,8 @@ def claim_next_image_studio_job() -> dict[str, Any] | None:
             (now, jid),
         )
         conn.commit()
+        if chosen_owner:
+            _OWNER_LAST_SERVED_SEQ[(str(config.IMAGE_STUDIO_DIR.resolve()), chosen_owner)] = _next_rr_seq()
     return get_image_studio_job(jid)
 
 
@@ -1169,13 +1355,37 @@ def retry_image_studio_job(job_id: str) -> dict[str, Any]:
             it["output_rel"] = ""
             it["completed_at"] = ""
             it["error"] = ""
-    return update_image_studio_job(
+    retried = update_image_studio_job(
         job_id,
         status="queued",
         progress_text="已重新加入 Ego Lite 生图队列（已完成图片将自动跳过）...",
         error_text="",
         items=items,
     )
+    # 若管理员/员工在完成验证后直接点击了熔断单的重试，同步自动解除全局熔断锁
+    q_state = get_image_studio_queue_state()
+    if q_state.get("paused") and q_state.get("auto_circuit_open"):
+        _clear_image_studio_queue_pause()
+    return retried
+
+
+def resume_image_studio_queue(*, requeue_needs_login: bool = True) -> dict[str, Any]:
+    """解除生图队列熔断/暂停状态，并自动将所有处于 needs_login 的受阻工单放回 queued 断点续跑。"""
+    init_image_studio_db()
+    _clear_image_studio_queue_pause()
+    requeued_ids: list[str] = []
+    if requeue_needs_login:
+        blocked_jobs = list_image_studio_jobs(status="needs_login", limit=100)
+        for bj in reversed(blocked_jobs):
+            try:
+                retry_image_studio_job(bj["job_id"])
+                requeued_ids.append(bj["job_id"])
+            except Exception:
+                pass
+    image_studio_worker.trigger()
+    st = get_image_studio_status()
+    st["requeued_job_ids"] = requeued_ids
+    return st
 
 
 def regenerate_image_studio_item(
@@ -1376,16 +1586,103 @@ def delete_image_studio_job(job_id: str) -> None:
     shutil.rmtree(image_studio_job_dir(job_id), ignore_errors=True)
 
 
+def enrich_image_jobs_queue_eta(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按真实调度优先级为所有 running/queued 生图任务注入前方排队单数、前方待生张数、极速通道标记与预计完成分钟数。"""
+    if not jobs:
+        return jobs
+    init_image_studio_db()
+    q_state = get_image_studio_queue_state()
+    is_paused = bool(q_state.get("paused"))
+    now_dt = datetime.now(timezone.utc)
+
+    with _connect() as conn:
+        gen_rows = conn.execute(
+            "SELECT rowid, * FROM image_studio_jobs WHERE status = 'generating' ORDER BY updated_at ASC"
+        ).fetchall()
+        queued_rows = conn.execute(
+            "SELECT rowid, * FROM image_studio_jobs WHERE status = 'queued'"
+        ).fetchall()
+        served_map = _build_owner_last_served_map(conn)
+
+    ordered_queued = _order_queued_image_rows(queued_rows, owner_last_served=served_map, now_dt=now_dt)
+
+    meta_map: dict[str, dict[str, Any]] = {}
+    cum_images = 0
+    cum_sec = 0.0
+    jobs_ahead = 0
+
+    for gr in gen_rows:
+        try:
+            g_items = json.loads(gr["items_json"] or "[]")
+        except Exception:
+            g_items = []
+        rem_n = _count_pending_items_in_list(g_items if isinstance(g_items, list) else [])
+        own_sec = rem_n * AVG_SEC_PER_FLOW_IMAGE
+        meta_map[str(gr["job_id"])] = {
+            "queue_jobs_ahead": 0,
+            "images_ahead": 0,
+            "pending_items": rem_n,
+            "eta_minutes": max(1, int(round(own_sec / 60.0))),
+            "is_express": rem_n <= EXPRESS_SMALL_JOB_MAX_ITEMS,
+            "queue_paused": is_paused,
+        }
+        cum_images += rem_n
+        cum_sec += own_sec
+        jobs_ahead += 1
+
+    for qr, pending_n in ordered_queued:
+        own_sec = FLOW_PROJECT_SETUP_SEC + pending_n * AVG_SEC_PER_FLOW_IMAGE
+        total_wait_sec = cum_sec + own_sec
+        meta_map[str(qr["job_id"])] = {
+            "queue_jobs_ahead": jobs_ahead,
+            "images_ahead": cum_images,
+            "pending_items": pending_n,
+            "eta_minutes": max(1, int(round(total_wait_sec / 60.0))),
+            "is_express": pending_n <= EXPRESS_SMALL_JOB_MAX_ITEMS,
+            "queue_paused": is_paused,
+        }
+        cum_images += pending_n
+        cum_sec += own_sec
+        jobs_ahead += 1
+
+    for j in jobs:
+        info = meta_map.get(str(j.get("job_id") or ""))
+        if info:
+            j.update(info)
+        else:
+            j["queue_jobs_ahead"] = 0
+            j["images_ahead"] = 0
+            j["pending_items"] = max(0, int(j.get("items_total", 0)) - int(j.get("items_done", 0)))
+            j["eta_minutes"] = 0
+            j["is_express"] = False
+            j["queue_paused"] = is_paused
+    return jobs
+
+
 def get_image_studio_status() -> dict[str, Any]:
     ego_bin = resolve_ego_browser_bin()
-    queued = len(list_image_studio_jobs(status="queued", limit=100))
-    generating = len(list_image_studio_jobs(status="generating", limit=20))
+    q_state = get_image_studio_queue_state()
+    queued_jobs = list_image_studio_jobs(status="queued", limit=200)
+    generating_jobs = list_image_studio_jobs(status="generating", limit=20)
+    needs_login_jobs = list_image_studio_jobs(status="needs_login", limit=50)
+    total_pending_imgs = 0
+    for j in [*generating_jobs, *queued_jobs]:
+        total_pending_imgs += _count_pending_items_in_list(j.get("items") or [])
+    est_total_sec = total_pending_imgs * AVG_SEC_PER_FLOW_IMAGE + len(queued_jobs) * FLOW_PROJECT_SETUP_SEC
+    eta_min = max(1, int(round(est_total_sec / 60.0))) if total_pending_imgs > 0 else 0
     return {
         "ready": bool(ego_bin),
         "ego_browser_bin": ego_bin,
         "engine": "Ego Lite × Google Flow (Nano Banana 3)",
-        "queued_count": queued,
-        "generating_count": generating,
+        "queued_count": len(queued_jobs),
+        "generating_count": len(generating_jobs),
+        "needs_login_count": len(needs_login_jobs),
+        "total_pending_images": total_pending_imgs,
+        "queue_eta_minutes": eta_min,
+        "queue_paused": bool(q_state.get("paused")),
+        "pause_reason": str(q_state.get("reason") or ""),
+        "blocked_job_id": str(q_state.get("blocked_job_id") or ""),
+        "auto_circuit_open": bool(q_state.get("auto_circuit_open", False)),
         "categories": IMAGE_STUDIO_CATEGORY_META,
     }
 
@@ -1656,7 +1953,8 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
         errors="replace",
     )
 
-    timeout_sec = max(120, int(config.IMAGE_STUDIO_JOB_TIMEOUT_SEC))
+    pending_to_run = sum(1 for s in spec_items if not s.get("skip_existing"))
+    timeout_sec = compute_image_job_timeout_sec(max(1, pending_to_run))
     deadline = time.monotonic() + timeout_sec
     timed_out = False
     while proc.poll() is None:
@@ -1682,10 +1980,16 @@ def run_image_studio_job(job_id: str, *, ego_bin: str | None = None) -> dict[str
     phase = str(final_prog.get("phase") or "").strip()
     if phase == "needs_login":
         msg = str(final_prog.get("message") or "Google Flow 需要登录或手动完成人机验证")
+        # 自动触发队列熔断：立刻暂停后续排队任务认领，避免后面几十条排队任务在 1 分钟内连环撞墙报错
+        pause_image_studio_queue(
+            f"{msg}（已自动熔断暂停生图队列保护后续任务，完成登录/验证后点击「恢复生图队列」即可自动续跑）",
+            blocked_job_id=job_id,
+            auto_circuit_open=True,
+        )
         return update_image_studio_job(
             job_id,
             status="needs_login",
-            progress_text="等待在 Ego Lite 完成登录/验证",
+            progress_text="等待在 Ego Lite 完成登录/验证（生图队列已自动熔断保护）",
             error_text=msg,
         )
 

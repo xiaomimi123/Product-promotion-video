@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>爆款视频复刻工作台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111827'/%3E%3Cpolygon points='12,9 24,16 12,23' fill='%23ffffff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/remake.css?v=1.27.1" />
+  <link rel="stylesheet" href="/static/remake.css?v=1.29.0" />
 </head>
 <body>
   <!-- 员工登录 / 注册门禁 -->
@@ -67,7 +67,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="authVersionLabel">版本 v1.27.1</span>
+        <span id="authVersionLabel">版本 v1.29.0</span>
         <button type="button" id="btnAuthChangelog" class="link-btn">查看更新日志</button>
       </div>
     </div>
@@ -183,51 +183,63 @@
       </div>
 
       <div class="sidebar-bottom">
-        <button type="button" id="btnProbeH3" class="side-util" title="点击刷新副机状态">
-          <span id="h3Dot" class="status-dot"></span>
-          <span id="h3Label">副机检测中...</span>
-        </button>
+        <div class="side-info-card" aria-label="账号与工作台状态卡片">
+          <!-- 顶层：当前员工身份 + 右侧退出图标按钮 -->
+          <div class="side-card-user-row">
+            <button type="button" id="btnEditUser" class="side-card-user-btn" title="账号设置（修改姓名 / 密码）">
+              <span id="sidebarUserAvatar" class="side-user-avatar">用</span>
+              <span class="side-user-meta">
+                <span class="side-user-name-line">
+                  <span id="sidebarUserText" class="side-user-name">未登录</span>
+                  <span id="sidebarRoleTag" class="role-pill hidden">员工</span>
+                </span>
+                <span class="side-user-sub">点击修改账号信息</span>
+              </span>
+            </button>
+            <button type="button" id="btnLogout" class="side-logout-icon-btn" title="退出登录" aria-label="退出登录">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                <polyline points="16 17 21 12 16 7"></polyline>
+                <line x1="21" y1="12" x2="9" y2="12"></line>
+              </svg>
+            </button>
+          </div>
 
-        <button type="button" id="btnEditUser" class="side-util side-account-btn" title="账号设置（修改姓名 / 密码）">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-            <circle cx="12" cy="7" r="4"></circle>
-          </svg>
-          <span id="sidebarUserText">未登录</span>
-          <span id="sidebarRoleTag" class="role-pill hidden">员工</span>
-        </button>
+          <!-- 中层：算力集群与接单状态内嵌面板 -->
+          <div class="side-card-status-box">
+            <button type="button" id="btnProbeH3" class="side-status-row" title="点击刷新双机算力状态">
+              <span id="h3Dot" class="status-dot"></span>
+              <span id="h3Label" class="side-status-label">副机检测中...</span>
+              <span class="side-status-hint">刷新</span>
+            </button>
+            <button type="button" id="btnToggleIntake" class="side-status-row side-intake-btn hidden" title="管理员可一键暂停或恢复前端新任务接单">
+              <span id="intakeDot" class="status-dot online"></span>
+              <span id="intakeToggleText" class="side-status-label">接单中 · 点击暂停</span>
+            </button>
+          </div>
 
-        <button type="button" id="btnLogout" class="side-util" title="退出当前员工登录">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-            <polyline points="16 17 21 12 16 7"></polyline>
-            <line x1="21" y1="12" x2="9" y2="12"></line>
-          </svg>
-          <span>退出登录</span>
-        </button>
+          <!-- 底层：局域网地址复制 + 版本更新日志 -->
+          <div class="side-card-footer">
+            <button type="button" id="btnCopyLan" class="side-meta-row" title="点击复制局域网链接发给同事">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span id="lanUrlText" class="side-meta-text">复制局域网地址</span>
+              <span class="side-meta-action">复制</span>
+            </button>
 
-        <button type="button" id="btnToggleIntake" class="side-util side-intake-btn hidden" title="管理员可一键暂停或恢复前端新任务接单">
-          <span id="intakeDot" class="status-dot online"></span>
-          <span id="intakeToggleText">接单中 · 点击暂停</span>
-        </button>
-
-        <button type="button" id="btnCopyLan" class="side-util" title="点击复制局域网链接发给同事">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-          </svg>
-          <span id="lanUrlText">复制局域网地址</span>
-        </button>
-
-        <button type="button" id="btnShowChangelog" class="side-util side-version-btn" title="点击查看前端版本更新日志">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="12" y1="16" x2="12" y2="12"></line>
-            <line x1="12" y1="8" x2="12.01" y2="8"></line>
-          </svg>
-          <span id="frontendVersionText">版本 v1.27.1</span>
-          <span id="versionUpdateTag" class="version-pill">更新日志</span>
-        </button>
+            <button type="button" id="btnShowChangelog" class="side-meta-row side-version-btn" title="点击查看工作台版本更新日志">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="16" x2="12" y2="12"></line>
+                <line x1="12" y1="8" x2="12.01" y2="8"></line>
+              </svg>
+              <span id="frontendVersionText" class="side-meta-text">版本 v1.29.0</span>
+              <span id="versionUpdateTag" class="version-pill">更新日志</span>
+            </button>
+          </div>
+        </div>
       </div>
     </aside>
 
@@ -656,6 +668,18 @@
           <div id="imgSubtabSummary" class="task-tab-summary"></div>
         </div>
 
+        <!-- Google 登录/验证码自动熔断保护横幅（两个子页签共用，一键恢复并续跑全部受阻与排队任务） -->
+        <div id="imgStudioPauseBanner" class="intake-paused-banner img-circuit-banner hidden" role="alert">
+          <div class="img-circuit-main">
+            <div class="intake-paused-head">
+              <span class="intake-paused-badge">队列已熔断保护</span>
+              <strong>已自动暂停后续生图出队，防止排队任务连环报错</strong>
+            </div>
+            <p id="imgStudioPauseReason" class="intake-paused-reason">请在主机 Ego Lite 浏览器中完成 Google Flow 登录或人机验证，然后点击右侧按钮一键恢复续跑。</p>
+          </div>
+          <button type="button" id="btnResumeImgQueue" class="btn-primary btn-sm">已完成验证 · 恢复生图队列</button>
+        </div>
+
         <!-- 子页签 1：专注新建产品套图 -->
         <div id="imgStudioCreatePane">
           <div id="imgStudioActiveStrip" class="img-active-strip hidden" role="button" tabindex="0">
@@ -864,7 +888,7 @@
                 </div>
 
                 <div class="feedback-form-actions">
-                  <span class="muted-small">后台独立队列通过 Ego Lite 自动生成并回传，不占用双 5080 视频显卡</span>
+                  <span id="imgSubmitQueueHint" class="muted-small">后台独立队列通过 Ego Lite 自动生成并回传（小单优先 · 多人公平轮转），不占用双 5080 视频显卡</span>
                   <button id="btnSubmitImgStudio" type="submit" class="btn-primary">开始生成产品套图</button>
                 </div>
               </div>
@@ -1190,7 +1214,7 @@
         <div id="libraryPagination" class="done-pagination hidden" aria-label="公司产品库分页"></div>
       </section>
 
-      <!-- 板块 3.5：成片问题反馈与 AI 质检排查 -->
+      <!-- 板块 3.5：成片问题反馈与 AI 质检排查（双子页签分离 + 摘要折叠 + 分页） -->
       <section id="viewFeedback" class="view-pane view-wide hidden">
         <div class="view-header-row">
           <div>
@@ -1199,85 +1223,109 @@
           </div>
         </div>
 
-        <!-- 管理员：自动修复运维员状态栏 + 归因统计看板（仅管理员可见） -->
-        <div id="feedbackAutofixBar" class="autofix-bar hidden"></div>
-        <div id="feedbackStatsBar" class="feedback-stats-bar hidden"></div>
-
-        <!-- 提交反馈卡片 -->
-        <form id="feedbackForm" class="card feedback-form-card">
-          <div class="feedback-form-head">
-            <div class="section-title">提交成片问题反馈</div>
-            <span class="muted-small">提交后后台自动生成对比取证包并唤起专属质检员，不占用显卡渲染</span>
+        <!-- 顶部子页签切换：默认直接看「反馈与诊断记录」，不再被提交大表单占满首屏 -->
+        <div class="img-subtabs-bar">
+          <div class="task-tabs" role="tablist" aria-label="问题反馈工作区切换">
+            <button type="button" class="fb-subtab active" data-fb-subtab="list">
+              反馈与诊断记录 <span id="fbSubtabListCount" class="soft-count">0</span>
+            </button>
+            <button type="button" class="fb-subtab" data-fb-subtab="create">+ 提交问题反馈</button>
           </div>
+          <div class="muted-small">成片质检员自动定位根因 · 系统问题由自动修复运维员闭环修复</div>
+        </div>
 
-          <div class="feedback-form-grid">
-            <div class="feedback-form-left">
-              <div class="modal-field">
-                <label for="selFeedbackJob">1. 选择要反馈的成片作品</label>
-                <select id="selFeedbackJob" class="text-input">
-                  <option value="">请选择一条已生成的成片...</option>
-                </select>
-              </div>
+        <!-- 子页签 1：反馈与诊断记录（默认展示） -->
+        <div id="feedbackListPane" class="feedback-list-section">
+          <!-- 管理员专属：紧凑单行自动修复运维员状态条 -->
+          <div id="feedbackAutofixBar" class="autofix-bar autofix-bar-compact hidden"></div>
 
-              <div class="modal-field">
-                <label>2. 勾选遇到的问题（可多选）</label>
-                <div id="feedbackTagChips" class="feedback-tag-chips">
-                  <button type="button" class="fb-tag-btn" data-tag="产品忽大忽小 / 比例失真">产品忽大忽小 / 比例失真</button>
-                  <button type="button" class="fb-tag-btn" data-tag="产品变形 / 货不对板">产品变形 / 货不对板</button>
-                  <button type="button" class="fb-tag-btn" data-tag="穿模 / 手部或动作怪异">穿模 / 手部或动作怪异</button>
-                  <button type="button" class="fb-tag-btn" data-tag="宠物/背景不统一或未按备注换">宠物/背景不统一或未按备注换</button>
-                  <button type="button" class="fb-tag-btn" data-tag="声音异常 / 混中文 / 丢产品音效">声音异常 / 混中文 / 丢产品音效</button>
-                  <button type="button" class="fb-tag-btn" data-tag="画质糊 / AI感重 / 闪烁">画质糊 / AI感重 / 闪烁</button>
-                  <button type="button" class="fb-tag-btn" data-tag="其他问题">其他问题</button>
-                </div>
-              </div>
-
-              <div class="modal-field">
-                <label for="inpFeedbackShots">3. 问题出现的镜头或秒数（选填）</label>
-                <input id="inpFeedbackShots" class="text-input" type="text" maxlength="80" placeholder="例如：S03 或 第 5~8 秒（留空则全片核查）" />
-              </div>
-
-              <div class="modal-field">
-                <label for="inpFeedbackDesc">4. 具体现象说明（选填）</label>
-                <textarea id="inpFeedbackDesc" class="text-area" rows="3" maxlength="800" placeholder="简单描述画面哪里不对，例如：第 3 镜飞碟球突然缩小、或背景没按备注换成草坪..."></textarea>
-              </div>
-
-              <div class="feedback-form-actions">
-                <span class="muted-small">质检员将自动核查提单备注、产品图、尺寸与 AI 提示词，给出清晰改进建议</span>
-                <button id="btnSubmitFeedback" type="submit" class="btn-primary">提交给质检员排查</button>
-              </div>
-            </div>
-
-            <div id="feedbackJobPreview" class="feedback-job-preview">
-              <div class="feedback-preview-empty">在左侧选择一条已生成的成片后，这里将自动展示视频回放与当时提交的备注/产品信息。</div>
-            </div>
-          </div>
-        </form>
-
-        <!-- 反馈记录与质检诊断列表 -->
-        <div class="feedback-list-section">
-          <div class="done-toolbar">
-            <div class="section-title">反馈与诊断记录 <span id="feedbackCountTag" class="soft-count">0</span></div>
-            <div id="feedbackAdminToolbar" class="toolbar-right hidden">
-              <select id="selFeedbackCat" class="filter-select" aria-label="按归因分类筛选">
+          <!-- 去重合并后的单行筛选与分页控制栏 -->
+          <div class="done-toolbar fb-filter-toolbar">
+            <div class="done-toolbar-left">
+              <div id="feedbackStatsBar" class="feedback-stats-bar-inline"></div>
+              <select id="selFeedbackCat" class="filter-select hidden" aria-label="按归因分类筛选">
                 <option value="">全部归因分类</option>
-                <option value="user_note_overload">用户备注过多/越界/冲突</option>
-                <option value="bad_product_asset">产品图或尺寸不规范</option>
-                <option value="bad_reference_video">参考原片选片不适配</option>
+                <option value="user_note_overload">用户备注过多/越界</option>
+                <option value="bad_product_asset">产品图/尺寸不规范</option>
+                <option value="bad_reference_video">参考原片不适配</option>
                 <option value="agent_plan_bug">接单 AI 写词/路由失误</option>
-                <option value="model_physics_limit">H3 模型物理局限/抽卡波动</option>
+                <option value="model_physics_limit">H3 模型物理波动</option>
                 <option value="pipeline_bug">切镜/合成工程缺陷</option>
                 <option value="unknown">其他/待复核</option>
               </select>
-              <select id="selFeedbackFixState" class="filter-select" aria-label="按修复状态筛选">
-                <option value="">全部修复状态</option>
-                <option value="pending_fix">仅看待系统修复</option>
-                <option value="fixed">仅看已修复</option>
+              <input id="inpSearchFeedback" class="search-input" type="search" placeholder="搜索作品名、提交人或问题描述..." />
+            </div>
+            <div class="toolbar-right">
+              <span id="feedbackRangeInfo" class="done-range-info"></span>
+              <select id="selFeedbackPageSize" class="filter-select done-pagesize-select" aria-label="每页显示反馈条数">
+                <option value="8">每页 8 条</option>
+                <option value="16">每页 16 条</option>
+                <option value="32">每页 32 条</option>
               </select>
+              <button type="button" id="btnGoFeedbackCreate" class="btn-primary btn-sm">+ 提交反馈</button>
             </div>
           </div>
+
           <div id="feedbackList" class="feedback-list"></div>
-          <div id="feedbackEmpty" class="empty-card hidden">暂无问题反馈记录。若成片出现比例、穿模或换景异常，可在上方选作品一键提交给「成片质检员」排查。</div>
+          <div id="feedbackEmpty" class="empty-card hidden">暂无问题反馈记录。若成片出现比例、穿模或换景异常，可点击右上角「+ 提交反馈」交由成片质检员排查。</div>
+          <div id="feedbackPagination" class="done-pagination hidden" aria-label="问题反馈记录分页"></div>
+        </div>
+
+        <!-- 子页签 2：提交成片问题反馈（独立清爽表单页） -->
+        <div id="feedbackCreatePane" class="hidden">
+          <form id="feedbackForm" class="card feedback-form-card">
+            <div class="feedback-form-head">
+              <div class="section-title">提交成片问题反馈 <span id="feedbackCountTag" class="soft-count hidden">0</span></div>
+              <span class="muted-small">提交后后台自动生成对比取证包并唤起专属质检员，不占用显卡渲染</span>
+            </div>
+
+            <div class="feedback-form-grid">
+              <div class="feedback-form-left">
+                <div class="modal-field">
+                  <label for="selFeedbackJob">1. 选择要反馈的成片作品</label>
+                  <select id="selFeedbackJob" class="text-input">
+                    <option value="">请选择一条已生成的成片...</option>
+                  </select>
+                </div>
+
+                <div class="modal-field">
+                  <label>2. 勾选遇到的问题（可多选）</label>
+                  <div id="feedbackTagChips" class="feedback-tag-chips">
+                    <button type="button" class="fb-tag-btn" data-tag="产品忽大忽小 / 比例失真">产品忽大忽小 / 比例失真</button>
+                    <button type="button" class="fb-tag-btn" data-tag="产品变形 / 货不对板">产品变形 / 货不对板</button>
+                    <button type="button" class="fb-tag-btn" data-tag="穿模 / 手部或动作怪异">穿模 / 手部或动作怪异</button>
+                    <button type="button" class="fb-tag-btn" data-tag="宠物/背景不统一或未按备注换">宠物/背景不统一或未按备注换</button>
+                    <button type="button" class="fb-tag-btn" data-tag="声音异常 / 混中文 / 丢产品音效">声音异常 / 混中文 / 丢产品音效</button>
+                    <button type="button" class="fb-tag-btn" data-tag="画质糊 / AI感重 / 闪烁">画质糊 / AI感重 / 闪烁</button>
+                    <button type="button" class="fb-tag-btn" data-tag="其他问题">其他问题</button>
+                  </div>
+                </div>
+
+                <div class="img-two-col">
+                  <div class="modal-field">
+                    <label for="inpFeedbackShots">3. 问题出现的镜头或秒数（选填）</label>
+                    <input id="inpFeedbackShots" class="text-input" type="text" maxlength="80" placeholder="如：S03 或 第 5~8 秒（留空全片核查）" />
+                  </div>
+                  <div class="modal-field">
+                    <label for="inpFeedbackDesc">4. 具体现象一句话说明（选填）</label>
+                    <input id="inpFeedbackDesc" class="text-input" type="text" maxlength="800" placeholder="如：第 3 镜飞碟球突然缩小，或背景没按备注换草坪" />
+                  </div>
+                </div>
+
+                <div class="feedback-form-actions">
+                  <span class="muted-small">提交后自动跳转诊断记录列表，质检完成后将给出原因解读与下次填写建议</span>
+                  <div class="fb-form-btn-group">
+                    <button type="button" id="btnBackFeedbackList" class="btn-secondary">返回记录列表</button>
+                    <button id="btnSubmitFeedback" type="submit" class="btn-primary">提交给质检员排查</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="feedbackJobPreview" class="feedback-job-preview">
+                <div class="feedback-preview-empty">在左侧选择一条已生成的成片后，这里将自动展示视频回放与当时提交的备注/产品信息。</div>
+              </div>
+            </div>
+          </form>
         </div>
       </section>
 
@@ -1754,7 +1802,7 @@
       <div class="modal-head">
         <div>
           <h3>前端版本与更新日志</h3>
-          <div id="changelogSub" class="changelog-sub">当前已加载：v1.27.1</div>
+          <div id="changelogSub" class="changelog-sub">当前已加载：v1.29.0</div>
         </div>
         <button type="button" id="btnCloseChangelog" class="modal-close">×</button>
       </div>
@@ -1764,6 +1812,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/static/js/main.js?v=1.27.1"></script>
+  <script type="module" src="/static/js/main.js?v=1.29.0"></script>
 </body>
 </html>

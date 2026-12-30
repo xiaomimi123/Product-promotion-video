@@ -728,6 +728,12 @@ def create_dubbing_job(
     clean_bg = bg_mode if bg_mode in ("keep_all", "strip_vocals", "mute_bg") else "keep_all"
     clean_style = script_style if script_style in DUBBING_STYLE_META else "solo_hook"
     now = utc_now_iso()
+    try:
+        from drama_studio.web.media_cache import ensure_video_poster
+
+        ensure_video_poster(dest_video, root / "posters", "dub_src", width=360)
+    except Exception:
+        pass
 
     with _connect() as conn:
         conn.execute(
@@ -1322,6 +1328,15 @@ def render_dubbing_job(dub_id: str) -> dict[str, Any]:
         p_vid = subprocess.run(cmd_vid, capture_output=True, text=True, check=False, timeout=180)
         if p_vid.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size < 1024:
             raise RuntimeError(f"FFmpeg 导出配音视频失败: {p_vid.stderr[-300:]}")
+
+        try:
+            from drama_studio.web.media_cache import ensure_video_poster
+
+            ensure_video_poster(out_mp4, root / "posters", "dub_out", width=360)
+            if src_video.is_file():
+                ensure_video_poster(src_video, root / "posters", "dub_src", width=360)
+        except Exception:
+            pass
 
         return update_dubbing_job(
             dub_id,

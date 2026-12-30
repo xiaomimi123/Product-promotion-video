@@ -35,6 +35,7 @@ from drama_studio.web.deps import (
     _save_intake_state,
     _save_upload_to_temp,
 )
+from drama_studio.web.media_cache import cached_file_response, ensure_product_thumbnail
 from drama_studio.remake_store import (
     clear_product_sfx,
     create_product,
@@ -171,20 +172,28 @@ def api_delete_product(
 @router.get("/api/remake/products/{product_id}/image")
 def serve_product_image(
     product_id: str,
+    request: Request,
+    thumb: int = Query(default=0),
     _user: dict[str, Any] = Depends(_require_user),
-) -> FileResponse:
+) -> Response:
     target = resolve_product_image(product_id)
     if target is None:
         raise HTTPException(status_code=404, detail="产品图片不存在")
-    return FileResponse(str(target))
+    if thumb:
+        target = ensure_product_thumbnail(target, max_side=280)
+    return cached_file_response(request, target, max_age=86400)
 
 
 @router.get("/api/remake/presets/{preset_id:path}")
 def serve_product_preset(
     preset_id: str,
+    request: Request,
+    thumb: int = Query(default=0),
     _user: dict[str, Any] = Depends(_require_user),
-) -> FileResponse:
+) -> Response:
     target = resolve_product_preset(preset_id)
     if target is None:
         raise HTTPException(status_code=404, detail="产品预设图不存在")
-    return FileResponse(str(target))
+    if thumb:
+        target = ensure_product_thumbnail(target, max_side=280)
+    return cached_file_response(request, target, max_age=86400)

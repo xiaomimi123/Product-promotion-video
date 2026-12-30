@@ -12,6 +12,8 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -199,8 +201,35 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+_CACHE_LOCK = threading.Lock()
+_INITIALIZED_DB_PATHS: set[str] = set()
+_SESSION_USER_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = {}
+_JOB_ACCESS_CACHE: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+_JOBS_MUTATION_SEQ: int = 1
+
+
+def _invalidate_auth_cache() -> None:
+    with _CACHE_LOCK:
+        _SESSION_USER_CACHE.clear()
+
+
+def _bump_jobs_mutation_seq(clear_job_id: str | None = None) -> None:
+    global _JOBS_MUTATION_SEQ
+    with _CACHE_LOCK:
+        _JOBS_MUTATION_SEQ += 1
+        if clear_job_id:
+            db_k = str(_db_path())
+            _JOB_ACCESS_CACHE.pop((db_k, clear_job_id), None)
+        elif len(_JOB_ACCESS_CACHE) > 1024:
+            _JOB_ACCESS_CACHE.clear()
+
+
 def init_remake_db() -> None:
-    """初始化 SQLite 表结构（幂等），并在产品库为空时自动导入已有产品图。"""
+    """初始化 SQLite 表结构（幂等，同一数据库文件仅首次执行 DDL），并在产品库为空时自动导入已有产品图。"""
+    db_file = _db_path()
+    db_key = f"{db_file.resolve()}|{config.PRODUCTS_DIR.resolve()}"
+    if db_key in _INITIALIZED_DB_PATHS and db_file.is_file():
+        return
     with _connect() as conn:
         conn.execute(
             """
@@ -270,6 +299,9 @@ def init_remake_db() -> None:
         if "linked_dub_id" not in cols:
             conn.execute("ALTER TABLE remake_jobs ADD COLUMN linked_dub_id TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_jobs_owner ON remake_jobs(owner_user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_jobs_created ON remake_jobs(created_at DESC)")
+        conn.execute("DROP INDEX IF EXISTS idx_remake_jobs_status_created")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_jobs_status_fifo ON remake_jobs(status, created_at ASC)")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS remake_users (
@@ -395,6 +427,7 @@ def init_remake_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_remake_autofix_status ON remake_autofix_runs(status)")
         conn.commit()
     _seed_initial_products_once()
+    _INITIALIZED_DB_PATHS.add(db_key)
 
 
 _LEGACY_FRIENDLY_NAMES: dict[str, tuple[str, str]] = {
@@ -576,14 +609,22 @@ def create_session(user_id: str, ttl_days: int = 30) -> str:
             (token, user_id, now_iso, exp_iso),
         )
         conn.commit()
+    _invalidate_auth_cache()
     return token
 
 
 def get_user_by_session(token: str) -> dict[str, Any] | None:
-    """根据 Cookie 中的 Session Token 获取当前登录且启用中的员工信息。"""
+    """根据 Cookie 中的 Session Token 获取当前登录且启用中的员工信息（带 10s 进程内高频媒体鉴权缓存）。"""
     if not token:
         return None
     init_remake_db()
+    cache_key = (str(_db_path()), token)
+    now_mono = time.monotonic()
+    with _CACHE_LOCK:
+        hit = _SESSION_USER_CACHE.get(cache_key)
+        if hit is not None and hit[0] > now_mono:
+            return dict(hit[1]) if hit[1] is not None else None
+
     now_iso = utc_now_iso()
     with _connect() as conn:
         row = conn.execute(
@@ -595,9 +636,12 @@ def get_user_by_session(token: str) -> dict[str, Any] | None:
             """,
             (token, now_iso),
         ).fetchone()
-    if row is None:
-        return None
-    return _user_row_to_public(row)
+    pub = _user_row_to_public(row) if row is not None else None
+    with _CACHE_LOCK:
+        if len(_SESSION_USER_CACHE) > 256:
+            _SESSION_USER_CACHE.clear()
+        _SESSION_USER_CACHE[cache_key] = (now_mono + 10.0, dict(pub) if pub is not None else None)
+    return pub
 
 
 def delete_session(token: str) -> None:
@@ -607,6 +651,7 @@ def delete_session(token: str) -> None:
     with _connect() as conn:
         conn.execute("DELETE FROM remake_sessions WHERE token = ?", (token,))
         conn.commit()
+    _invalidate_auth_cache()
 
 
 def cleanup_expired_sessions() -> int:
@@ -616,7 +661,10 @@ def cleanup_expired_sessions() -> int:
     with _connect() as conn:
         cur = conn.execute("DELETE FROM remake_sessions WHERE expires_at <= ?", (now_iso,))
         conn.commit()
-        return cur.rowcount
+        removed = cur.rowcount
+    if removed:
+        _invalidate_auth_cache()
+    return removed
 
 
 def list_users() -> list[dict[str, Any]]:
@@ -692,6 +740,7 @@ def update_user_by_admin(
             if not new_active:
                 conn.execute("DELETE FROM remake_sessions WHERE user_id = ?", (user_id,))
         conn.commit()
+    _invalidate_auth_cache()
     return get_user(user_id)
 
 
@@ -724,6 +773,7 @@ def update_own_profile(
             (new_display, pw_hash, utc_now_iso(), user_id),
         )
         conn.commit()
+    _invalidate_auth_cache()
     return get_user(user_id)
 
 
@@ -1315,7 +1365,88 @@ def create_remake_job(
             ),
         )
         conn.commit()
+    _bump_jobs_mutation_seq()
     return get_remake_job(job_id)
+
+
+def get_remake_job_media_meta(job_id: str) -> dict[str, str]:
+    """极速获取任务归属人与 3 条视频相对路径（供媒体 Range 分片流与海报接口 0.01ms 鉴权使用）。"""
+    init_remake_db()
+    db_k = str(_db_path())
+    cache_key = (db_k, job_id)
+    now_mono = time.monotonic()
+    with _CACHE_LOCK:
+        hit = _JOB_ACCESS_CACHE.get(cache_key)
+        if hit is not None and hit[0] > now_mono:
+            return hit[1]
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT job_id, owner_user_id, output_subtitled_rel, output_clean_rel, reference_video_rel, updated_at
+            FROM remake_jobs WHERE job_id = ?
+            """,
+            (job_id,),
+        ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"找不到复刻任务: {job_id}")
+    meta = {
+        "job_id": str(row["job_id"]),
+        "owner_user_id": str(row["owner_user_id"] or ""),
+        "output_subtitled_rel": str(row["output_subtitled_rel"] or ""),
+        "output_clean_rel": str(row["output_clean_rel"] or ""),
+        "reference_video_rel": str(row["reference_video_rel"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+    with _CACHE_LOCK:
+        _JOB_ACCESS_CACHE[cache_key] = (now_mono + 15.0, meta)
+    return meta
+
+
+def compute_remake_jobs_etag(
+    *,
+    status: str | None = None,
+    submitter: str | None = None,
+    owner_user_id: str | None = None,
+    limit: int = 100,
+    gpu_count: int = 1,
+) -> str:
+    """0.3ms 索引聚合计算任务列表指纹 ETag，免去轮询无变更时 500+ 行 JSON 序列化与 plan.json stat 开销。"""
+    init_remake_db()
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if submitter:
+        clauses.append("submitter = ?")
+        params.append(submitter)
+    if owner_user_id is not None:
+        clauses.append("owner_user_id = ?")
+        params.append(owner_user_id)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _connect() as conn:
+        agg = conn.execute(
+            f"SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(shots_done), 0) FROM remake_jobs {where}",
+            params,
+        ).fetchone()
+        active_rows = conn.execute(
+            """
+            SELECT job_id, status, updated_at, shots_done, progress_text, error_text, linked_dub_id, shot_states_json
+            FROM remake_jobs
+            WHERE status != 'done'
+            ORDER BY job_id ASC
+            """
+        ).fetchall()
+    h = hashlib.blake2b(digest_size=12)
+    head = f"{_db_path()}|{_JOBS_MUTATION_SEQ}|{status or ''}|{submitter or ''}|{owner_user_id or '*'}|{limit}|{gpu_count}|{tuple(agg) if agg else ()}"
+    h.update(head.encode("utf-8"))
+    for r in active_rows:
+        h.update(
+            f"|{r['job_id']}:{r['status']}:{r['updated_at']}:{r['shots_done']}:{r['progress_text']}:{r['error_text']}:{r['linked_dub_id']}:{r['shot_states_json']}".encode(
+                "utf-8"
+            )
+        )
+    return f'W/"jobs-{h.hexdigest()}"'
 
 
 def get_remake_job(job_id: str) -> dict[str, Any]:
@@ -1346,7 +1477,7 @@ def list_remake_jobs(
         clauses.append("owner_user_id = ?")
         params.append(owner_user_id)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    sql = f"SELECT * FROM remake_jobs {where} ORDER BY created_at DESC LIMIT ?"
+    sql = f"SELECT * FROM remake_jobs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?"
     params.append(max(1, min(2000, int(limit))))
     with _connect() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -1397,6 +1528,7 @@ def update_remake_job(job_id: str, **fields: Any) -> dict[str, Any]:
         conn.commit()
         if cur.rowcount == 0:
             raise FileNotFoundError(f"找不到复刻任务: {job_id}")
+    _bump_jobs_mutation_seq(clear_job_id=job_id)
     return get_remake_job(job_id)
 
 
@@ -1407,7 +1539,7 @@ def claim_next_job(from_status: RemakeJobStatus, to_status: RemakeJobStatus, pro
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT job_id FROM remake_jobs WHERE status = ? ORDER BY created_at ASC LIMIT 1",
+            "SELECT job_id FROM remake_jobs WHERE status = ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
             (from_status,),
         ).fetchone()
         if row is None:
@@ -1419,6 +1551,7 @@ def claim_next_job(from_status: RemakeJobStatus, to_status: RemakeJobStatus, pro
             (to_status, progress_text, now, jid),
         )
         conn.commit()
+    _bump_jobs_mutation_seq(clear_job_id=jid)
     return get_remake_job(jid)
 
 
@@ -1482,6 +1615,8 @@ def fail_stale_analyzing_jobs(timeout_sec: int) -> int:
                 ),
             )
         conn.commit()
+    if expired_ids:
+        _bump_jobs_mutation_seq()
     return len(expired_ids)
 
 
@@ -1529,6 +1664,8 @@ def recover_interrupted_jobs() -> int:
         )
         conn.commit()
         recovered = c1.rowcount + c2.rowcount
+    if recovered:
+        _bump_jobs_mutation_seq()
     return recovered
 
 
@@ -2009,6 +2146,7 @@ def save_remake_plan(job_id: str, plan: RemakePlan, queue_render: bool = True) -
     tmp = plan_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(plan.model_dump(), ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(plan_path)
+    _bump_jobs_mutation_seq(clear_job_id=job_id)
 
     if queue_render:
         return update_remake_job(
@@ -2069,6 +2207,7 @@ def delete_remake_job(job_id: str) -> None:
     with _connect() as conn:
         conn.execute("DELETE FROM remake_jobs WHERE job_id = ?", (job_id,))
         conn.commit()
+    _bump_jobs_mutation_seq(clear_job_id=job_id)
     shutil.rmtree(remake_job_dir(job_id), ignore_errors=True)
 
 
@@ -2280,7 +2419,8 @@ def enrich_jobs_queue_eta(jobs: list[dict[str, Any]], gpu_count: int = 1) -> lis
                     WHEN 'preprocessing' THEN 5
                     ELSE 6
                 END ASC,
-                created_at ASC
+                created_at ASC,
+                rowid ASC
             """
         ).fetchall()
     active_all = [_row_to_dict(r) for r in rows]

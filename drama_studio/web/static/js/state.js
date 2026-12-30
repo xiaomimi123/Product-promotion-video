@@ -2,7 +2,7 @@
  * 全局响应式状态树、版本号单源与通用 DOM/网络工具函数（无上层业务依赖）。
  */
 
-export const FRONTEND_VERSION = "1.27.1";
+export const FRONTEND_VERSION = "1.29.0";
 
 function loadSavedDonePageSize() {
   try {
@@ -32,6 +32,16 @@ function loadSavedLibProdPageSize() {
     // ignore storage error
   }
   return 16;
+}
+
+function loadSavedFeedbackPageSize() {
+  try {
+    const raw = Number(localStorage.getItem("remake_feedback_page_size") || "8");
+    if ([8, 16, 32].includes(raw)) return raw;
+  } catch {
+    // ignore storage error
+  }
+  return 8;
 }
 
 const state = {
@@ -135,6 +145,7 @@ const state = {
   dubPageSize: 6,
 
   // 问题反馈与 AI 质检状态
+  feedbackSubtab: "list", // list | create
   feedbacks: [],
   feedbackStats: null,
   autofixStatus: null,
@@ -142,7 +153,11 @@ const state = {
   feedbackPreviewTrack: "sub",
   feedbackSelectedTags: new Set(),
   feedbackFilterCat: "",
-  feedbackFilterFixState: "", // "" | "pending_fix" | "fixed"
+  feedbackFilterFixState: "", // "" | "active_qa" | "pending_fix" | "fixed"
+  feedbackQuery: "",
+  feedbackPage: 1,
+  feedbackPageSize: loadSavedFeedbackPageSize(),
+  feedbackExpandedIds: new Set(),
 };
 
 export { state };
@@ -179,6 +194,12 @@ export function formatTime(iso) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+const _apiEtagCache = new Map();
+
+export function clearApiEtagCache() {
+  _apiEtagCache.clear();
+}
+
 export async function fetchJson(url, opts = {}) {
   const resp = await fetch(url, opts);
   const data = await resp.json().catch(() => ({}));
@@ -187,6 +208,119 @@ export async function fetchJson(url, opts = {}) {
   }
   if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
   return data;
+}
+
+export async function fetchJsonCached(url) {
+  const cached = _apiEtagCache.get(url);
+  const headers = {};
+  if (cached?.etag) {
+    headers["If-None-Match"] = cached.etag;
+  }
+  const resp = await fetch(url, { headers, cache: "no-store" });
+  if (resp.status === 304 && cached) {
+    return { notModified: true, data: cached.data };
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401) {
+    if (typeof _onAuthExpired === "function") _onAuthExpired();
+  }
+  if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
+  const etag = resp.headers.get("ETag") || "";
+  if (etag) {
+    _apiEtagCache.set(url, { etag, data });
+  }
+  return { notModified: false, data };
+}
+
+export function debounce(fn, waitMs = 80) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), waitMs);
+  };
+}
+
+const _warmedVideos = [];
+const _posterProbeCache = new Map(); // posterUrl -> "ok" | "fail"
+
+function _fallbackVideoToFirstFrame(videoEl) {
+  if (!videoEl || videoEl.tagName !== "VIDEO") return;
+  videoEl.removeAttribute("poster");
+  videoEl.dataset.posterFailed = "1";
+  if (videoEl.preload === "none") {
+    videoEl.preload = "metadata";
+  }
+  const curSrc = videoEl.getAttribute("src") || "";
+  if (curSrc && !curSrc.includes("#t=")) {
+    videoEl.setAttribute("src", `${curSrc}#t=0.05`);
+  }
+  if (videoEl.readyState === 0) {
+    try {
+      videoEl.load();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function attachSafeVideoPoster(videoEl, posterUrl) {
+  if (!videoEl || videoEl.tagName !== "VIDEO") return;
+  if (!posterUrl) {
+    _fallbackVideoToFirstFrame(videoEl);
+    return;
+  }
+  videoEl.dataset.targetPoster = posterUrl;
+  const cached = _posterProbeCache.get(posterUrl);
+  if (cached === "ok") {
+    delete videoEl.dataset.posterFailed;
+    videoEl.poster = posterUrl;
+    return;
+  }
+  if (cached === "fail") {
+    _fallbackVideoToFirstFrame(videoEl);
+    return;
+  }
+  const probe = new Image();
+  probe.onload = () => {
+    _posterProbeCache.set(posterUrl, "ok");
+    if (videoEl.dataset.targetPoster === posterUrl) {
+      delete videoEl.dataset.posterFailed;
+      videoEl.poster = posterUrl;
+    }
+  };
+  probe.onerror = () => {
+    _posterProbeCache.set(posterUrl, "fail");
+    if (videoEl.dataset.targetPoster === posterUrl) {
+      _fallbackVideoToFirstFrame(videoEl);
+    }
+  };
+  probe.src = posterUrl;
+}
+
+export function warmVideoOnIntent(videoEl) {
+  if (!videoEl || videoEl.tagName !== "VIDEO") return;
+  if (!videoEl.getAttribute("src")) return;
+  if (videoEl.preload === "auto" || videoEl.readyState >= 2) return;
+  videoEl.preload = "auto";
+  if (videoEl.readyState === 0 && videoEl.dataset.posterFailed === "1") {
+    try {
+      videoEl.load();
+    } catch {
+      // ignore
+    }
+  }
+  const existingIdx = _warmedVideos.indexOf(videoEl);
+  if (existingIdx >= 0) {
+    _warmedVideos.splice(existingIdx, 1);
+  }
+  _warmedVideos.push(videoEl);
+  // 最多同时保持 3 路悬停预缓冲，绝不挤占 HTTP/1.1 的 6 并发连接上限
+  while (_warmedVideos.length > 3) {
+    const oldest = _warmedVideos.shift();
+    if (oldest && oldest !== videoEl && oldest.paused && oldest.currentTime === 0 && oldest.dataset.posterFailed !== "1") {
+      oldest.preload = "none";
+    }
+  }
 }
 
 export function isAdmin() {

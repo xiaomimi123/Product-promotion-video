@@ -297,7 +297,6 @@ def test_image_studio_planner_ego_runner_and_api_lifecycle(tmp_path: Path, monke
         image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
         image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
 
-
 def test_image_studio_prompt_localization_and_jpeg_extension_repair(monkeypatch, tmp_path):
     """验证英文尺寸词翻译防中文残留、反原图标尺/底字残留条款，以及 JPEG-in-.png 自动修复为真实 .jpg 与 2K 宽高。"""
     from drama_studio import config as ds_config
@@ -489,7 +488,6 @@ def test_optional_multiview_turnaround_extra_refs_and_quadrant_split(monkeypatch
         image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
         image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
 
-
 def test_zh_to_en_batch_aspect_snapping_and_ultra_tall_detail_auto_slicing(monkeypatch, tmp_path):
     """验证功能 2：1688/国内中文主图与详情图批量直转英文版（比例自动吸附、超长拼接详情条漫自动按留白分段、单子项独立参考图防串图与原图对比可访问）。"""
     from PIL import ImageDraw
@@ -635,4 +633,171 @@ def test_zh_to_en_batch_aspect_snapping_and_ultra_tall_detail_auto_slicing(monke
         worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
         image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
         image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
+
+
+def test_image_studio_circuit_breaker_fair_round_robin_express_and_eta(monkeypatch, tmp_path):
+    """验证产品生图大队列 3 大保护机制：
+    1) 12 张长条切分单动态自适应放宽超时（>900s）；
+    2) ≤2 张极速小单优先 + 多员工一人一单公平轮转（防止大户连提多单堵死其他员工）；
+    3) Google Flow 触发登录/验证码时自动熔断暂停整个生图队列保护后续排队单，且支持一键恢复并自动续跑受阻单。
+    """
+    from drama_studio import config as ds_config
+    from drama_studio import image_studio
+    from drama_studio.remake_store import create_session, init_remake_db, register_user
+    from drama_studio.remake_worker import worker_manager
+
+    monkeypatch.setattr(ds_config, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(ds_config, "REMAKE_JOBS_DIR", tmp_path / "projects" / "remake_jobs")
+    monkeypatch.setattr(ds_config, "IMAGE_STUDIO_DIR", tmp_path / "projects" / "image_studio_jobs")
+    monkeypatch.setattr(ds_config, "PRODUCTS_DIR", tmp_path / "products")
+    monkeypatch.setattr(ds_config, "LEGACY_PRODUCTS_DIR", tmp_path / "legacy_products")
+    monkeypatch.setattr(ds_config, "IMAGE_STUDIO_JOB_TIMEOUT_SEC", 900)
+    monkeypatch.setattr(image_studio, "resolve_ego_browser_bin", lambda: "ego-browser.exe")
+
+    # 1. 校验动态超时按待生成张数自适应放大（12 张分段图 = 180 + 12*135 = 1800s > 900s）
+    assert image_studio.compute_image_job_timeout_sec(1) == 900
+    assert image_studio.compute_image_job_timeout_sec(12) == 1800
+
+    init_remake_db()
+    user_a = register_user("emp_a", "pass1234", "员工A", role="admin")
+    user_b = register_user("emp_b", "pass1234", "员工B", role="member")
+    user_c = register_user("emp_c", "pass1234", "员工C", role="member")
+    tok_a = create_session(user_a["user_id"])
+
+    ref_img = tmp_path / "prod.jpg"
+    Image.new("RGB", (600, 600), (240, 245, 255)).save(ref_img, format="JPEG")
+
+    orig_start = worker_manager.start
+    orig_trigger = worker_manager.trigger
+    orig_img_start = image_studio.image_studio_worker.start
+    orig_img_trigger = image_studio.image_studio_worker.trigger
+    worker_manager.start = lambda: None  # type: ignore[method-assign]
+    worker_manager.trigger = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.start = lambda: None  # type: ignore[method-assign]
+    image_studio.image_studio_worker.trigger = lambda: None  # type: ignore[method-assign]
+
+    try:
+        # 模拟员工 A 刚刚跑完上一单 A1，随后又连续排队 A2、A3 两个 5 项全套大单（每单 6 张）
+        a1 = image_studio.create_image_studio_job(
+            ref_img,
+            owner_user_id=user_a["user_id"],
+            submitter="员工A",
+            product_name="A1_已完单",
+            categories=["main", "intro", "dimensions", "scenarios", "sku"],
+        )
+        image_studio.update_image_studio_job(a1["job_id"], status="done")
+
+        a2 = image_studio.create_image_studio_job(
+            ref_img,
+            owner_user_id=user_a["user_id"],
+            submitter="员工A",
+            product_name="A2_大单1",
+            categories=["main", "intro", "dimensions", "scenarios", "sku"],
+        )
+        a3 = image_studio.create_image_studio_job(
+            ref_img,
+            owner_user_id=user_a["user_id"],
+            submitter="员工A",
+            product_name="A3_大单2",
+            categories=["main", "intro", "dimensions", "scenarios", "sku"],
+        )
+        # 员工 B 随后提交 1 个标准套图 B1（6 张）
+        b1 = image_studio.create_image_studio_job(
+            ref_img,
+            owner_user_id=user_b["user_id"],
+            submitter="员工B",
+            product_name="B1_轮转单",
+            categories=["main", "intro", "dimensions", "scenarios", "sku"],
+        )
+        # 员工 C 最后提交 1 张极速白底主图 C1（仅 1 张 -> 小单优先）
+        c1 = image_studio.create_image_studio_job(
+            ref_img,
+            owner_user_id=user_c["user_id"],
+            submitter="员工C",
+            product_name="C1_单张白底",
+            categories=["main"],
+        )
+
+        with TestClient(app) as client:
+            client.cookies.set("remake_session", tok_a)
+
+            # 2. 校验排队预计时长与优先级排序：C1（1张小单优先）排第 1 -> B1（员工公平轮转）排第 2 -> A2 排第 3 -> A3 排第 4
+            r_list = client.get("/api/image-studio/jobs")
+            assert r_list.status_code == 200
+            by_id = {x["job_id"]: x for x in r_list.json()}
+            assert by_id[c1["job_id"]]["is_express"] is True
+            assert by_id[c1["job_id"]]["queue_jobs_ahead"] == 0
+            assert by_id[b1["job_id"]]["queue_jobs_ahead"] == 1
+            assert by_id[b1["job_id"]]["images_ahead"] == 1
+            assert by_id[a2["job_id"]]["queue_jobs_ahead"] == 2
+            assert by_id[a2["job_id"]]["images_ahead"] == 1 + by_id[b1["job_id"]]["items_total"]
+            assert by_id[a3["job_id"]]["queue_jobs_ahead"] == 3
+            assert by_id[a3["job_id"]]["eta_minutes"] >= 5
+
+            # 3. 模拟 C1 在运行时遇到 Google Flow 人机验证（phase = needs_login）-> 自动触发全局队列熔断保护
+            class FakeCaptchaPopen:
+                def __init__(self, cmd, **kwargs):
+                    self.returncode = 0
+                    root = image_studio.image_studio_job_dir(c1["job_id"])
+                    (root / "flow_progress.json").write_text(
+                        json.dumps(
+                            {
+                                "phase": "needs_login",
+                                "message": "Google Flow 触发人机验证，请在 Ego Lite 手动完成验证。",
+                                "results": {},
+                            },
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+
+                def poll(self):
+                    return 0
+
+                def communicate(self, timeout=15):
+                    return ("", "")
+
+                def kill(self):
+                    pass
+
+            monkeypatch.setattr(image_studio.subprocess, "Popen", FakeCaptchaPopen)
+            first_claimed = image_studio.claim_next_image_studio_job()
+            assert first_claimed is not None and first_claimed["job_id"] == c1["job_id"]
+            res_c1 = image_studio.run_image_studio_job(c1["job_id"])
+            assert res_c1["status"] == "needs_login"
+
+            # 熔断生效：后续 B1 / A2 / A3 全部被安全保护在 queued，claim_next_image_studio_job 立即返回 None 绝不连环撞墙
+            st_paused = client.get("/api/image-studio/status").json()
+            assert st_paused["queue_paused"] is True
+            assert st_paused["blocked_job_id"] == c1["job_id"]
+            assert st_paused["queued_count"] == 3
+            assert image_studio.claim_next_image_studio_job() is None
+
+            # 4. 完成验证后点击「一键恢复生图队列」-> 自动解除熔断并将 C1 自动放回 queued，按 C1 -> B1 -> A2 -> A3 依次出队
+            r_resume = client.post("/api/image-studio/queue/resume")
+            assert r_resume.status_code == 200
+            resumed_data = r_resume.json()
+            assert resumed_data["queue_paused"] is False
+            assert c1["job_id"] in resumed_data["requeued_job_ids"]
+
+            c_again = image_studio.claim_next_image_studio_job()
+            assert c_again is not None and c_again["job_id"] == c1["job_id"]
+            image_studio.update_image_studio_job(c1["job_id"], status="done")
+
+            # C1 跑完后（last_owner = C，在此之前 A1 刚跑过但现在有 B 与 A 等待，按入队或轮转验证 B1 与 A2 正常出队）
+            next_1 = image_studio.claim_next_image_studio_job()
+            assert next_1 is not None and next_1["job_id"] in (a2["job_id"], b1["job_id"])
+            image_studio.update_image_studio_job(next_1["job_id"], status="done")
+
+            # 若刚跑完的是 A2（员工A），下一单必须公平轮转给员工 B 的 B1（绝不能让 A3 继续插在 B1 前面）！
+            next_2 = image_studio.claim_next_image_studio_job()
+            assert next_2 is not None
+            if next_1["job_id"] == a2["job_id"]:
+                assert next_2["job_id"] == b1["job_id"], "员工A刚跑完一单后必须轮转给等待中的员工B，不能被A3连霸"
+    finally:
+        worker_manager.start = orig_start  # type: ignore[method-assign]
+        worker_manager.trigger = orig_trigger  # type: ignore[method-assign]
+        image_studio.image_studio_worker.start = orig_img_start  # type: ignore[method-assign]
+        image_studio.image_studio_worker.trigger = orig_img_trigger  # type: ignore[method-assign]
+
 

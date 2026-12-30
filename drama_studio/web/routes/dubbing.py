@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from drama_studio.web.media_cache import cached_file_response, ensure_video_poster
 from pydantic import BaseModel
 
 from drama_studio import config as ds_config
@@ -329,14 +330,46 @@ def api_dubbing_delete(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/api/dubbing/jobs/{dub_id}/poster")
+async def serve_dubbing_poster(
+    dub_id: str,
+    request: Request,
+    track: str = Query(default="out"),
+    user: dict[str, Any] = Depends(_require_user),
+) -> Response:
+    try:
+        job = get_dubbing_job(dub_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="配音任务不存在") from exc
+    _assert_dub_access(job, user)
+    root = dubbing_job_dir(dub_id).resolve()
+    rel = job.get("output_video_rel") if (track == "out" and job.get("output_video_rel")) else job.get("source_video_rel")
+    if not rel:
+        raise HTTPException(status_code=404, detail="视频不存在")
+    video_file = (root / str(rel)).resolve()
+    if root not in video_file.parents or not video_file.is_file():
+        raise HTTPException(status_code=404, detail="视频不存在")
+    poster = await asyncio.to_thread(
+        ensure_video_poster,
+        video_file,
+        root / "posters",
+        f"dub_{track}",
+        width=360,
+    )
+    if poster is None or not poster.is_file():
+        raise HTTPException(status_code=404, detail="无法提取配音封面")
+    return cached_file_response(request, poster, immutable=True, media_type="image/jpeg")
+
+
 @router.get("/dubbing-files/{dub_id}/{rel_path:path}")
 def serve_dubbing_file(
     dub_id: str,
     rel_path: str,
+    request: Request,
     download: int = Query(default=0),
     name: str = Query(default=""),
     user: dict[str, Any] = Depends(_require_user),
-) -> FileResponse:
+) -> Response:
     try:
         job = get_dubbing_job(dub_id)
     except FileNotFoundError as exc:
@@ -344,9 +377,14 @@ def serve_dubbing_file(
     _assert_dub_access(job, user)
     root = dubbing_job_dir(dub_id).resolve()
     target = (root / rel_path).resolve()
-    if root not in target.parents or not target.exists() or not target.is_file():
+    if root not in target.parents:
         raise HTTPException(status_code=404, detail="配音文件不存在")
-    if download:
-        dl_name = (name or target.name).strip() or target.name
-        return FileResponse(str(target), filename=dl_name)
-    return FileResponse(str(target))
+    if not target.is_file() and rel_path in ("posters/dub_out.jpg", "posters/dub_src.jpg"):
+        is_out = rel_path.endswith("dub_out.jpg")
+        v_rel = job.get("output_video_rel") if (is_out and job.get("output_video_rel")) else job.get("source_video_rel")
+        if v_rel and (root / str(v_rel)).is_file():
+            ensure_video_poster((root / str(v_rel)).resolve(), root / "posters", "dub_out" if is_out else "dub_src", width=360)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="配音文件不存在")
+    dl_name = ((name or target.name).strip() or target.name) if download else ""
+    return cached_file_response(request, target, max_age=86400, download_name=dl_name)

@@ -1,5 +1,5 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.27.1";
-import { loadProducts } from "./products.js?v=1.27.1";
+import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.29.0";
+import { loadProducts } from "./products.js?v=1.29.0";
 
 function snapClientAspectRatio(w, h) {
   if (!w || !h) return "1:1";
@@ -246,13 +246,48 @@ export function updateImageStudioRefPreview(url, emptyText = "请先在左侧选
 
 export function renderImageStudioStatusBadge() {
   const el = $("imgStudioEngineBadge");
-  if (!el || !state.imgStudioStatus) return;
+  const pauseBanner = $("imgStudioPauseBanner");
+  const pauseReasonEl = $("imgStudioPauseReason");
+  const submitHintEl = $("imgSubmitQueueHint");
   const st = state.imgStudioStatus;
+  if (!st) return;
+
+  const isPaused = Boolean(st.queue_paused);
+  const queuedN = Number(st.queued_count || 0);
+  const genN = Number(st.generating_count || 0);
+  const busy = genN + queuedN;
+  const pendingImgs = Number(st.total_pending_images || 0);
+  const etaMin = Number(st.queue_eta_minutes || 0);
+
+  if (pauseBanner) {
+    pauseBanner.classList.toggle("hidden", !isPaused);
+    if (isPaused && pauseReasonEl) {
+      const protectTail = queuedN > 0 ? `（当前已安全保护队列中 ${queuedN} 单未受波及）` : "";
+      pauseReasonEl.textContent = `${st.pause_reason || "请在主机 Ego Lite 完成 Google Flow 登录或人机验证后点击右侧恢复。"}${protectTail}`;
+    }
+  }
+
+  if (submitHintEl) {
+    if (isPaused) {
+      submitHintEl.textContent = `当前队列熔断暂停中（仍可先提交入队，恢复后按小单优先与员工轮转自动生成）`;
+    } else if (busy > 0 && pendingImgs > 0) {
+      submitHintEl.textContent = `当前队列 ${busy} 单（共 ${pendingImgs} 张待出，预计约 ${etaMin} 分钟清空）· 支持 ≤2 张小单优先与员工公平轮转`;
+    } else {
+      submitHintEl.textContent = "后台队列当前空闲（提交即刻开画 · 支持小单优先与多人公平轮转，不占双 5080 显卡）";
+    }
+  }
+
+  if (!el) return;
   el.classList.remove("ready", "offline");
-  if (st.ready) {
+  if (isPaused) {
+    el.classList.add("offline");
+    el.textContent = `队列已熔断保护（待恢复 · 排队 ${queuedN} 单）`;
+  } else if (st.ready) {
     el.classList.add("ready");
-    const busy = Number(st.generating_count || 0) + Number(st.queued_count || 0);
-    el.textContent = busy > 0 ? `Ego Lite 就绪 · 生图队列 ${busy} 单` : "Ego Lite 已就绪 · Google Flow (Nano Banana 3)";
+    el.textContent =
+      busy > 0
+        ? `Ego Lite 运行中 · 队列 ${busy} 单 (${pendingImgs}张 · 约${etaMin}分钟)`
+        : "Ego Lite 已就绪 · Google Flow (Nano Banana 3)";
   } else {
     el.classList.add("offline");
     el.textContent = "未检测到 Ego Lite (ego-browser)";
@@ -554,24 +589,32 @@ export function renderImageStudioJobs() {
       liveTag.classList.add("hidden");
     }
   }
+  const stInfo = state.imgStudioStatus || {};
+  const totalQueueImages = Number(stInfo.total_pending_images || 0);
+  const totalQueueEta = Number(stInfo.queue_eta_minutes || 0);
+  const isQueuePaused = Boolean(stInfo.queue_paused);
+  const queuedOnlyCount = allJobs.filter((j) => j.status === "queued").length;
+
   const subSummary = $("imgSubtabSummary");
   if (subSummary) {
-    subSummary.textContent =
-      activeCount > 0
-        ? `当前 ${activeCount} 批正在排队/出图中 · 累计已完成 ${doneCount} 批`
+    subSummary.textContent = isQueuePaused
+      ? `队列已自动熔断保护（${queuedOnlyCount} 批安全排队等待恢复）`
+      : activeCount > 0
+        ? `当前 ${activeCount} 批（共 ${totalQueueImages || activeCount} 张图 · 预计约 ${Math.max(1, totalQueueEta)} 分钟出完）· 累计完成 ${doneCount} 批`
         : allJobs.length > 0
-          ? `累计已生成 ${doneCount} 批产品套图`
+          ? `累计已生成 ${doneCount} 批产品套图 · 队列空闲即提即画`
           : "零本地显卡占用 · 自动生成 5 大电商高清套图";
   }
   const activeStrip = $("imgStudioActiveStrip");
   const activeStripTxt = $("imgStudioActiveStripText");
   if (activeStrip) {
-    if (activeCount > 0) {
+    if (activeCount > 0 && !isQueuePaused) {
       const runningJob = allJobs.find((j) => j.status === "generating") || allJobs.find((j) => j.status === "queued");
+      const etaTail = totalQueueImages > 0 ? `（全队列共剩 ${totalQueueImages} 张 · 预计约 ${Math.max(1, totalQueueEta)} 分钟）` : "";
       if (activeStripTxt) {
         activeStripTxt.textContent = runningJob
-          ? `正在处理「${runningJob.product_name}」等 ${activeCount} 批生图任务：${runningJob.progress_text || "排队中..."}`
-          : `当前有 ${activeCount} 批产品套图正在排队/生成中`;
+          ? `正在处理「${runningJob.product_name}」等 ${activeCount} 批任务${etaTail}：${runningJob.progress_text || "排队中..."}`
+          : `当前有 ${activeCount} 批产品套图正在排队/生成中${etaTail}`;
       }
       activeStrip.classList.remove("hidden");
     } else {
@@ -628,6 +671,12 @@ export function renderImageStudioJobs() {
       const ra = rank(a.status);
       const rb = rank(b.status);
       if (ra !== rb) return ra - rb;
+      // 同为 queued 时严格按后端真实调度顺序（queue_jobs_ahead 升序）排列，让员工一眼看清真实出图先后
+      if (a.status === "queued" && b.status === "queued") {
+        const qa = Number(a.queue_jobs_ahead ?? 9999);
+        const qb = Number(b.queue_jobs_ahead ?? 9999);
+        if (qa !== qb) return qa - qb;
+      }
       return String(b.created_at || "").localeCompare(String(a.created_at || ""));
     });
 
@@ -695,14 +744,42 @@ export function renderImageStudioJobs() {
     const canDel = j.status !== "generating";
     const delLabel = j.status === "queued" ? "取消排队" : "删除";
     const pct = totalN > 0 ? Math.round((doneN / totalN) * 100) : 0;
+    const aheadJobs = Number(j.queue_jobs_ahead || 0);
+    const aheadImgs = Number(j.images_ahead || 0);
+    const ownPending = Number(j.pending_items || Math.max(1, totalN - doneN));
+    const etaMin = Number(j.eta_minutes || 0);
+    const isExpress = Boolean(j.is_express) && (j.status === "queued" || j.status === "generating");
+    const jobQueuePaused = Boolean(j.queue_paused || isQueuePaused);
 
-    const headSig = JSON.stringify([j.product_name, j.submitter, j.created_at, j.target_language, j.studio_mode || "suite", j.resolution, doneN, totalN, j.size_spec, j.status, canRetry, canDel]);
+    let queueEtaText = "";
+    let queueEtaCls = "";
+    if (j.status === "generating" && etaMin > 0) {
+      queueEtaText = `本单剩 ${ownPending} 张 · 预计约 ${etaMin} 分钟完成`;
+      queueEtaCls = "running-eta";
+    } else if (j.status === "queued") {
+      if (jobQueuePaused) {
+        queueEtaText = aheadJobs > 0 ? `熔断保护中 · 恢复后排第 ${aheadJobs + 1} 位` : "熔断保护中 · 恢复后首单执行";
+        queueEtaCls = "queued";
+      } else if (aheadJobs > 0) {
+        queueEtaText = `前方 ${aheadJobs} 单（${aheadImgs} 张图）${etaMin > 0 ? ` · 预计约 ${etaMin} 分钟` : ""}`;
+        queueEtaCls = "queued";
+      } else {
+        queueEtaText = `即将接单（本单 ${ownPending} 张）${etaMin > 0 ? ` · 预计约 ${etaMin} 分钟` : ""}`;
+        queueEtaCls = "queued";
+      }
+    }
+
+    const headSig = JSON.stringify([j.product_name, j.submitter, j.created_at, j.target_language, j.studio_mode || "suite", j.resolution, doneN, totalN, j.size_spec, j.status, canRetry, canDel, queueEtaText, isExpress]);
     const modeMetaText = j.studio_mode === "zh_to_en" ? "1688中文转英文" : (langMap[j.target_language] || "英文文案");
     const headHtml = `
       <div class="img-job-head-left">
         ${refUrl ? `<img class="img-job-ref-thumb" src="${escapeHtml(refUrl)}" alt="参考图" loading="lazy" />` : ""}
         <div style="min-width:0;">
-          <div class="img-job-title">${escapeHtml(j.product_name)}</div>
+          <div class="img-title-row">
+            <div class="img-job-title">${escapeHtml(j.product_name)}</div>
+            ${isExpress ? `<span class="img-express-badge" title="待生成 ≤2 张（如单张主图或改词重抽），享有极速优先通道">小单优先</span>` : ""}
+            ${queueEtaText ? `<span class="eta-badge ${queueEtaCls}">${escapeHtml(queueEtaText)}</span>` : ""}
+          </div>
           <div class="img-job-meta">
             ${escapeHtml(j.submitter || "同事")} · ${formatTime(j.created_at)} · ${escapeHtml(modeMetaText)} · ${escapeHtml(j.resolution || "2K")} · 已出 ${doneN}/${totalN} 张
             ${j.size_spec ? ` · 尺寸：${escapeHtml(j.size_spec)}` : ""}
@@ -818,6 +895,28 @@ export async function loadImageStudioJobs() {
 }
 
 export function bindImageStudioEvents() {
+  // 队列熔断一键恢复按钮（在 Ego Lite 完成 Google 登录或人机验证后一键续跑）
+  $("btnResumeImgQueue")?.addEventListener("click", async () => {
+    const btn = $("btnResumeImgQueue");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "正在恢复队列...";
+    }
+    try {
+      const res = await fetchJson("/api/image-studio/queue/resume", { method: "POST" });
+      const n = Array.isArray(res?.requeued_job_ids) ? res.requeued_job_ids.length : 0;
+      showToast(n > 0 ? `已恢复生图队列，${n} 条受阻任务与排队任务已自动续跑！` : "生图队列已恢复正常出队！");
+      await loadImageStudioJobs();
+    } catch (err) {
+      showToast(`恢复队列失败：${err.message}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "已完成验证 · 恢复生图队列";
+      }
+    }
+  });
+
   // 顶部双模式切换（全新生成电商套图 vs 1688/中文图直转英文版）
   $("imgStudioModeBar")?.addEventListener("click", (e) => {
     const btn = e.target.closest(".mode-card[data-img-mode]");

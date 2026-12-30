@@ -36,6 +36,7 @@ from drama_studio.web.deps import (
     _save_intake_state,
     _save_upload_to_temp,
 )
+from drama_studio.web.media_cache import _etag_matches, cached_file_response, ensure_video_poster
 from drama_studio.dubbing import cleanup_old_dubbing_intermediates
 from drama_studio.h3_client import MiniMaxH3Client, build_h3_worker_nodes
 from drama_studio.remake_agent import (
@@ -50,6 +51,7 @@ from drama_studio.remake_store import (
     backup_remake_db,
     cleanup_expired_sessions,
     cleanup_old_remake_intermediates,
+    compute_remake_jobs_etag,
     count_users,
     create_product,
     create_remake_job,
@@ -58,6 +60,7 @@ from drama_studio.remake_store import (
     get_lan_ip,
     get_product,
     get_remake_job,
+    get_remake_job_media_meta,
     list_product_presets,
     list_products,
     list_remake_jobs,
@@ -124,15 +127,20 @@ def api_remake_info(request: Request) -> dict[str, Any]:
     }
 
 
+_JOBS_JSON_CACHE_LOCK = threading.Lock()
+_JOBS_JSON_CACHE: dict[str, tuple[bytes, bytes]] = {}
+
+
 @router.get("/api/remake/jobs")
 def api_remake_list_jobs(
+    request: Request,
     status: str | None = Query(default=None),
     submitter: str | None = Query(default=None),
     scope: str = Query(default="all"),
     owner_user_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=2000),
     user: dict[str, Any] = Depends(_require_user),
-) -> list[dict[str, Any]]:
+) -> Response:
     # 严格隔离：普通员工永远只能看自己创建的任务；管理员可看全部，也可按 mine 或指定员工筛选
     if user.get("role") != "admin":
         effective_owner: str | None = user["user_id"]
@@ -142,14 +150,63 @@ def api_remake_list_jobs(
         effective_owner = owner_user_id
     else:
         effective_owner = None
-    items = list_remake_jobs(
+
+    gpu_slots = max(1, len(build_h3_worker_nodes()))
+    etag = compute_remake_jobs_etag(
         status=status,
         submitter=submitter,
         owner_user_id=effective_owner,
         limit=limit,
+        gpu_count=gpu_slots,
     )
-    gpu_slots = max(1, len(build_h3_worker_nodes()))
-    return enrich_jobs_queue_eta(items, gpu_count=gpu_slots)
+    if _etag_matches(request.headers.get("if-none-match", ""), etag):
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "private, no-cache"},
+        )
+
+    import gzip as _gzip
+
+    with _JOBS_JSON_CACHE_LOCK:
+        cached_pair = _JOBS_JSON_CACHE.get(etag)
+
+    if cached_pair is None:
+        items = list_remake_jobs(
+            status=status,
+            submitter=submitter,
+            owner_user_id=effective_owner,
+            limit=limit,
+        )
+        enriched = enrich_jobs_queue_eta(items, gpu_count=gpu_slots)
+        raw_bytes = json.dumps(enriched, ensure_ascii=False).encode("utf-8")
+        gz_bytes = _gzip.compress(raw_bytes, compresslevel=5) if len(raw_bytes) >= 1024 else b""
+        with _JOBS_JSON_CACHE_LOCK:
+            if len(_JOBS_JSON_CACHE) >= 12:
+                _JOBS_JSON_CACHE.clear()
+            _JOBS_JSON_CACHE[etag] = (raw_bytes, gz_bytes)
+    else:
+        raw_bytes, gz_bytes = cached_pair
+
+    accepts_gzip = "gzip" in request.headers.get("accept-encoding", "").lower()
+    if accepts_gzip and gz_bytes and len(gz_bytes) < len(raw_bytes):
+        return Response(
+            content=gz_bytes,
+            media_type="application/json",
+            headers={
+                "ETag": etag,
+                "Cache-Control": "private, no-cache",
+                "Content-Encoding": "gzip",
+                "Vary": "Accept-Encoding",
+            },
+        )
+    return Response(
+        content=raw_bytes,
+        media_type="application/json",
+        headers={
+            "ETag": etag,
+            "Cache-Control": "private, no-cache",
+        },
+    )
 
 
 @router.get("/api/remake/jobs/{job_id}")
@@ -489,24 +546,76 @@ def api_remake_maintenance_cleanup(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/api/remake/jobs/{job_id}/poster")
+async def serve_remake_job_poster(
+    job_id: str,
+    request: Request,
+    track: str = Query(default="sub"),
+    user: dict[str, Any] = Depends(_require_user),
+) -> Response:
+    """返回 ~22KB 的视频首帧 JPEG 封面并启用本地 immutable 强缓存，避免成片库列表同时预拉 12 条 40MB 视频流。"""
+    try:
+        meta = get_remake_job_media_meta(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="任务不存在") from exc
+    _assert_job_access(meta, user)
+
+    root = remake_job_dir(job_id).resolve()
+    rel = ""
+    if track == "ref" and meta["reference_video_rel"]:
+        rel = meta["reference_video_rel"]
+    elif track == "clean" and meta["output_clean_rel"]:
+        rel = meta["output_clean_rel"]
+    else:
+        rel = meta["output_subtitled_rel"] or meta["output_clean_rel"] or meta["reference_video_rel"]
+    if not rel:
+        raise HTTPException(status_code=404, detail="尚未生成视频文件")
+    video_file = (root / rel).resolve()
+    if root not in video_file.parents or not video_file.is_file():
+        raise HTTPException(status_code=404, detail="视频文件不存在")
+
+    poster = await asyncio.to_thread(
+        ensure_video_poster,
+        video_file,
+        root / "posters",
+        f"track_{track}",
+        width=360,
+    )
+    if poster is None or not poster.is_file():
+        raise HTTPException(status_code=404, detail="无法提取视频封面")
+    return cached_file_response(request, poster, immutable=True, media_type="image/jpeg")
+
+
 @router.get("/remake-files/{job_id}/{rel_path:path}")
 def serve_remake_file(
     job_id: str,
     rel_path: str,
+    request: Request,
     download: bool = Query(default=False),
     name: str = Query(default=""),
     user: dict[str, Any] = Depends(_require_user),
-) -> FileResponse:
+) -> Response:
     try:
-        job = get_remake_job(job_id)
+        meta = get_remake_job_media_meta(job_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="任务文件不存在") from exc
-    _assert_job_access(job, user)
+    _assert_job_access(meta, user)
     root = remake_job_dir(job_id).resolve()
     target = (root / rel_path).resolve()
-    if root not in target.parents or not target.exists() or not target.is_file():
+    if root not in target.parents:
         raise HTTPException(status_code=404, detail="任务文件不存在")
-    if download:
-        dl_name = name.strip() or target.name
-        return FileResponse(str(target), filename=dl_name)
-    return FileResponse(str(target))
+    if not target.is_file() and rel_path in ("posters/track_sub.jpg", "posters/track_clean.jpg", "posters/track_ref.jpg"):
+        track_key = rel_path.split("track_", 1)[1].split(".", 1)[0]
+        v_rel = (
+            meta["reference_video_rel"]
+            if track_key == "ref" and meta["reference_video_rel"]
+            else meta["output_clean_rel"]
+            if track_key == "clean" and meta["output_clean_rel"]
+            else (meta["output_subtitled_rel"] or meta["output_clean_rel"] or meta["reference_video_rel"])
+        )
+        if v_rel and (root / v_rel).is_file():
+            ensure_video_poster((root / v_rel).resolve(), root / "posters", f"track_{track_key}", width=360)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="任务文件不存在")
+    dl_name = (name.strip() or target.name) if download else ""
+    return cached_file_response(request, target, max_age=86400, download_name=dl_name)

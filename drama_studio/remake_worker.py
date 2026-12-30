@@ -245,12 +245,18 @@ def _cut_standardized_source_shot(
         f"{max(0.0, start_sec):.3f}",
         "-t",
         f"{max(0.5, duration_sec):.3f}",
+        "-threads",
+        "2",
         "-i",
         str(ref_video),
+        "-filter_threads",
+        "2",
         "-vf",
         "scale=736:1280:force_original_aspect_ratio=increase,crop=736:1280,fps=24,setsar=1",
         "-c:v",
         "libx264",
+        "-threads",
+        "2",
         "-preset",
         "fast",
         "-crf",
@@ -823,7 +829,7 @@ def composite_remake_masters(job_id: str, plan: RemakePlan) -> tuple[str, str]:
         total_est_dur += dur
 
         gen_in = input_idx
-        cmd.extend(["-i", str(gen_clip)])
+        cmd.extend(["-threads", "2", "-i", str(gen_clip)])
         input_idx += 1
         if need_trim_tail:
             filter_parts.append(f"[{gen_in}:v]trim=0:{dur:.3f},setpts=PTS-STARTPTS,{TIKTOK_OPTICAL_VF}[v{idx}]")
@@ -835,7 +841,7 @@ def composite_remake_masters(job_id: str, plan: RemakePlan) -> tuple[str, str]:
         src_has_audio = False
         if eff_source in ("source", "mix") and src_info and src_info.get("has_audio"):
             src_in = input_idx
-            cmd.extend(["-i", str(src_clip)])
+            cmd.extend(["-threads", "1", "-i", str(src_clip)])
             input_idx += 1
             src_has_audio = True
 
@@ -983,6 +989,10 @@ def composite_remake_masters(job_id: str, plan: RemakePlan) -> tuple[str, str]:
     clean_path = out_dir / "master_clean.mp4"
     cmd.extend(
         [
+            "-filter_threads",
+            "2",
+            "-filter_complex_threads",
+            "2",
             "-filter_complex",
             ";".join(filter_parts),
             "-map",
@@ -991,6 +1001,8 @@ def composite_remake_masters(job_id: str, plan: RemakePlan) -> tuple[str, str]:
             "[aout]",
             "-c:v",
             "libx264",
+            "-threads",
+            "4",
             "-preset",
             "fast",
             "-crf",
@@ -1034,12 +1046,18 @@ def composite_remake_masters(job_id: str, plan: RemakePlan) -> tuple[str, str]:
             "-y",
             "-v",
             "error",
+            "-threads",
+            "2",
             "-i",
             str(clean_path),
+            "-filter_threads",
+            "2",
             "-vf",
             f"ass='{_escape_ffmpeg_filter_path(ass_path)}'",
             "-c:v",
             "libx264",
+            "-threads",
+            "4",
             "-preset",
             "fast",
             "-crf",
@@ -1056,6 +1074,18 @@ def composite_remake_masters(job_id: str, plan: RemakePlan) -> tuple[str, str]:
         if sub_proc.returncode != 0 or not sub_path.exists():
             raise RuntimeError(f"FFmpeg 烧录 TikTok 顶部字幕失败: {sub_proc.stderr[-400:]}")
         subtitled_rel = "output/master_subtitled.mp4"
+
+    # 预生成 ~22KB 首帧海报缓存，保证员工首次打开成片库即可 0ms 直出封面
+    try:
+        from drama_studio.web.media_cache import ensure_video_poster
+
+        posters_dir = root / "posters"
+        if clean_path.is_file():
+            ensure_video_poster(clean_path, posters_dir, "track_clean", width=360)
+        if subtitled_rel:
+            ensure_video_poster(out_dir / "master_subtitled.mp4", posters_dir, "track_sub", width=360)
+    except Exception:
+        pass
 
     return clean_rel, subtitled_rel
 
@@ -1922,7 +1952,8 @@ def requeue_due_quota_failed_jobs(retry_interval_sec: int | None = None) -> int:
     if not due_jobs:
         return 0
 
-    # 严格按最早提交顺序每次只放回 1 单试探：若额度恢复则陆续放行，若仍无额度则只刷新本单并进入下一轮 30 分钟冷却
+    # list_remake_jobs 按 (created_at DESC, rowid DESC) 返回，先反转恢复同秒内真实插入先后顺序，再按 created_at 稳定升序取最早 1 单
+    due_jobs.reverse()
     due_jobs.sort(key=lambda x: str(x.get("created_at") or ""))
     target = due_jobs[0]
     retry_min = max(1, int(round(interval / 60)))

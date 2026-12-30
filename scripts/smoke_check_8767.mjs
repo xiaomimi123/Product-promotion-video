@@ -150,7 +150,11 @@ export async function runWorkbenchSmokeCheck(specPath, { taskSpace }) {
           subtabs: ['.dub-subtab[data-dub-subtab="gallery"]', '.dub-subtab[data-dub-subtab="studio"]'],
         },
         { view: "products", paneId: "viewProducts" },
-        { view: "feedback", paneId: "viewFeedback" },
+        {
+          view: "feedback",
+          paneId: "viewFeedback",
+          subtabs: ['.fb-subtab[data-fb-subtab="create"]', '.fb-subtab[data-fb-subtab="list"]'],
+        },
       ];
 
       for (const item of viewsToCheck) {

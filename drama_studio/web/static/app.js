@@ -1,6 +1,6 @@
 /* 本地 Web 审查工作台交互脚本（零框架构建依赖） */
 
-const FRONTEND_VERSION = "1.27.1";
+const FRONTEND_VERSION = "1.29.0";
 
 const BEAT_LABELS = {
   hook: "黄金钩子",

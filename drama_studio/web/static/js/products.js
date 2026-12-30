@@ -1,6 +1,6 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, showToast, state } from "./state.js?v=1.27.1";
-import { getSelectedLibraryProduct, renderCreateProducts } from "./create.js?v=1.27.1";
-import { renderImageStudioProductOptions } from "./image_studio.js?v=1.27.1";
+import { $, buildPageNumbers, debounce, escapeHtml, fetchJson, showToast, state } from "./state.js?v=1.29.0";
+import { getSelectedLibraryProduct, renderCreateProducts } from "./create.js?v=1.29.0";
+import { renderImageStudioProductOptions } from "./image_studio.js?v=1.29.0";
 
 /**
  * 板块 3：公司共享产品库、单品尺寸规范、标准分页与专属音效绑定。
@@ -122,7 +122,7 @@ export function renderProductLibrary() {
       (p) => `
       <article class="lib-card">
         <div class="lib-img-box">
-          <img src="/api/remake/products/${encodeURIComponent(p.product_id)}/image" alt="${escapeHtml(p.name)}" loading="lazy" />
+          <img src="/api/remake/products/${encodeURIComponent(p.product_id)}/image?thumb=1&v=${encodeURIComponent(p.updated_at || "1")}" alt="${escapeHtml(p.name)}" decoding="async" loading="lazy" />
         </div>
         <div class="lib-body">
           <div class="lib-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</div>
@@ -325,10 +325,11 @@ export async function loadProducts() {
 }
 
 export function bindProductsEvents() {
+  const debouncedLibSearch = debounce(() => renderProductLibrary(), 80);
   $("inpSearchProducts")?.addEventListener("input", (e) => {
     state.libProdQuery = e.target.value;
     state.libProdPage = 1;
-    renderProductLibrary();
+    debouncedLibSearch();
   });
   $("libraryCatChips")?.addEventListener("click", (e) => {
     const chip = e.target.closest(".cat-chip-btn");

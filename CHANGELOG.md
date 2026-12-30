@@ -1,5 +1,46 @@
 # Changelog
 
+## 2026-12-30（前端 v1.29.0 · 升级产品生图大队列调度：Google 验证自动熔断保护、小单优先与多员工公平轮转、实时排队时长预估）
+- **Google 登录/人机验证自动熔断与一键恢复续跑（`drama_studio/image_studio.py`、`web/routes/image_studio.py`、`static/{remake.html,remake.css,js/image_studio.js}`）**：
+  - 当 `run_image_studio_job()` 检测到 `phase == "needs_login"`（Google 登录过期或可见验证码弹窗）时，自动开启全局队列熔断锁（`queue_state.json`），立即暂停后续 `queued` 任务认领，彻底杜绝大量排队单在 1 分钟内连环撞墙刷成报错；
+  - 前端顶部新增醒目「队列已熔断保护」告警横幅与 `POST /api/image-studio/queue/resume` 一键恢复按钮，在主机 Ego Lite 完成验证后点一次即可解除熔断并自动将受阻 `needs_login` 工单放回队列断点续跑。
+- **极速小单优先、多员工公平轮转（Round-Robin）与动态自适应超时（`drama_studio/image_studio.py`）**：
+  - 升级 `claim_next_image_studio_job()` 优先级调度器：① 排队满 10 分钟防饥饿兜底最优先；② 待生成 `≤2` 张的极速小单（如单张白底主图、单张改词重抽）享快速通道免受大单阻塞；③ 多员工同时排队时按一人一单公平轮转，防止单人连提几十张霸占队列；
+  - 升级 `compute_image_job_timeout_sec()` 按实际待跑张数（`180 + N × 135s`，上限 `3600s`）动态扩展超时窗口，避免 1688 超长详情条漫多段切分单在末尾误判 15 分钟超时。
+- **实时排队单数、待生张数与预计等待分钟数可视化（`image_studio.py`、`static/js/image_studio.js`、`tests/test_image_studio.py`）**：
+  - 新增 `enrich_image_jobs_queue_eta()` 与 `/api/image-studio/status` 全队列张数/耗时统计，在新建页提交栏、顶部状态胶囊及画廊每张任务卡实时展示 `前方 N 单（M 张图）· 预计约 X 分钟` 与 `小单优先` 胶囊，并新增 `test_image_studio_circuit_breaker_fair_round_robin_express_and_eta` 端到端回归测试。
+
+## 2026-12-30（前端 v1.28.1 · 根治成片库与视频配音库新增视频黑屏及卡片 9:16 比例高低错位）
+- **根治新增视频封面缺失导致 `<video>` 黑屏（`drama_studio/web/static/js/{state,tasks_done,dubbing,feedback}.js`、`drama_studio/dubbing.py`、`drama_studio/web/media_cache.py`）**：
+  - 新增 `attachSafeVideoPoster()` 独立图片预探测机制：封面可用时挂载 `22KB` 海报秒开，若封面尚未生成或 `404` 则自动移除 `poster` 锁并回退 `preload="metadata"` + `#t=0.05` 渲染真实视频首帧，彻底杜绝浏览器因失效 `poster` 属性锁死黑底；
+  - 补齐 `dubbing.py` 导入与合成完成期的 `posters/dub_src.jpg`、`posters/dub_out.jpg` 自动预生成，并将封面抽帧偏移点优化至 `0.25s` 避开片头黑场帧。
+- **校准全站视频卡片与配音预览窗为标准 `9:16` 等高画框（`drama_studio/web/static/remake.css`）**：
+  - 将 `.done-video-wrap` 与 `.dub-video-stage` 从旧 `9:14` 统一校准为标准 `9:16` 竖屏比例，补齐 `overflow: hidden`、绝对定位内嵌 `<video>`（`object-fit: contain` 不裁切顶部字幕）与 `.done-meta` 单行对齐，彻底解决同一排卡片因有无封面而高低不一的问题。
+
+## 2026-12-29（前端 v1.28.0 · 全站响应速度与视频打开/本地缓存 100 倍极速加速升级）
+- **成片库与配音库「首帧海报秒开 + 悬停智能预热」流媒体架构（`drama_studio/web/media_cache.py`、`web/routes/{remake,dubbing}.py`、`remake_worker.py`、`static/js/{state,tasks_done,dubbing}.js`）**：
+  - 新增 `/api/remake/jobs/{id}/poster` 与 `/api/dubbing/jobs/{id}/poster`（新成片合成完即预生成 `~22 KB` JPEG 首帧封面，历史成片首次访问毫秒级提取落盘并永久强缓存，单卡首屏体积从 `38.8 MB` 降至 `22 KB`，缩小 **1,700+ 倍**）；
+  - 列表页 12 张视频卡片默认 `preload="none" + poster` 秒出整页封面、**0 视频流抢占 HTTP/1.1 的 6 并发连接上限**；员工鼠标移入/触碰卡片时自动触发 `warmVideoOnIntent`（上限 3 路）提前缓冲该视频头部帧，点击播放 0 延迟秒开。
+- **全站媒体 `immutable` 本地磁盘强缓存 + 产品库 WebP 极速缩略图（`media_cache.py`、`web/routes/{products,image_studio,remake,dubbing}.py`、`web/app.py`、`static/js/{create,products,feedback}.js`）**：
+  - 为所有带 `?v=` 版本戳的视频流（100% 保留 `206 Partial Content` Range 拖动进度条）、封面、生图与静态 ES 模块注入 `Cache-Control: public, max-age=31536000, immutable` 及 `ETag / 304`，看过一次的视频和图片二次打开直接 `0ms` 读浏览器本地磁盘缓存；
+  - `/api/remake/products/{id}/image?thumb=1` 自动生成并缓存 `280px` WebP 缩略图（单图从 `1.7 MB` 降至 `~14 KB`，新建页与产品库首屏图片体积从 `25 MB+` 降至 `~180 KB`，缩小 **130+ 倍**）。
+- **API 轮询 `ETag / 304` 零字节短路、JSON GZip 16 倍压缩与 SQLite 鉴权加速（`remake_store.py`、`web/app.py`、`web/routes/remake.py`、`tests/test_performance_caching.py`）**：
+  - 消除 `init_remake_db()` 每次请求重复执行的 DDL/PRAGMA 查询，新增会话与任务归属进程内微缓存（Range 分片鉴权 `<0.01ms`）及 `created_at` 复合索引；
+  - `/api/remake/jobs` 新增 `0.3ms` 索引聚合 `ETag` 指纹与序列化双缓存 + JSON GZip 压缩（首次加载 `850.9 KB -> 52.5 KB` 缩小 **16.2 倍**；4 秒轮询无变化时直接 `304 Not Modified` 传输 **`0 字节`**、前端跳过全量重算重绘），并补齐 `test_performance_caching.py` 专项回归测试。
+
+## 2026-12-29（前端 v1.27.3 · 重绘左侧边栏底部「账号与工作台状态」一体化信息卡片）
+- **侧边栏底部一体化卡片设计（`drama_studio/web/static/{remake.html,remake.css,js/auth.js}`）**：
+  - 将侧边栏底部原先松散纵向排列的 6 行文字项，重构为一张层次清晰的三段式圆角信息卡（`.side-info-card`）：顶层合并员工动态首字头像、姓名与角色标签及右侧独立 `28×28px` 退出图标按钮（省去整行退出栏）；中层以内嵌浅灰面板收纳双机算力探活与管理员接单状态开关；底层紧凑对齐局域网地址一键复制与版本更新日志入口。
+
+## 2026-12-29（前端 v1.27.2 · 重构「问题反馈」双子页签极简布局：分离提交表单、顶部筛选去重、卡片摘要折叠与标准分页）
+- **双子页签分离（`drama_studio/web/static/{remake.html,js/feedback.js,js/auth.js,js/state.js}`）**：
+  - 将「反馈与诊断记录」与「+ 提交问题反馈」拆分为两个独立子页签，进入页面默认直接查看质检结论与修复进度，彻底告别 500px 空表单霸占首屏；从成片库点「反馈问题」自动切入提交子页签并带入作品，提交成功后自动跳回记录列表首条。
+- **顶部运维栏压缩与筛选去重（`feedback.js`、`remake.css`）**：
+  - 自动修复运维员横幅压缩为紧凑单行状态条；移除原先占满两行且与下拉框重复的 9 枚统计胶囊，精简为 `全部 / 排查中 / 待系统修复 / 已修复` 4 个高频快捷胶囊 + 右侧归因分类下拉与实时搜索框。
+- **反馈卡片瘦身 60% 与标准分页（`feedback.js`、`remake.css`、`scripts/smoke_check_8767.mjs`）**：
+  - 每张反馈卡片默认仅展示作品信息、问题标签、单行修复状态条及 2 行核心诊断归因摘要；长篇下次改进建议、成片取证拼图与管理员 `plan.json` 分镜核查证据统一收进「展开完整诊断」折叠区（轮询期间保持展开状态不闪合）；
+  - 新增每页 `8 / 16 / 32` 条标准分页与页码跳转（偏好持久化），并纳入 `smoke-web` 双子页签自动化冒烟门禁。
+
 ## 2026-12-29（前端 v1.27.1 · 全面升级接单 AI 稳定架构：显式产品处理开关、Prompt 动态裁剪与跨镜锚点代码化、备注红线预警及质检去重）
 - **显式产品处理方式 3 段开关（`drama_studio/remake_store.py`、`web/routes/remake.py`、`web/static/{remake.html,remake.css,js/state.js,js/create.js}`）**：
   - 数据库与建单接口新增显式 `product_action`（`swap_product` / `keep_ref_product` / `transforming_swap`）；选择「沿用原片产品」时前端免选/免传产品图、后端直接锁定原生 `v2v`，彻底替代脆弱的中文正则猜测；

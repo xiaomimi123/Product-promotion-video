@@ -1,6 +1,6 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatBytes, formatTime, isAdmin, showToast, state } from "./state.js?v=1.27.1";
-import { switchView } from "./auth.js?v=1.27.1";
-import { getMyDoneJobsForFeedback } from "./feedback.js?v=1.27.1";
+import { $, attachSafeVideoPoster, buildPageNumbers, debounce, escapeHtml, fetchJson, formatBytes, formatTime, isAdmin, showToast, state, warmVideoOnIntent } from "./state.js?v=1.29.0";
+import { switchView } from "./auth.js?v=1.29.0";
+import { getMyDoneJobsForFeedback } from "./feedback.js?v=1.29.0";
 
 /**
  * 板块 2.9：视频配音工坊（本地 Kokoro-82M 真人英文 TTS + UVR5 保原产品声 + AI 看视频写脚本）。
@@ -226,12 +226,16 @@ export function syncDubPlayerVideo(job) {
     b.classList.toggle("active", b.dataset.dubTrack === state.dubActiveTrack)
   );
   const rel = state.dubActiveTrack === "out" && hasOut ? job.output_video_rel : job.source_video_rel;
-  const ver = state.dubActiveTrack === "out" ? `?t=${encodeURIComponent(job.updated_at || "")}` : "";
-  const url = rel ? `/dubbing-files/${job.dub_id}/${rel}${ver}` : "";
+  const ver = `?v=${encodeURIComponent(job.updated_at || job.created_at || "1")}`;
+  const url = rel ? `/dubbing-files/${job.dub_id}/${rel}${ver}#t=0.05` : "";
+  const posterUrl = rel ? `/dubbing-files/${job.dub_id}/posters/dub_${state.dubActiveTrack === "out" && hasOut ? "out" : "src"}.jpg${ver}` : "";
   if (vid.dataset.curUrl !== url) {
     vid.dataset.curUrl = url;
+    vid.removeAttribute("poster");
     if (url) {
+      vid.preload = "metadata";
       vid.src = url;
+      attachSafeVideoPoster(vid, posterUrl);
       vid.load();
     } else {
       vid.removeAttribute("src");
@@ -526,31 +530,40 @@ export function renderDubGallery() {
 
   if (!pageItems.length) {
     list.innerHTML = "";
+    list.dataset.renderSig = "";
     empty.classList.remove("hidden");
     return;
   }
   empty.classList.add("hidden");
+
+  const sig = `${state.dubPage}|${pageItems.map((j) => `${j.dub_id}:${j.status}:${j.updated_at || ""}:${(j.lines || []).length}`).join(";")}`;
+  if (list.dataset.renderSig === sig) {
+    return;
+  }
+  list.dataset.renderSig = sig;
 
   const bgLabels = { keep_all: "保留全部原声", strip_vocals: "UVR5去人声留产品声", mute_bg: "静音原声" };
   list.innerHTML = pageItems
     .map((j) => {
       const hasOut = j.status === "done" && Boolean(j.output_video_rel);
       const vidRel = hasOut ? j.output_video_rel : j.source_video_rel;
-      const vidUrl = vidRel ? `/dubbing-files/${j.dub_id}/${vidRel}?t=${encodeURIComponent(j.updated_at || "")}` : "";
+      const verKey = encodeURIComponent(j.updated_at || j.created_at || "1");
+      const vidUrl = vidRel ? `/dubbing-files/${j.dub_id}/${vidRel}?v=${verKey}` : "";
+      const posterUrl = vidRel ? `/dubbing-files/${j.dub_id}/posters/dub_${hasOut ? "out" : "src"}.jpg?v=${verKey}` : "";
       const safeName = (j.title || j.dub_id).replace(/[\\/:*?"<>|]/g, "_");
       const dlUrl = hasOut
         ? `/dubbing-files/${j.dub_id}/${j.output_video_rel}?download=1&name=${encodeURIComponent(`${safeName}_配音成片.mp4`)}`
         : "";
       return `
-        <article class="done-card" data-dub-id="${escapeHtml(j.dub_id)}">
+        <article class="done-card" data-dub-id="${escapeHtml(j.dub_id)}" data-poster-url="${escapeHtml(posterUrl)}">
           <div class="done-video-wrap">
-            <video ${vidUrl ? `src="${escapeHtml(vidUrl)}"` : ""} controls playsinline preload="metadata"></video>
+            <video ${vidUrl ? `src="${escapeHtml(vidUrl)}"` : ""} controls playsinline preload="none"></video>
           </div>
           <div class="done-body">
             <div class="done-title-row">
               <div style="min-width:0;">
                 <div class="done-title" title="${escapeHtml(j.title)}">${escapeHtml(j.title)}</div>
-                <div class="done-meta">${escapeHtml(j.submitter)} · ${formatTime(j.created_at)} · ${(j.lines || []).length}句 · ${bgLabels[j.bg_mode] || "保原声"}</div>
+                <div class="done-meta" title="${escapeHtml(j.submitter)} · ${formatTime(j.created_at)} · ${(j.lines || []).length}句 · ${bgLabels[j.bg_mode] || "保原声"}">${escapeHtml(j.submitter)} · ${formatTime(j.created_at)} · ${(j.lines || []).length}句 · ${bgLabels[j.bg_mode] || "保原声"}</div>
               </div>
               <div class="done-card-actions">
                 <button type="button" class="text-action btn-dub-open" data-did="${escapeHtml(j.dub_id)}">编辑</button>
@@ -565,6 +578,10 @@ export function renderDubGallery() {
       `;
     })
     .join("");
+  list.querySelectorAll(".done-card").forEach((card) => {
+    const vid = card.querySelector("video");
+    if (vid) attachSafeVideoPoster(vid, card.dataset.posterUrl || "");
+  });
 }
 
 export async function loadDubbingJobs({ forceStatus = false } = {}) {
@@ -977,10 +994,11 @@ export function bindDubbingEvents() {
     state.dubPage = 1;
     renderDubGallery();
   });
+  const debouncedDubSearch = debounce(() => renderDubGallery(), 80);
   $("inpSearchDub")?.addEventListener("input", (e) => {
     state.dubQuery = e.target.value || "";
     state.dubPage = 1;
-    renderDubGallery();
+    debouncedDubSearch();
   });
   $("dubPagination")?.addEventListener("click", (e) => {
     const btn = e.target.closest(".page-btn[data-dub-page]");
@@ -991,6 +1009,26 @@ export function bindDubbingEvents() {
       renderDubGallery();
     }
   });
+  const handleDubVideoWarmup = (e) => {
+    const card = e.target?.closest?.(".done-card");
+    const vid = card?.querySelector("video");
+    if (vid) warmVideoOnIntent(vid);
+  };
+  $("dubJobList")?.addEventListener("pointerover", handleDubVideoWarmup);
+  $("dubJobList")?.addEventListener("focusin", handleDubVideoWarmup);
+  $("dubJobList")?.addEventListener("touchstart", handleDubVideoWarmup, { passive: true });
+  $("dubJobList")?.addEventListener(
+    "play",
+    (e) => {
+      if (e.target.tagName !== "VIDEO") return;
+      $("dubJobList")
+        .querySelectorAll("video")
+        .forEach((v) => {
+          if (v !== e.target && !v.paused) v.pause();
+        });
+    },
+    true
+  );
   $("dubJobList")?.addEventListener("click", async (e) => {
     const openBtn = e.target.closest(".btn-dub-open");
     if (openBtn) {

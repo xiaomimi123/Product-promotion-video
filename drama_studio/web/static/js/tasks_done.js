@@ -1,6 +1,6 @@
-import { $, buildPageNumbers, escapeHtml, fetchJson, formatTime, isAdmin, showToast, state } from "./state.js?v=1.27.1";
-import { loadDubbingJobs, openDubbingForRemakeJob, renderDubLinkedPendingBar, renderDubRemakeJobOptions } from "./dubbing.js?v=1.27.1";
-import { openFeedbackForJob, renderFeedbackJobOptions } from "./feedback.js?v=1.27.1";
+import { $, attachSafeVideoPoster, buildPageNumbers, debounce, escapeHtml, fetchJson, fetchJsonCached, formatTime, isAdmin, showToast, state, warmVideoOnIntent } from "./state.js?v=1.29.0";
+import { loadDubbingJobs, openDubbingForRemakeJob, renderDubLinkedPendingBar, renderDubRemakeJobOptions } from "./dubbing.js?v=1.29.0";
+import { openFeedbackForJob, renderFeedbackJobOptions } from "./feedback.js?v=1.29.0";
 
 /**
  * 板块 2：任务队列实时进度与倒计时、成片库多维筛选分页、任务详情弹窗。
@@ -287,8 +287,10 @@ export function buildDoneCardViewModel(j) {
   if (track === "sub" && j.output_subtitled_rel) srcRel = j.output_subtitled_rel;
   if (track === "ref" && j.reference_video_rel) srcRel = j.reference_video_rel;
 
-  const ver = j.updated_at ? `?v=${encodeURIComponent(j.updated_at)}` : "";
+  const verKey = encodeURIComponent(j.updated_at || j.created_at || "1");
+  const ver = `?v=${verKey}`;
   const videoSrc = srcRel ? `/remake-files/${j.job_id}/${srcRel}${ver}` : "";
+  const posterSrc = srcRel ? `/remake-files/${j.job_id}/posters/track_${encodeURIComponent(track)}.jpg${ver}` : "";
 
   const safeName = (j.title || j.job_id).replace(/[\\/:*?"<>|]/g, "_");
   const subUrl = j.output_subtitled_rel
@@ -311,7 +313,7 @@ export function buildDoneCardViewModel(j) {
     Boolean(j.auto_dubbing),
   ]);
 
-  return { track, videoSrc, subUrl, cleanUrl, isNew, trackSig, bodySig };
+  return { track, videoSrc, posterSrc, subUrl, cleanUrl, isNew, trackSig, bodySig };
 }
 
 export function renderTrackSwitchHtml(j, track) {
@@ -349,20 +351,23 @@ export function createDoneCard(j, vm) {
   card.className = "done-card";
   card.dataset.jid = j.job_id;
   card.dataset.videoSrc = vm.videoSrc;
+  card.dataset.posterSrc = vm.posterSrc || "";
   card.dataset.trackSig = vm.trackSig;
   card.dataset.bodySig = vm.bodySig;
   card.innerHTML = `
     <div class="done-video-wrap">
-      <video ${vm.videoSrc ? `src="${escapeHtml(vm.videoSrc)}"` : ""} controls playsinline preload="metadata"></video>
+      <video ${vm.videoSrc ? `src="${escapeHtml(vm.videoSrc)}"` : ""} controls playsinline preload="none"></video>
       <div class="done-video-notice hidden"></div>
       <div class="track-switch">${renderTrackSwitchHtml(j, vm.track)}</div>
     </div>
     <div class="done-body">${renderDoneBodyHtml(j, vm)}</div>
   `;
+  const vid = card.querySelector("video");
+  if (vid) attachSafeVideoPoster(vid, vm.posterSrc || "");
   return card;
 }
 
-export function updateDoneCard(card, j, vm) {
+export function updateDoneCard(card, j, vm, { warmNow = false } = {}) {
   // 仅当视频地址实际变化（如手动切换贴字/纯净/原片，或任务重跑后更新）时才更新 <video>，绝不中断正在播放的视频
   if (card.dataset.videoSrc !== vm.videoSrc) {
     const video = card.querySelector("video");
@@ -372,10 +377,14 @@ export function updateDoneCard(card, j, vm) {
       notice.innerHTML = "";
     }
     card.dataset.videoSrc = vm.videoSrc;
+    card.dataset.posterSrc = vm.posterSrc || "";
     if (video) {
       const wasPlaying = !video.paused && !video.ended;
+      video.removeAttribute("poster");
       if (vm.videoSrc) {
+        video.preload = wasPlaying || warmNow ? "auto" : "none";
         video.src = vm.videoSrc;
+        attachSafeVideoPoster(video, vm.posterSrc || "");
         video.load();
         if (wasPlaying) {
           video.play().catch(() => {});
@@ -576,8 +585,9 @@ export function renderDoneGrid(allDone) {
 export function buildActiveRowParts(j, bucket = "running") {
   const st = getStatusInfo(j);
   const modeText = j.mode === "remix" ? "去重二创" : "纯换品";
+  const thumbVer = encodeURIComponent(j.updated_at || j.created_at || "1");
   const thumb = j.product_image_rel
-    ? `<img class="mini-thumb" src="/remake-files/${j.job_id}/${j.product_image_rel}" alt="" />`
+    ? `<img class="mini-thumb" src="/remake-files/${j.job_id}/${j.product_image_rel}?v=${thumbVer}" alt="" decoding="async" loading="lazy" />`
     : "";
   const canDel = !["preprocessing", "generating", "compositing"].includes(j.status);
   const rowStateCls =
@@ -871,10 +881,12 @@ export function openJobDetailModal(jobId) {
   const dlLink = $("detailRefDownload");
   vidNotice.classList.add("hidden");
   vidNotice.innerHTML = "";
-  const refUrl = job.reference_video_rel ? `/remake-files/${job.job_id}/${job.reference_video_rel}` : "";
+  const detailVer = encodeURIComponent(job.updated_at || job.created_at || "1");
+  const refBaseUrl = job.reference_video_rel ? `/remake-files/${job.job_id}/${job.reference_video_rel}` : "";
+  const refUrl = refBaseUrl ? `${refBaseUrl}?v=${detailVer}` : "";
   if (refUrl) {
     const safeName = (job.title || job.job_id).replace(/[\\/:*?"<>|]/g, "_");
-    dlLink.href = `${refUrl}?download=1&name=${encodeURIComponent(`${safeName}_参考原片.mp4`)}`;
+    dlLink.href = `${refBaseUrl}?download=1&name=${encodeURIComponent(`${safeName}_参考原片.mp4`)}`;
     dlLink.classList.remove("hidden");
     vid.onerror = () => {
       vidNotice.innerHTML = `<strong>当前浏览器暂不支持直接播放该原视频编码</strong><span>如为 H.265/MOV 格式，可点击右上角「下载原视频」本地查看</span>`;
@@ -900,7 +912,7 @@ export function openJobDetailModal(jobId) {
   const img = $("detailProductImg");
   const imgEmpty = $("detailProductEmpty");
   const imgOpen = $("detailProductOpen");
-  const prodUrl = job.product_image_rel ? `/remake-files/${job.job_id}/${job.product_image_rel}` : "";
+  const prodUrl = job.product_image_rel ? `/remake-files/${job.job_id}/${job.product_image_rel}?v=${detailVer}` : "";
   if (prodUrl) {
     img.src = prodUrl;
     img.classList.remove("hidden");
@@ -935,12 +947,22 @@ export async function loadJobs() {
   if (!state.user || state.isLoadingJobs) return;
   state.isLoadingJobs = true;
   try {
-    let nextJobs;
+    let fetched;
     try {
-      nextJobs = await fetchJson("/api/remake/jobs?limit=2000");
+      fetched = await fetchJsonCached("/api/remake/jobs?limit=2000");
     } catch {
-      nextJobs = await fetchJson("/api/remake/jobs?limit=500");
+      const fallback = await fetchJson("/api/remake/jobs?limit=500");
+      fetched = { notModified: false, data: fallback };
     }
+    if (fetched.notModified) {
+      // ETag 304 零字节短路：后台数据无任何变动时免除 500+ 条列表重算与下拉框重绘；仅在任务队列页刷新耗时秒表
+      if (state.view === "tasks" && state.jobs.some((j) => j.status !== "done")) {
+        const { runningJobs, queuedJobs, failedJobs } = splitActiveJobs(state.jobs);
+        renderActiveListIncremental(runningJobs, queuedJobs, failedJobs);
+      }
+      return;
+    }
+    const nextJobs = fetched.data;
     const hasPrev = Object.keys(state.prevStatuses).length > 0;
     let needReloadDubbing = false;
     for (const j of nextJobs) {
@@ -996,10 +1018,13 @@ export function bindTasksAndDoneEvents() {
     state.donePage = 1;
     renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
   });
+  const debouncedDoneSearch = debounce(() => {
+    renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+  }, 80);
   $("inpSearchDone").addEventListener("input", (e) => {
     state.searchQuery = e.target.value;
     state.donePage = 1;
-    renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
+    debouncedDoneSearch();
   });
   $("selDonePageSize")?.addEventListener("change", (e) => {
     const val = Number(e.target.value || "12");
@@ -1049,7 +1074,7 @@ export function bindTasksAndDoneEvents() {
         const job = state.jobs.find((x) => x.job_id === jid);
         const card = trackBtn.closest(".done-card");
         if (job && card) {
-          updateDoneCard(card, job, buildDoneCardViewModel(job));
+          updateDoneCard(card, job, buildDoneCardViewModel(job), { warmNow: true });
         }
       }
       return;
@@ -1123,6 +1148,17 @@ export function bindTasksAndDoneEvents() {
   };
   $("activeList").addEventListener("click", handleJobActionClick);
   $("doneGrid").addEventListener("click", handleJobActionClick);
+
+  // 鼠标移入或手指触碰视频卡片时立即智能预热当前单条视频流（点击播放 0 延迟秒开，且不挤占整页 12 条连接）
+  const handleDoneVideoWarmup = (e) => {
+    const card = e.target?.closest?.(".done-card");
+    if (!card) return;
+    const vid = card.querySelector("video");
+    if (vid) warmVideoOnIntent(vid);
+  };
+  $("doneGrid").addEventListener("pointerover", handleDoneVideoWarmup);
+  $("doneGrid").addEventListener("focusin", handleDoneVideoWarmup);
+  $("doneGrid").addEventListener("touchstart", handleDoneVideoWarmup, { passive: true });
 
   // 成片库播放互斥（开始播放一条视频时自动暂停其他视频，避免多路声音叠加和解码卡顿）
   $("doneGrid").addEventListener(

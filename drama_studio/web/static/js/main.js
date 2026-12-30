@@ -1,11 +1,11 @@
-import { $, state } from "./state.js?v=1.27.1";
-import { bindAuthAndNavEvents, enterAuthenticatedWorkspace, loadIntakeState, loadVersionInfo, showAuthGate, syncVersionBadge } from "./auth.js?v=1.27.1";
-import { bindCreateEvents } from "./create.js?v=1.27.1";
-import { bindDubbingEvents, loadDubbingJobs } from "./dubbing.js?v=1.27.1";
-import { bindFeedbackEvents, loadFeedbacks } from "./feedback.js?v=1.27.1";
-import { bindImageStudioEvents, loadImageStudioJobs } from "./image_studio.js?v=1.27.1";
-import { bindProductsEvents } from "./products.js?v=1.27.1";
-import { bindTasksAndDoneEvents, loadJobs } from "./tasks_done.js?v=1.27.1";
+import { $, state } from "./state.js?v=1.29.0";
+import { bindAuthAndNavEvents, enterAuthenticatedWorkspace, loadIntakeState, loadVersionInfo, showAuthGate, syncVersionBadge } from "./auth.js?v=1.29.0";
+import { bindCreateEvents } from "./create.js?v=1.29.0";
+import { bindDubbingEvents, loadDubbingJobs } from "./dubbing.js?v=1.29.0";
+import { bindFeedbackEvents, loadFeedbacks } from "./feedback.js?v=1.29.0";
+import { bindImageStudioEvents, loadImageStudioJobs } from "./image_studio.js?v=1.29.0";
+import { bindProductsEvents } from "./products.js?v=1.29.0";
+import { bindTasksAndDoneEvents, loadJobs } from "./tasks_done.js?v=1.29.0";
 
 /**
  * 8767 爆款复刻工作台前端主入口（原生 ES Module，零打包构建）。

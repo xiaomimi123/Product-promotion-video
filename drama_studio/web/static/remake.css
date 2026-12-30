@@ -254,39 +254,234 @@ body {
 }
 
 .sidebar-bottom {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  padding-top: 10px;
 }
 
-.side-util {
+.side-info-card {
   width: 100%;
+  border-radius: 13px;
+  border: 1px solid #dbe2ea;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+  padding: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.side-card-user-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.side-card-user-btn {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 4px 5px;
   border: none;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
-  color: var(--muted);
-  font-size: 12px;
   cursor: pointer;
   text-align: left;
-  overflow: hidden;
-  transition: background 0.14s, color 0.14s;
+  transition: background 0.14s;
 }
 
-.side-util span {
+.side-card-user-btn:hover {
+  background: #f1f5f9;
+}
+
+.side-user-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.side-user-avatar.admin {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.side-user-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.side-user-name-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.side-user-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.side-util:hover {
-  background: var(--subtle);
+.side-user-name-line .role-pill {
+  margin-left: 0;
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
+.side-user-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-logout-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.side-logout-icon-btn:hover {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #dc2626;
+}
+
+.side-card-status-box {
+  border-radius: 9px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.side-status-row {
+  width: 100%;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s, color 0.14s;
+}
+
+.side-status-row:hover {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.side-status-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-status-hint {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.side-status-row:hover .side-status-hint {
+  color: var(--blue);
+}
+
+.side-card-footer {
+  padding-top: 6px;
+  border-top: 1px dashed #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.side-meta-row {
+  width: 100%;
+  min-height: 25px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #64748b;
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s, color 0.14s;
+}
+
+.side-meta-row svg {
+  flex-shrink: 0;
+  color: #94a3b8;
+}
+
+.side-meta-row:hover {
+  background: #f1f5f9;
   color: var(--text);
+}
+
+.side-meta-row:hover svg {
+  color: #475569;
+}
+
+.side-meta-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.side-meta-action {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.side-meta-row:hover .side-meta-action {
+  color: var(--blue);
 }
 
 .status-dot {
@@ -2807,11 +3002,15 @@ body {
 }
 
 .dub-video-stage {
+  position: relative;
   background: #0f172a;
   border-radius: 12px;
   overflow: hidden;
-  aspect-ratio: 9 / 14;
-  max-height: 480px;
+  aspect-ratio: 9 / 16;
+  width: 100%;
+  max-width: 292px;
+  max-height: 520px;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2821,6 +3020,7 @@ body {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  display: block;
 }
 
 .dub-peaks-box {
@@ -3466,14 +3666,20 @@ body {
 
 .done-video-wrap {
   position: relative;
+  width: 100%;
   background: #0f172a;
-  aspect-ratio: 9 / 14;
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  flex-shrink: 0;
 }
 
 .done-video-wrap video {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
+  background: #0f172a;
   display: block;
 }
 
@@ -3508,6 +3714,8 @@ body {
   padding: 12px 13px 13px;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
+  flex: 1;
   gap: 10px;
 }
 
@@ -3530,6 +3738,9 @@ body {
   font-size: 11px;
   color: var(--muted);
   margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dl-row {
@@ -5360,4 +5571,218 @@ select.text-input,
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+/* ---------- v1.27.2：问题反馈双子页签分离、单行运维/筛选去重、卡片摘要折叠与标准分页 ---------- */
+.fb-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.fb-subtab:hover {
+  color: var(--text);
+}
+
+.fb-subtab.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.09);
+}
+
+.autofix-bar-compact {
+  padding: 9px 14px;
+  margin-bottom: 4px;
+  border-radius: 11px;
+}
+
+.autofix-compact-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.autofix-compact-name {
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.autofix-compact-meta {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.fb-filter-toolbar {
+  align-items: center;
+}
+
+.feedback-stats-bar-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.feedback-stats-bar-inline .fb-stat-pill {
+  height: 33px;
+  padding: 0 12px;
+}
+
+.fb-form-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fb-card-compact {
+  padding: 12px 16px;
+  gap: 8px;
+}
+
+.fb-card-head-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.fb-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.fb-card-compact .fb-card-sub {
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.fb-fix-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 12.5px;
+}
+
+.fb-fix-strip-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.fb-fix-strip-text {
+  color: #064e3b;
+}
+
+.fb-diag-compact {
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.fb-diag-summary-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fb-diag-summary-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fb-diag-badges-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fb-summary-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.btn-toggle-fb-detail {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.fb-detail-drawer {
+  padding-top: 8px;
+  border-top: 1px dashed #bfdbfe;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fb-sheet-link-row {
+  display: flex;
+  align-items: center;
+}
+
+/* ---------- v1.29.0：产品生图大队列熔断保护横幅、小单优先胶囊与排队预计时长显示 ---------- */
+.img-circuit-banner {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.img-circuit-main {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.img-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.img-express-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }

@@ -1,7 +1,7 @@
-import { $, escapeHtml, fetchJson, formatBytes, isAdmin, showToast, state } from "./state.js?v=1.27.1";
-import { closeGuideModal, handleAuthExpired, loadIntakeState, openGuideModal, switchView, syncIntakeUI } from "./auth.js?v=1.27.1";
-import { loadProducts } from "./products.js?v=1.27.1";
-import { loadJobs } from "./tasks_done.js?v=1.27.1";
+import { $, escapeHtml, fetchJson, formatBytes, isAdmin, showToast, state } from "./state.js?v=1.29.0";
+import { closeGuideModal, handleAuthExpired, loadIntakeState, openGuideModal, switchView, syncIntakeUI } from "./auth.js?v=1.29.0";
+import { loadProducts } from "./products.js?v=1.29.0";
+import { loadJobs } from "./tasks_done.js?v=1.29.0";
 
 /**
  * 板块 1：新建复刻任务（视频上传 H.265 转码预览、时长校验、产品选择、音效与备注模板）。
@@ -60,7 +60,7 @@ export function renderCreateProducts() {
     const selected = !state.tempProductFile && state.selectedProductId === p.product_id;
     cards.push(`
       <button type="button" class="prod-pick ${selected ? "selected" : ""}" data-pid="${escapeHtml(p.product_id)}" title="${escapeHtml(p.name)}${p.category ? ` (${escapeHtml(p.category)})` : ""}${p.size_spec ? ` · 尺寸：${escapeHtml(p.size_spec)}` : " · 待补尺寸"}${p.has_sfx ? " · 已绑定专属音效" : ""}">
-        <img class="prod-pick-img" src="/api/remake/products/${encodeURIComponent(p.product_id)}/image" alt="${escapeHtml(p.name)}" loading="lazy" />
+        <img class="prod-pick-img" src="/api/remake/products/${encodeURIComponent(p.product_id)}/image?thumb=1&v=${encodeURIComponent(p.updated_at || "1")}" alt="${escapeHtml(p.name)}" decoding="async" loading="lazy" />
         ${p.has_sfx ? `<span class="prod-pick-sfx-badge" title="${escapeHtml(p.sfx_label || "专属音效")}">音效</span>` : ""}
         <div class="prod-pick-name">${escapeHtml(p.name)}</div>
         <span class="check-dot"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>

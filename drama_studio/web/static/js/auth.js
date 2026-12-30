@@ -1,10 +1,10 @@
-import { $, FRONTEND_VERSION, escapeHtml, fetchJson, formatTime, isAdmin, setAuthExpiredHandler, showToast, state } from "./state.js?v=1.27.1";
-import { clearTempProduct, clearVideoFile, renderCreateProducts } from "./create.js?v=1.27.1";
-import { loadDubbingJobs, renderDubLinkedPendingBar, renderDubRemakeJobOptions, syncDubSubtabUI } from "./dubbing.js?v=1.27.1";
-import { loadFeedbacks, renderFeedbackJobOptions } from "./feedback.js?v=1.27.1";
-import { clearImgStudioExtraFiles, clearImgZhFiles, closeImgCompareModal, loadImageStudioJobs, renderImageStudioProductOptions, syncImgStudioModeUI, syncImgStudioOwnerControls, syncImgStudioSubtabUI } from "./image_studio.js?v=1.27.1";
-import { closeProductModal, loadProducts, renderProductLibrary } from "./products.js?v=1.27.1";
-import { closeJobDetailModal, loadJobs, releaseCardMedia, renderDoneGrid, renderTasksAndDone, syncDoneOwnerOptions } from "./tasks_done.js?v=1.27.1";
+import { $, FRONTEND_VERSION, clearApiEtagCache, escapeHtml, fetchJson, formatTime, isAdmin, setAuthExpiredHandler, showToast, state } from "./state.js?v=1.29.0";
+import { clearTempProduct, clearVideoFile, renderCreateProducts } from "./create.js?v=1.29.0";
+import { loadDubbingJobs, renderDubLinkedPendingBar, renderDubRemakeJobOptions, syncDubSubtabUI } from "./dubbing.js?v=1.29.0";
+import { loadFeedbacks, renderFeedbackJobOptions, syncFeedbackSubtabUI } from "./feedback.js?v=1.29.0";
+import { clearImgStudioExtraFiles, clearImgZhFiles, closeImgCompareModal, loadImageStudioJobs, renderImageStudioProductOptions, syncImgStudioModeUI, syncImgStudioOwnerControls, syncImgStudioSubtabUI } from "./image_studio.js?v=1.29.0";
+import { closeProductModal, loadProducts, renderProductLibrary } from "./products.js?v=1.29.0";
+import { closeJobDetailModal, loadJobs, releaseCardMedia, renderDoneGrid, renderTasksAndDone, syncDoneOwnerOptions } from "./tasks_done.js?v=1.29.0";
 
 /**
  * 页面导航切换、员工登录/注册门禁、管理员人员管理、接单开关、算力探活与版本更新日志。
@@ -40,6 +40,7 @@ export function showWorkspace() {
 }
 
 export function clearWorkspaceMedia() {
+  clearApiEtagCache();
   const doneGrid = $("doneGrid");
   if (doneGrid) {
     for (const card of Array.from(doneGrid.children)) {
@@ -61,6 +62,7 @@ export function clearWorkspaceMedia() {
   state.donePage = 1;
   state.taskTab = "running";
   state.taskTabUserPicked = false;
+  state.feedbackSubtab = "list";
   state.feedbacks = [];
   state.feedbackStats = null;
   state.autofixStatus = null;
@@ -68,6 +70,9 @@ export function clearWorkspaceMedia() {
   state.feedbackSelectedTags = new Set();
   state.feedbackFilterCat = "";
   state.feedbackFilterFixState = "";
+  state.feedbackQuery = "";
+  state.feedbackPage = 1;
+  state.feedbackExpandedIds = new Set();
   state.imgStudioJobs = [];
   state.imgStudioSubtab = "create";
   clearImgStudioExtraFiles();
@@ -144,6 +149,13 @@ export function switchView(view, opts = {}) {
         if (!v.paused) v.pause();
       });
   }
+  if (prevView === "feedback" && view !== "feedback") {
+    $("feedbackJobPreview")
+      ?.querySelectorAll("video")
+      .forEach((v) => {
+        if (!v.paused) v.pause();
+      });
+  }
   if (view === "done" && state.user) {
     renderDoneGrid(state.jobs.filter((j) => j.status === "done"));
   }
@@ -169,6 +181,7 @@ export function switchView(view, opts = {}) {
     loadProducts();
   }
   if (view === "feedback" && state.user) {
+    syncFeedbackSubtabUI();
     renderFeedbackJobOptions();
     loadFeedbacks();
   }
@@ -182,6 +195,12 @@ export function syncUserDisplay() {
   const admin = isAdmin();
   const displayName = user ? user.display_name || user.username : "";
   $("sidebarUserText").textContent = user ? displayName : "未登录";
+  const avatarEl = $("sidebarUserAvatar");
+  if (avatarEl) {
+    const firstChar = (displayName || "用").trim().slice(0, 1).toUpperCase();
+    avatarEl.textContent = firstChar || "用";
+    avatarEl.classList.toggle("admin", Boolean(user && admin));
+  }
   const roleTag = $("sidebarRoleTag");
   if (roleTag) {
     if (user) {
@@ -201,8 +220,7 @@ export function syncUserDisplay() {
   $("selDubOwner")?.classList.toggle("hidden", !admin);
   $("dubOwnerChips")?.classList.toggle("hidden", !admin);
   $("selDoneOwner")?.classList.toggle("hidden", !admin);
-  $("feedbackStatsBar")?.classList.toggle("hidden", !admin);
-  $("feedbackAdminToolbar")?.classList.toggle("hidden", !admin);
+  $("selFeedbackCat")?.classList.toggle("hidden", !admin);
   const fbSub = $("feedbackViewSubtitle");
   if (fbSub) {
     fbSub.textContent = admin
